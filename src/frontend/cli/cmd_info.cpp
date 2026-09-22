@@ -33,6 +33,7 @@ struct Options {
     bool hash = true;
     std::string json_dir;
     std::string manifest;
+    std::string extract_dir;  // --extract-boot-elf DIR: write <bootid>.elf for `ps2emu elf`
 };
 
 bool ends_with_ci(const std::string& s, const char* suffix) {
@@ -261,6 +262,16 @@ bool recon_image(const std::string& path, const Options& opt, ReconReport& r) {
         return false;
     }
     scan_elf_into(elf, elf_bytes.size(), r);
+    if (!opt.extract_dir.empty()) {
+        std::error_code ec;
+        fs::create_directories(opt.extract_dir, ec);
+        const std::string out = opt.extract_dir + "/" + (r.boot_id.empty() ? std::string("boot") : r.boot_id) + ".elf";
+        if (FILE* f = std::fopen(out.c_str(), "wb")) {
+            std::fwrite(elf_bytes.data(), 1, elf_bytes.size(), f);
+            std::fclose(f);
+            r.notes.push_back("boot ELF extracted to " + out);
+        }
+    }
     return true;
 }
 
@@ -289,6 +300,8 @@ int cmd_info(int argc, char** argv) {
             opt.json_dir = argv[++i];
         } else if (a == "--manifest" && i + 1 < argc) {
             opt.manifest = argv[++i];
+        } else if (a == "--extract-boot-elf" && i + 1 < argc) {
+            opt.extract_dir = argv[++i];
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else {

@@ -358,7 +358,7 @@ std::string manifest_row(const ReconReport& r) {
     row += std::to_string(r.score);
     row += " | ";
     row += r.sha256_hex;
-    row += " |";
+    row += " |\n";
     return row;
 }
 

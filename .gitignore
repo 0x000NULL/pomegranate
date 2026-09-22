@@ -1,7 +1,6 @@
 # Disc images never enter git. Only the manifest (hashes + notes) is tracked.
 /roms/*
 !/roms/MANIFEST.md
-/Roms/
 *.iso
 *.chd
 *.7z
