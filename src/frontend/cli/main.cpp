@@ -2,10 +2,12 @@
 #include <cstdio>
 #include <cstring>
 
+#include "commands.h"
+
 static int usage() {
     std::fputs(
         "usage:\n"
-        "  ps2emu info <image>...  [--rank] [--json DIR] [--manifest FILE] [--no-hash]\n"
+        "  ps2emu info <image|elf>... [--rank] [--json DIR] [--manifest FILE] [--no-hash]\n"
         "  ps2emu run  <image>     [--frames N | --cycles N] [--input F] [--dump-frames DIR]\n"
         "                          [--trace ch,ch] [--save-state F] [--load-state F] [--stop-on-unimpl]\n"
         "  ps2emu elf  <file.elf>  [same flags] [--expect F]\n"
@@ -17,10 +19,11 @@ static int usage() {
 int main(int argc, char** argv) {
     if (argc < 2) return usage();
     const char* cmd = argv[1];
-    if (!std::strcmp(cmd, "info") || !std::strcmp(cmd, "run") || !std::strcmp(cmd, "elf") ||
-        !std::strcmp(cmd, "regress")) {
-        std::fprintf(stderr, "ps2emu %s: not implemented yet (M0 skeleton)\n", cmd);
-        return 2;
-    }
+    int rest = argc - 2;
+    char** rest_argv = argv + 2;
+    if (!std::strcmp(cmd, "info")) return cmd_info(rest, rest_argv);
+    if (!std::strcmp(cmd, "run")) return cmd_run(rest, rest_argv);
+    if (!std::strcmp(cmd, "elf")) return cmd_elf(rest, rest_argv);
+    if (!std::strcmp(cmd, "regress")) return cmd_regress(rest, rest_argv);
     return usage();
 }

@@ -25,8 +25,9 @@ shell:
 	$(COMPOSE) run --rm build bash
 else
 # ----------------------------------------------------------- container side
-REL := build/release
-CHK := build/check
+BUILD_DIR ?= build
+REL := $(BUILD_DIR)/release
+CHK := $(BUILD_DIR)/check
 PS2EMU := $(REL)/ps2emu
 TARGET1 := $(shell cat tests/regress/TARGET1 2>/dev/null)
 
@@ -34,9 +35,9 @@ all: build
 
 configure: $(REL)/build.ninja $(CHK)/build.ninja
 $(REL)/build.ninja: CMakeLists.txt CMakePresets.json
-	cmake --preset release
+	cmake --preset release -B $(REL)
 $(CHK)/build.ninja: CMakeLists.txt CMakePresets.json
-	cmake --preset check
+	cmake --preset check -B $(CHK)
 
 build: $(REL)/build.ninja
 	ninja -C $(REL)

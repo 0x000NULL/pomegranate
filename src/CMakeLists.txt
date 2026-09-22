@@ -7,5 +7,18 @@ if(PS2EMU_CHD)
 endif()
 target_link_libraries(ps2emu_core PUBLIC stb)
 
-add_subdirectory(common)
+# Everything under src/ except frontend/ is the core library. Globbed with
+# CONFIGURE_DEPENDS so parallel work on disjoint files never fights over a
+# source list; a new file only needs to exist to be built.
+file(GLOB_RECURSE PS2EMU_CORE_SOURCES CONFIGURE_DEPENDS
+  ${CMAKE_CURRENT_SOURCE_DIR}/common/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/ee/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/vu/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/gs/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/iop/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/disc/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/machine/*.cpp
+)
+target_sources(ps2emu_core PRIVATE ${PS2EMU_CORE_SOURCES})
+
 add_subdirectory(frontend/cli)

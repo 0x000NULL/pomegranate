@@ -1,8 +1,6 @@
-add_executable(ps2emu_tests
-  main.cpp
-  smoke_test.cpp
-  log_test.cpp
-)
+file(GLOB PS2EMU_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
+add_executable(ps2emu_tests ${PS2EMU_TEST_SOURCES})
+target_include_directories(ps2emu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ps2emu_tests PRIVATE ps2emu_core doctest)
 ps2emu_strict(ps2emu_tests)
 add_test(NAME unit COMMAND ps2emu_tests)

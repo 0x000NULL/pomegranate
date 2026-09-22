@@ -1,3 +1,5 @@
-add_executable(ps2emu main.cpp)
+file(GLOB_RECURSE PS2EMU_CLI_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
+add_executable(ps2emu ${PS2EMU_CLI_SOURCES})
+target_include_directories(ps2emu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ps2emu PRIVATE ps2emu_core)
 ps2emu_strict(ps2emu)

@@ -15,7 +15,10 @@ services:
     environment:
       - PS2EMU_IN_CONTAINER=1
   ps2dev:
-    image: ps2dev/ps2dev:latest
+    build:
+      context: docker
+      dockerfile: ps2dev.Dockerfile
+    image: ps2emu-ps2dev
     working_dir: /work
     volumes:
       - .:/work
