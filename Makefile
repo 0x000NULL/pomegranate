@@ -1,0 +1,68 @@
+# Top-level loop. Outside the build container every target is forwarded to
+# `docker compose run --rm build make <target>`; inside it we drive
+# cmake/ninja/ctest/ps2emu directly. Works with GNU make and mingw32-make.
+#
+#   make check    build release + check presets, run unit tests under ASan/UBSan
+#   make build    release build only
+#   make info     ps2emu info over roms/ -> runs/recon/, refresh roms/MANIFEST.md
+#   make run1     target #1 for a fixed budget, print the progress summary
+#   make regress  replay tests/regress/* and diff frame hashes
+#   make mips     rebuild tests/mips/bin/* in the ps2dev container
+#   make image    (re)build the ps2emu-build docker image
+
+.PHONY: all configure build check test info run1 regress mips image clean shell
+
+ifeq ($(PS2EMU_IN_CONTAINER),)
+# ---------------------------------------------------------------- host side
+COMPOSE := docker compose
+all build configure check test info run1 regress clean:
+	$(COMPOSE) run --rm build make $@
+mips:
+	$(COMPOSE) run --rm ps2dev make -C tests/mips
+image:
+	$(COMPOSE) build build
+shell:
+	$(COMPOSE) run --rm build bash
+else
+# ----------------------------------------------------------- container side
+REL := build/release
+CHK := build/check
+PS2EMU := $(REL)/ps2emu
+TARGET1 := $(shell cat tests/regress/TARGET1 2>/dev/null)
+
+all: build
+
+configure: $(REL)/build.ninja $(CHK)/build.ninja
+$(REL)/build.ninja: CMakeLists.txt CMakePresets.json
+	cmake --preset release
+$(CHK)/build.ninja: CMakeLists.txt CMakePresets.json
+	cmake --preset check
+
+build: $(REL)/build.ninja
+	ninja -C $(REL)
+
+check: configure
+	ninja -C $(CHK)
+	ninja -C $(REL)
+	mkdir -p runs
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+	  ctest --test-dir $(CHK) --output-on-failure -LE m1 2>&1 | tee runs/check.log
+	@grep -q "100% tests passed" runs/check.log
+
+test: check
+
+info: build
+	mkdir -p runs/recon
+	$(PS2EMU) info --rank --json runs/recon --manifest roms/MANIFEST.md roms/*.chd roms/*.iso
+
+run1: build
+	@test -n "$(TARGET1)" || (echo "tests/regress/TARGET1 is empty - run make info and rank first" && exit 1)
+	mkdir -p runs/run1
+	$(PS2EMU) run "roms/$(TARGET1)" --frames 300 --stop-on-unimpl --summary runs/run1/latest.txt
+
+regress: build
+	$(PS2EMU) regress tests/regress --roms-dir roms
+
+clean:
+	rm -rf $(REL) $(CHK)
+endif

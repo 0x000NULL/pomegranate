@@ -1,0 +1,11 @@
+add_library(ps2emu_core STATIC)
+target_include_directories(ps2emu_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+ps2emu_strict(ps2emu_core)
+if(PS2EMU_CHD)
+  target_link_libraries(ps2emu_core PUBLIC chdr)
+  target_compile_definitions(ps2emu_core PUBLIC PS2EMU_HAVE_CHD=1)
+endif()
+target_link_libraries(ps2emu_core PUBLIC stb)
+
+add_subdirectory(common)
+add_subdirectory(frontend/cli)

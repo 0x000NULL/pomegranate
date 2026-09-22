@@ -1,0 +1,19 @@
+cmake_minimum_required(VERSION 3.25)
+project(ps2emu LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(PS2EMU_SDL "Build the optional SDL2 windowed frontend" OFF)
+option(PS2EMU_CHD "Build CHD image support (vendored libchdr)" ON)
+
+include(cmake/strict.cmake)
+
+add_subdirectory(third_party)
+add_subdirectory(src)
+
+enable_testing()
+add_subdirectory(tests/unit)

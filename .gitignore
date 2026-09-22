@@ -1,0 +1,24 @@
+# Disc images never enter git. Only the manifest (hashes + notes) is tracked.
+/roms/*
+!/roms/MANIFEST.md
+/Roms/
+*.iso
+*.chd
+*.7z
+*.bin
+*.cue
+
+# Build and run artefacts
+/build/
+/build-*/
+/runs/
+/.cache/
+/.venv/
+*.o
+*.a
+*.log
+
+# Editor noise
+.vscode/
+.idea/
+*.swp

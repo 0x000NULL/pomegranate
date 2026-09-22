@@ -1,0 +1,24 @@
+# `docker compose run --rm build make <target>` is what the top-level Makefile
+# does when it is not already inside a container. Build outputs live in named
+# volumes so ninja never writes object files across the Windows bind mount.
+services:
+  build:
+    build:
+      context: docker
+      dockerfile: build.Dockerfile
+    image: ps2emu-build
+    working_dir: /work
+    volumes:
+      - .:/work
+      - ps2emu-build:/work/build
+      - ps2emu-ccache:/root/.cache/ccache
+    environment:
+      - PS2EMU_IN_CONTAINER=1
+  ps2dev:
+    image: ps2dev/ps2dev:latest
+    working_dir: /work
+    volumes:
+      - .:/work
+volumes:
+  ps2emu-build:
+  ps2emu-ccache:

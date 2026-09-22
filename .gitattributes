@@ -1,0 +1,9 @@
+# Everything is LF so the Linux build container and Windows checkouts see identical bytes.
+* text=auto eol=lf
+*.elf binary
+*.irx binary
+*.png binary
+*.chd binary
+*.iso binary
+*.bin binary
+*.state binary
