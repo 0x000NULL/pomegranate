@@ -14,7 +14,7 @@ target_compile_options(stb PRIVATE -w)
 # Built as its shipped unity TU; upstream CMake files are not used (they need
 # cmake_minimum_required < 3.5 which CMake 4 rejects). See UPSTREAM_COMMIT.
 if(PS2EMU_CHD)
-  add_library(chdr STATIC libchdr/unity.c)
+  add_library(chdr STATIC libchdr/unity.c libchdr/src/libchdr_codec_avhuff.c)
   target_include_directories(chdr SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libchdr/include)
   target_compile_definitions(chdr PRIVATE
     WANT_RAW_DATA_SECTOR=1 WANT_SUBCODE=0 VERIFY_BLOCK_CRC=1 LOWRAM_TARGET=0
