@@ -210,6 +210,12 @@ public:
     void unlink_ready(u32 id);            ///< remove from its ready queue (no status change)
     void switch_to(EeCore& core, u32 id, Site site);
     void go_idle(EeCore& core, Site site);
+    /// ExitThread / ExitDeleteThread for the current thread (also what the
+    /// slot::kThreadReturn trampoline does when a thread has no root).
+    void thread_exit(EeCore& core, Site site, bool delete_slot);
+    /// A thread blocked in WaitSema/SleepThread is being released with
+    /// syscall result v0 (sema id, thread id, or -1); READY at the tail.
+    void release_waiting(u32 id, s32 v0);
     /// A scheduler event (alarm) or an INTC line needs the core: clear
     /// EeState::idle; the pc stays parked at slot::kIdle.
     void wake_from_idle(EeCore& core);
