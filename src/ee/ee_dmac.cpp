@@ -61,12 +61,18 @@ void EeDmac::bind(Scheduler& sched) {
 void EeDmac::reset() {
     if (sched_) sched_->cancel(step_ev_);
     for (auto& c : ch_) c = Channel{};
+    for (Engine& e : eng_) {
+        if (sched_ && e.pending) sched_->cancel(e.ev);
+        e = Engine{};
+    }
     ctrl_ = stat_ = pcr_ = sqwc_ = rbsr_ = rbor_ = stadr_ = 0;
     enable_ = 0x1201u;
     level_ = false;
     step_pending_ = false;
     step_ev_ = EventId{};
     int1_.set(false);
+    cpcond_level_ = cpcond0();
+    cpcond_.set(cpcond_level_);
 }
 
 u32 EeDmac::chcr(unsigned ch) const { return ch < kChannels ? ch_[ch].chcr : 0; }
@@ -121,14 +127,41 @@ bool EeDmac::int1_level() const { return ((stat_ & 0x3FFu) & ((stat_ >> 16) & 0x
 void EeDmac::sync() {
     level_ = int1_level();
     int1_.set(level_);
+    cpcond_level_ = cpcond0();
+    cpcond_.set(cpcond_level_);
 }
 
 void EeDmac::recompute() {
+    push_cpcond();
     const bool l = int1_level();
     if (l == level_) return;
     level_ = l;
     int1_.set(l);
 }
+
+bool EeDmac::cpcond0() const {
+    return ((~pcr_ | stat_) & dmac::pcr::CPC_MASK) == dmac::pcr::CPC_MASK;
+}
+
+void EeDmac::push_cpcond() {
+    const bool c = cpcond0();
+    if (c == cpcond_level_) return;
+    cpcond_level_ = c;
+    cpcond_.set(c);
+}
+
+void EeDmac::attach_sink(unsigned ch, DmaSink* sink) {
+    if (ch < kChannels && ch != kChSif0 && ch != kChSif1) sink_[ch] = sink;
+}
+
+// Step 0 placeholders: lane D replaces these with the source engine.
+void EeDmac::src_start(unsigned ch) {
+    STUB("ee.dmac", "channel transfer (M4 owns real transfers)");
+    ch_[ch].chcr &= ~dmac::chcr::STR;
+    set_cis(ch);
+}
+void EeDmac::src_step(unsigned, Cycles) {}
+void EeDmac::src_finish(unsigned) {}
 
 // --- MMIO ------------------------------------------------------------------------
 
@@ -161,10 +194,7 @@ void EeDmac::write_channel(unsigned ch, u32 off, u32 v) {
                 else if (was_str)
                     sif0_stop();  // guest cleared STR directly: equivalent to SifStopDma
             } else if (str && !was_str) {
-                // M4 owns real per-channel transfers; M3 completes at once.
-                STUB("ee.dmac", "channel transfer (M4 owns real transfers)");
-                c.chcr &= ~dmac::chcr::STR;
-                set_cis(ch);
+                src_start(ch);
             }
             return;
         }
@@ -204,7 +234,10 @@ void EeDmac::write_ctrl(u32 off, u32 v) {
             recompute();
             return;
         }
-        case dmac::D_PCR & 0xFFu: pcr_ = v; return;
+        case dmac::D_PCR & 0xFFu:
+            pcr_ = v;
+            push_cpcond();
+            return;
         case dmac::D_SQWC & 0xFFu: sqwc_ = v; return;
         case dmac::D_RBSR & 0xFFu: rbsr_ = v; return;
         case dmac::D_RBOR & 0xFFu: rbor_ = v; return;
@@ -250,7 +283,13 @@ void EeDmac::write32(u32 addr, u32 value) {
 
 // --- ch5: SIF0 dest-chain engine ---------------------------------------------
 
-void EeDmac::on_step(void* self, u64, Cycles now) { static_cast<EeDmac*>(self)->step_sif0(now); }
+void EeDmac::on_step(void* self, u64 param, Cycles now) {
+    EeDmac* d = static_cast<EeDmac*>(self);
+    if (param == kChSif0)
+        d->step_sif0(now);
+    else if (param < kChannels)
+        d->src_step(static_cast<unsigned>(param), now);
+}
 
 void EeDmac::step_sif0(Cycles) {
     step_pending_ = false;
@@ -287,7 +326,19 @@ void EeDmac::step_sif0(Cycles) {
 // --- save state ----------------------------------------------------------------
 
 void EeDmac::serialize(Stream& s) {
-    if (!s.section_begin("DMAC", 2)) return;
+    if (!s.section_begin("DMAC", 3)) return;
+    for (Engine& e : eng_) {
+        u8 f = static_cast<u8>((e.pending ? 1 : 0) | (e.in_tag ? 2 : 0) | (e.end_after ? 4 : 0) | (e.tte_sent ? 8 : 0));
+        s.value(f);
+        s.value(e.ev.slot);
+        s.value(e.ev.gen);
+        if (s.loading()) {
+            e.pending = (f & 1) != 0;
+            e.in_tag = (f & 2) != 0;
+            e.end_after = (f & 4) != 0;
+            e.tte_sent = (f & 8) != 0;
+        }
+    }
     for (auto& c : ch_) {
         s.value(c.chcr);
         s.value(c.madr);

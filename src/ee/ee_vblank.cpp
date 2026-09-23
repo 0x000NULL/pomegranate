@@ -45,6 +45,7 @@ void VblankSource::on_start(void* self, u64 param, Cycles now) {
     g_counters.bump(Cat::progress, fnv1a32("frame"), "frame");
     LOG(sched, "vblank start field %llu (frame %llu)", static_cast<unsigned long long>(f),
         static_cast<unsigned long long>(v->frames_));
+    if (v->hooks_.start) v->hooks_.start(v->hooks_.self, f);
     v->intc_.raise(intc::VBLANK_START);
     if (v->iop_intc_) v->iop_intc_->raise(iop::intc::VBLANK);
     v->timers_.on_vblank(true, v->start_time(f));
@@ -56,6 +57,7 @@ void VblankSource::on_end(void* self, u64 param, Cycles now) {
     VblankSource* v = static_cast<VblankSource*>(self);
     const u64 f = param;
     v->in_vblank_ = false;
+    if (v->hooks_.end) v->hooks_.end(v->hooks_.self, f);
     v->intc_.raise(intc::VBLANK_END);
     if (v->iop_intc_) v->iop_intc_->raise(iop::intc::EVBLANK);
     v->timers_.on_vblank(false, v->end_time(f));

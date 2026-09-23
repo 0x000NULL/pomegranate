@@ -6,9 +6,28 @@
 // D_ENABLEW 0x1000F590 (constants: ee_regs.h namespace dmac).
 //
 // M3 scope: every register stores and reads back; only ch5 (SIF0,
-// IOP -> EE, dest-chain) moves data, fed by sif::Sif. Starting any other
-// channel is counted once under Cat::stub and completes immediately (M4 owns
-// GIF/VIF/SPR transfers).
+// IOP -> EE, dest-chain) moves data, fed by sif::Sif.
+//
+// M4 (lane D): a source engine for every channel with an attached DmaSink
+// (VIF0 ch0, VIF1 ch1, GIF ch2), normal and source-chain modes:
+//   normal: QWC quadwords from MADR (bit 31 or a 0x70000000 address =
+//     scratchpad), then STR clears and CIS sets.
+//   chain: tags from TADR (dmatag:: ids REFE/CNT/NEXT/REF/REFS/CALL/RET/
+//     END, ASR0/ASR1 stack via CHCR.ASP); CHCR bits 31..16 = tag bits
+//     31..16; with CHCR.TTE the tag's upper 64 bits go to the sink first as
+//     one quadword {0, tag_hi} (the VIF decodes the low zero words as two
+//     NOPs, then the tag's two VIFcodes); an IRQ tag with CHCR.TIE ends the
+//     transfer after its data; REFE/END (and RET at ASP 0) end it.
+//   Each DmaStep event moves at most kDmaChunkQw quadwords into the sink and
+//   schedules the next step at now + accepted * kEeCyclesPerQw
+//   (TODO(verify) rate), or kDmaStallPoll later if the sink accepted fewer.
+//   Completion: STR clears, CIS sets (-> INT1 if CIM), CPCOND0 recomputes.
+//   Interleave mode, MFIFO (D_CTRL.MFD) and stall control (STS/STD) are
+//   counted STUBs; a channel with no sink keeps the M3 behaviour
+//   (completes at once, counted STUB).
+// CPCOND0 (COP0 condition for BC0F/BC0T, ee_regs.h D_PCR) = ((~D_PCR.CPC |
+// D_STAT.CIS) & 0x3FF) == 0x3FF, pushed to the core on every change of
+// D_PCR or D_STAT (set_cpcond_line).
 //
 // D_STAT: bits 0-9 CIS (write 1 clears), 16-25 CIM (write 1 toggles), bit 13
 // SIS, 14 MEIS, 15 BEIS. INT1 (COP0 IP3) level = (CIS & CIM) != 0 (plus
@@ -20,6 +39,7 @@
 // and if the transfer's EE tag had the IRQ bit and CHCR.TIE is set, clear
 // STR and set CIS5.
 #pragma once
+#include "common/dma.h"
 #include "common/scheduler.h"
 #include "common/types.h"
 #include "ee/ee_intc.h"
@@ -62,13 +82,24 @@ public:
     /// sif::Sif queued SIF0 data: start consuming if ch5 is running.
     void sif0_kick();
     bool int1_level() const;
-    void sync();  ///< push INT1 unconditionally (after load)
+    void sync();  ///< push INT1 and CPCOND0 unconditionally (after load)
+
+    // --- M4: source channels ----------------------------------------------------------
+    /// EE cycles per quadword moved (2: one qword per 147 MHz bus cycle,
+    /// TODO(verify)).
+    static constexpr Cycles kEeCyclesPerQw = 2;
+    /// The device behind channel `ch` (0 VIF0, 1 VIF1, 2 GIF). Null = no
+    /// device (STUB completion). Construction-time wiring, not saved.
+    void attach_sink(unsigned ch, DmaSink* sink);
+    /// Where CPCOND0 goes (Machine -> EeCore state); level = CPCOND0.
+    void set_cpcond_line(IrqLine line) { cpcond_ = line; }
+    bool cpcond0() const;
 
     u32 read32(u32 addr) override;
     void write32(u32 addr, u32 value) override;
     const char* name() const override { return "ee.dmac"; }
 
-    void serialize(Stream& s);  ///< "DMAC" v1
+    void serialize(Stream& s);  ///< "DMAC" v3 (v2 + per-channel engine state)
 
 private:
     static void on_step(void* self, u64 param, Cycles now);
@@ -83,6 +114,11 @@ private:
     void set_cis(unsigned ch);
     /// The scheduled DmaStep event fired: consume the head SIF0 transfer.
     void step_sif0(Cycles now);
+    /// M4 source engine (lane D): start / step / finish channel `ch`.
+    void src_start(unsigned ch);
+    void src_step(unsigned ch, Cycles now);
+    void src_finish(unsigned ch);
+    void push_cpcond();
 
     Scheduler* sched_;
     IrqLine int1_;
@@ -99,6 +135,20 @@ private:
     bool level_ = false;
     bool step_pending_ = false;
     EventId step_ev_{};
+
+    // M4: per-channel source engine state (ch5 keeps step_pending_/step_ev_).
+    // Lane D may add fields; all of it is serialized.
+    struct Engine {
+        bool pending = false;    ///< a DmaStep event is scheduled
+        EventId ev{};
+        bool in_tag = false;     ///< chain: the current tag's data is being sent
+        bool end_after = false;  ///< chain: the transfer ends after this tag's data
+        bool tte_sent = false;   ///< chain: the tag quadword went to the sink
+    };
+    Engine eng_[kChannels]{};
+    DmaSink* sink_[kChannels]{};
+    IrqLine cpcond_{};
+    bool cpcond_level_ = true;
 };
 
 }  // namespace ps2::ee

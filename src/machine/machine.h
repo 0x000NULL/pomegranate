@@ -40,6 +40,11 @@
 #include "ee/ee_vblank.h"
 #include "ee/hle_kernel/hle_kernel.h"
 #include "ee/video_timing.h"
+#include "gs/gif.h"
+#include "gs/gs.h"
+#include "gs/gs_crtc.h"
+#include "gs/gs_mem.h"
+#include "gs/gs_raster.h"
 #include "iop/hle/iop_hle.h"
 #include "iop/iop_core.h"
 #include "iop/iop_devices.h"
@@ -47,6 +52,7 @@
 #include "iop/iop_intc.h"
 #include "iop/iop_io_hub.h"
 #include "sif/sif.h"
+#include "vu/vif.h"
 
 namespace ps2 {
 
@@ -165,6 +171,28 @@ public:
     IopMemory& iop_mem() { return iop_mem_; }
     sif::Sif& sif_hw() { return sif_hw_; }
     ee::EeDmac& dmac() { return dmac_; }
+    // M4: graphics.
+    gs::GsMemory& gs_mem() { return gs_mem_; }
+    gs::Rasterizer& raster() { return raster_; }
+    gs::Gs& gs() { return gs_; }
+    gs::Gif& gif() { return gif_; }
+    vu::Vif& vif(unsigned n) { return n ? vif1_ : vif0_; }
+    /// The CRTC image captured at the most recent VblankStart (empty before
+    /// the first vblank; not part of the save state).
+    const gs::Frame& last_frame() const { return frame_; }
+    /// Vblank index (1-based, = frames() at capture) of last_frame().
+    u64 last_frame_index() const { return frame_index_; }
+    /// Frames whose capture had a non-black pixel, and the first such index
+    /// (-1 = none yet).
+    u64 frames_nonblack() const { return frames_nonblack_; }
+    s64 first_nonblack_frame() const { return first_nonblack_; }
+    /// Called after every capture (the CLI's --dump-frames). Not saved.
+    using FrameSink = void (*)(void* self, const gs::Frame& f, u64 index);
+    void set_frame_sink(void* self, FrameSink fn) {
+        frame_sink_self_ = self;
+        frame_sink_ = fn;
+    }
+
     Cycles iop_idle_cycles() const { return iop_idle_cycles_; }
     u64 frames() const { return vblank_.frames(); }
     Cycles idle_cycles() const { return idle_cycles_; }
@@ -183,6 +211,9 @@ private:
     static void dmac_irq_sink(void* self, bool level);
     static void iop_stop_sink(void* self, int code);
     static void sif1_sink(void* self, const sif::Transfer& t);
+    static void cpcond_sink(void* self, bool level);
+    static void vblank_start_hook(void* self, u64 field);
+    static void vblank_end_hook(void* self, u64 field);
     void install_maps();
     /// Run the IOP to EE-clock time `t` (skipping while it is parked).
     void run_iop_to(Cycles t);
@@ -210,6 +241,14 @@ private:
     sif::Sif sif_hw_;
     ee::EeDmac dmac_;
     ee::VblankSource vblank_;
+    // M4: GS memory, rasterizer, GS front end, GIF, VIF0/1 (the hub routes
+    // the GIF/VIF register and FIFO blocks to them).
+    gs::GsMemory gs_mem_;
+    gs::Rasterizer raster_;
+    gs::Gs gs_;
+    gs::Gif gif_;
+    vu::Vif vif0_;
+    vu::Vif vif1_;
     ee::EeIoHub hub_;
 
     // M3: the IOP and its devices.
@@ -226,6 +265,14 @@ private:
 
     std::unique_ptr<disc::BlockDevice> disc_dev_;
     std::unique_ptr<disc::Iso9660> iso_;
+
+    gs::Crtc crtc_;
+    gs::Frame frame_;
+    u64 frame_index_ = 0;
+    u64 frames_nonblack_ = 0;
+    s64 first_nonblack_ = -1;
+    void* frame_sink_self_ = nullptr;
+    FrameSink frame_sink_ = nullptr;
 
     u8 elf_sha_[32]{};
     bool elf_loaded_ = false;

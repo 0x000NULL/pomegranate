@@ -983,9 +983,11 @@ TEST_CASE("HLE calls: idle EE -> VBLANK -> chain -> pop -> idle again, with SetV
     CHECK(f.rec_a0(0) == ee::intc::VBLANK_START);
     CHECK(f.rec_sp(0) == HleKernel::kIntrStackTop);
     CHECK(f.rd(kScratch) == 1);           // *flag = 1
-    CHECK(f.rd(kScratch + 0x10) == 0);    // *csr = 0 (stubbed until the GS exists)
+    // *csr = the GS CSR as the EE reads it (M4): VSINT set by this vblank,
+    // FIFO empty, REV/ID; the upper word is 0.
+    CHECK(f.rd(kScratch + 0x10) == static_cast<u32>(f.m.gs().csr()));
+    CHECK((f.rd(kScratch + 0x10) & static_cast<u32>(ee::gs::csr::VSINT)) != 0);
     CHECK(f.rd(kScratch + 0x14) == 0);
-    CHECK(g_counters.get(Cat::stub, fnv1a32("ee.kernel: GS CSR on vsync (M4)")) == 1);
     CHECK(f.s().idle);
     CHECK(f.k().frame_depth() == 0);
     CHECK(f.k().current_thread() == 0);

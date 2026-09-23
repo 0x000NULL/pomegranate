@@ -31,6 +31,17 @@ public:
         write32(addr & ~3u, value << ((addr & 3u) * 8u));
     }
 
+    /// 128-bit store (SQ) at a 16-byte-aligned address. Default: four
+    /// write32 calls, low word first (right for plain registers); the FIFO
+    /// ports (VIF0/VIF1/GIF at 0x10004000/5000/6000) override it.
+    virtual void write128(u32 addr, const u128& v) {
+        for (unsigned i = 0; i < 4; ++i) write32(addr + 4u * i, v.w[i]);
+    }
+    /// 128-bit load (LQ). Default: four read32 calls.
+    virtual void read128(u32 addr, u128& out) {
+        for (unsigned i = 0; i < 4; ++i) out.w[i] = read32(addr + 4u * i);
+    }
+
     virtual const char* name() const = 0;
 
     /// For registers that exist on hardware but have no device yet: counted

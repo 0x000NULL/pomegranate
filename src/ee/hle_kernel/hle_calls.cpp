@@ -27,6 +27,7 @@
 #include "ee/ee_timers.h"
 #include "ee/hle_kernel/hle_kernel.h"
 #include "ee/hle_kernel/hle_slots.h"
+#include "gs/gs.h"
 
 namespace ps2::ee {
 
@@ -205,10 +206,7 @@ bool HleKernel::on_interrupt(EeCore& core) {
             // ps2tek SetVSyncFlag: the kernel's default VBLANK handler writes
             // *flag = 1 and the GS CSR into *csr.
             bus_->write<u32>(vsync_flag_ptr_, 1);
-            if (vsync_csr_ptr_ != 0) {
-                bus_->write<u64>(vsync_csr_ptr_, 0);
-                STUB("ee.kernel", "GS CSR on vsync (M4)");
-            }
+            if (vsync_csr_ptr_ != 0) bus_->write<u64>(vsync_csr_ptr_, gs_ ? gs_->csr() : 0);
         }
         if (!start_intc_chain(core, line, Site::BetweenInstructions))
             LOG(ee_kernel, "intc line %u acknowledged: nothing registered", line);

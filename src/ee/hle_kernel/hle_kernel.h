@@ -39,6 +39,10 @@ class Stream;
 class EeBus;
 }  // namespace ps2
 
+namespace ps2::gs {
+class Gs;
+}
+
 namespace ps2::sif {
 class Sif;
 }  // namespace ps2::sif
@@ -181,6 +185,8 @@ public:
     /// Construction-time binding; none of it is saved.
     void attach(EeCore& core, Intc& intc, EeBus& bus, Sio& sio, EeTimers& timers, EeDmac& dmac,
                 ::ps2::sif::Sif& sif);
+    /// M4: the GS behind GsPutIMR and the SetVSyncFlag CSR copy (null = none).
+    void set_gs(::ps2::gs::Gs* gs) { gs_ = gs; }
     /// Binds EventKind::Alarm on `sched` (call after the scheduler is (re)created).
     void bind(Scheduler& sched);
     /// Forget every thread/semaphore/handler/alarm/frame/heap record (fio hook included).
@@ -392,6 +398,7 @@ private:
     // misc
     u32 gs_crt_interlace_ = 0, gs_crt_mode_ = 0, gs_crt_ffmd_ = 0;
     u64 gs_imr_ = 0;
+    ::ps2::gs::Gs* gs_ = nullptr;
     u32 cpu_timer_handler_ = 0;
     u32 osd_config_ = kOsdConfigDefault;
     u32 osd_config2_ = 0x00010200u;  // Config2Param: format 0, version 2, language 1 (English)

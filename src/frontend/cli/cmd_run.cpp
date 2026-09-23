@@ -28,11 +28,14 @@
 // list (IopHle::module_summary) and the IOP event log (module loads, RPC
 // binds, the reboot) - the M3 artifact.
 //
-// --input and --dump-frames are parsed and STUB-logged (M6 / M4).
+// --input is parsed and STUB-logged (M6). --dump-frames DIR writes every
+// (--dump-every N-th) vblank capture as DIR/frame_NNNNN.png (M4); the
+// summary adds the GS counters (cli::print_gs_summary).
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -44,6 +47,7 @@
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
 #include "disc/system_cnf.h"
+#include "gs_output.h"
 #include "machine/machine.h"
 
 using namespace ps2;
@@ -73,6 +77,7 @@ struct Options {
     bool quiet = false;
     std::string input;
     std::string dump_frames;
+    s64 dump_every = 1;
     std::string boot_elf;
 };
 
@@ -80,7 +85,7 @@ int usage() {
     std::fputs(
         "usage: ps2emu run <image> [--frames N | --cycles N] [--trace ch,..] [--save-state F]\n"
         "                  [--load-state F] [--stop-on-unimpl] [--summary F|-] [--quiet]\n"
-        "                  [--input F] [--dump-frames DIR] [--boot-elf FILE]\n",
+        "                  [--input F] [--dump-frames DIR [--dump-every N]] [--boot-elf FILE]\n",
         stderr);
     return kUsage;
 }
@@ -197,6 +202,8 @@ int cmd_run(int argc, char** argv) {
             opt.input = argv[++i];
         } else if (a == "--dump-frames" && i + 1 < argc) {
             opt.dump_frames = argv[++i];
+        } else if (a == "--dump-every" && i + 1 < argc) {
+            if (!parse_s64(argv[++i], opt.dump_every) || opt.dump_every == 0) return usage();
         } else if (a == "--boot-elf" && i + 1 < argc) {
             opt.boot_elf = argv[++i];
         } else if (!a.empty() && a[0] == '-') {
@@ -213,7 +220,6 @@ int cmd_run(int argc, char** argv) {
     if (!opt.trace.empty() && !g_log.parse_trace_list(opt.trace)) return usage();
     if (!opt.quiet) g_log.enable(LogCh::ee_stdout);
     if (!opt.input.empty()) STUB("cli.run", "--input replay (M6)");
-    if (!opt.dump_frames.empty()) STUB("cli.run", "--dump-frames (M4)");
 
     // --- boot -----------------------------------------------------------------
     Boot boot;
@@ -245,6 +251,15 @@ int cmd_run(int argc, char** argv) {
         std::fprintf(stderr, "ps2emu run: boot %s (%s, %s, %zu-byte ELF, entry %08x)\n", boot.boot2.c_str(),
                      boot.boot_id.empty() ? "?" : boot.boot_id.c_str(), cfg.region == ee::Region::Pal ? "PAL" : "NTSC",
                      boot.elf.size(), m.elf_entry());
+
+    cli::FrameDumper dumper;
+    if (!opt.dump_frames.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(opt.dump_frames, ec);
+        dumper.dir = opt.dump_frames;
+        dumper.every = static_cast<unsigned long long>(opt.dump_every);
+        m.set_frame_sink(&dumper, &cli::FrameDumper::sink);
+    }
 
     // --- run ------------------------------------------------------------------
     RunBudget budget;
@@ -285,6 +300,7 @@ int cmd_run(int argc, char** argv) {
                      "fileio_opens: %u\nrpc_binds: %u\n",
                      m.iop_core().s.instructions, m.iop_core().s.pc, r.iop_idle_cycles, import_count("MISSING"),
                      import_count("UNIMPL"), ih.r.cd_sectors, ih.r.fio_opens, ih.r.binds);
+        cli::print_gs_summary(f, m, dumper);
         std::fprintf(f, "modules:\n");
         print_indented(f, ih.module_summary());
         std::fprintf(f, "iop_events:\n");

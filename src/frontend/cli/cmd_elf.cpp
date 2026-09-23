@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,7 @@
 #include "commands.h"
 #include "common/counters.h"
 #include "common/log.h"
+#include "gs_output.h"
 #include "machine/machine.h"
 
 using namespace ps2;
@@ -58,13 +60,15 @@ struct Options {
     bool pal = false;
     bool quiet = false;
     bool fio_hook = true;
+    std::string dump_frames;
+    s64 dump_every = 1;
 };
 
 int usage() {
     std::fputs(
         "usage: ps2emu elf <file.elf> [--frames N | --cycles N] [--trace ch,..] [--save-state F]\n"
         "                  [--load-state F] [--stop-on-unimpl] [--expect F] [--summary F|-] [--pal]\n"
-        "                  [--quiet] [--no-fio-hook]\n",
+        "                  [--quiet] [--no-fio-hook] [--dump-frames DIR [--dump-every N]]\n",
         stderr);
     return kUsage;
 }
@@ -127,6 +131,10 @@ int cmd_elf(int argc, char** argv) {
             opt.quiet = true;
         } else if (a == "--no-fio-hook") {
             opt.fio_hook = false;
+        } else if (a == "--dump-frames" && i + 1 < argc) {
+            opt.dump_frames = argv[++i];
+        } else if (a == "--dump-every" && i + 1 < argc) {
+            if (!parse_s64(argv[++i], opt.dump_every) || opt.dump_every == 0) return usage();
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (opt.elf.empty()) {
@@ -169,6 +177,15 @@ int cmd_elf(int argc, char** argv) {
         }
     }
 
+    cli::FrameDumper dumper;
+    if (!opt.dump_frames.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(opt.dump_frames, ec);
+        dumper.dir = opt.dump_frames;
+        dumper.every = static_cast<unsigned long long>(opt.dump_every);
+        m.set_frame_sink(&dumper, &cli::FrameDumper::sink);
+    }
+
     RunBudget budget;
     if (opt.frames >= 0)
         budget.frames = opt.frames;
@@ -195,6 +212,7 @@ int cmd_elf(int argc, char** argv) {
                         "\ninstructions: %" PRIu64 "\nsio_bytes: %zu\nfio_hook: %08x\nstate_hash: %016" PRIx64 "\n",
                      opt.elf.c_str(), m.elf_sha256_hex().c_str(), stop_reason_name(r.reason), r.exit_code, r.cycles,
                      r.frames, m.core().s.instructions, m.sio().captured().size(), m.fio_hook_pc(), m.state_hash());
+        cli::print_gs_summary(f, m, dumper);
         g_counters.print_ranked(f);
         if (f != stdout) std::fclose(f);
         else std::fflush(f);

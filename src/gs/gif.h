@@ -1,0 +1,111 @@
+// GIF (lane G): the GS interface unit. Parses GIFtag packets arriving on
+// PATH1 (VU1 XGKICK, M5), PATH2 (VIF1 DIRECT/DIRECTHL) and PATH3 (DMAC
+// channel 2, or the GIF FIFO at 0x10006000) and turns them into GS
+// register writes / image data.
+//
+// GIFtag (ee_regs.h ee::giftag): NLOOP, EOP, PRE+PRIM, FLG, NREG, REGS.
+//   PACKED (FLG 0): NLOOP x NREG quadwords, one per descriptor:
+//     PRIM   -> PRIM = data bits 10..0
+//     RGBAQ  -> RGBAQ = R w0[7..0], G w1[7..0], B w2[7..0], A w3[7..0], Q = the
+//               internal Q (GsRegs::q)
+//     ST     -> ST = S w0, T w1; internal Q = w2
+//     UV     -> UV = U w0[13..0], V w1[13..0]
+//     XYZF2  -> X w0[15..0], Y w1[15..0], Z w2[27..4], F w3[11..4];
+//               ADC (w3 bit 15) = 1 makes it XYZF3 (no kick)
+//     XYZ2   -> X w0[15..0], Y w1[15..0], Z w2; ADC (w3 bit 15) -> XYZ3
+//     TEX0_1/2, CLAMP_1/2 -> the 64-bit low half
+//     FOG    -> FOG = w3[11..4] << 56
+//     XYZF3/XYZ3 -> as above without kick
+//     A+D    -> register (bits 71..64) = data (bits 63..0)
+//     NOP    -> nothing
+//   REGLIST (FLG 1): NLOOP x NREG doublewords, written raw to the
+//     descriptor's register (A+D and NOP descriptors write nothing); an odd
+//     count pads the last quadword's upper half.
+//   IMAGE (FLG 2/3): NLOOP quadwords to Gs::image_write.
+// Every GIFtag resets the internal Q to 1.0f. PRE=1 writes PRIM before the
+// data. NLOOP = 0 transfers nothing (EOP still ends the packet). A packet
+// ends at the tag with EOP once its data is consumed.
+//
+// Arbitration: a path that has started a packet owns the GIF until its EOP
+// (then the next queued path is served, PATH1 > PATH2 > PATH3); a push on
+// another path returns 0 accepted (a stall the DMAC/VIF retries). PATH3 is
+// also refused while masked by GIF_MODE.M3R or VIF1 MSKPATH3.
+//
+// Registers (0x10003000 block, ee_regs.h ee::gif): CTRL (RST resets the GIF
+// state and every path's packet; PSE pauses: every push returns 0), MODE
+// (M3R, IMT stored), STAT (M3R, M3P, IMT, PSE, P3Q/P2Q/P1Q = that path is
+// waiting, OPH = a packet is in progress, APATH = the owning path, FQC = 0:
+// transfers are consumed synchronously), TAG0-3 (last GIFtag), CNT, P3CNT,
+// P3TAG read back what the parser holds.
+#pragma once
+#include <span>
+
+#include "common/dma.h"
+#include "common/types.h"
+#include "ee/io_device.h"
+
+namespace ps2 {
+class Stream;
+}
+
+namespace ps2::gs {
+
+class Gs;
+
+class Gif final : public ee::IoDevice {
+public:
+    explicit Gif(Gs& gs);
+
+    void reset();
+
+    /// Quadwords from a path; returns how many leading quadwords were
+    /// accepted (0 = the GIF is owned by another path / paused / PATH3
+    /// masked). path is 1, 2 or 3.
+    size_t push(unsigned path, std::span<const u128> qw);
+    /// The DMAC channel 2 endpoint (PATH3).
+    DmaSink& path3_sink() { return path3_; }
+
+    /// VIF1 MSKPATH3.
+    void set_path3_vif_mask(bool masked);
+    /// No path owns the GIF and nothing is queued (FLUSHA / SyncPath view).
+    bool idle() const;
+
+    // IoDevice: 0x10003000 register block; FIFO 0x10006000 via write128.
+    u32 read32(u32 addr) override;
+    void write32(u32 addr, u32 value) override;
+    void write128(u32 addr, const u128& v) override;
+    const char* name() const override { return "gif"; }
+
+    void serialize(Stream& s);  ///< "GIF " v1
+
+private:
+    class Path3Sink final : public DmaSink {
+    public:
+        explicit Path3Sink(Gif& g) : gif_(g) {}
+        size_t push(std::span<const u128> qw) override { return gif_.push(3, qw); }
+        const char* name() const override { return "gif.path3"; }
+
+    private:
+        Gif& gif_;
+    };
+
+    /// Per-path packet parser state.
+    struct PathState {
+        bool in_packet = false;  ///< a tag was read and its packet has not ended
+        u64 tag_lo = 0, tag_hi = 0;
+        u32 nloop = 0;           ///< loops remaining for the current tag
+        u32 reg = 0;             ///< descriptor index inside the loop
+        bool tag_pending = true; ///< the next quadword is a GIFtag
+        bool reglist_half = false;
+        bool waiting = false;    ///< refused since its last accepted push
+    };
+
+    Gs& gs_;
+    Path3Sink path3_;
+    PathState path_[4];  ///< [1..3] used
+    unsigned owner_ = 0; ///< 0 = idle, else the path mid-packet
+    u32 ctrl_ = 0, mode_ = 0;
+    bool vif_m3p_ = false;
+};
+
+}  // namespace ps2::gs

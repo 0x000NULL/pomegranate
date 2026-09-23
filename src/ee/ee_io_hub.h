@@ -13,9 +13,12 @@
 //   register address, reads 0) so a polled-but-unrouted register shows up by
 //   name in the ranked counter table and trips --stop-on-unimpl.
 //
+// M4 adds (set_route, Machine wiring): 0x30 GIF, 0x38-0x3B VIF0, 0x3C-0x3F
+// VIF1, 0x40 VIF0 FIFO, 0x50 VIF1 FIFO, 0x60 GIF FIFO.
+//
 // Width policy: 4 -> read32/write32; 8 -> two words (a, a+4), lo | hi << 32;
-// 1/2 -> lane extract from read32(a & ~3) / IoDevice::write_narrow; 128 via
-// the inherited MmioHandler default (two 64-bit halves).
+// 1/2 -> lane extract from read32(a & ~3) / IoDevice::write_narrow; 16 ->
+// IoDevice::write128/read128 (the FIFO ports take whole quadwords).
 #pragma once
 #include <array>
 
@@ -36,8 +39,13 @@ public:
     /// {0, 0x80000000, 0xA0000000}.
     void attach(EeBus& bus);
 
+    /// Routes the 256-byte blocks [first, last] (0x00..0xFF) to `dev`.
+    void set_route(unsigned first, unsigned last, IoDevice* dev);
+
     u64 read(u32 phys, unsigned bytes) override;
     void write(u32 phys, unsigned bytes, u64 v) override;
+    void read128(u32 phys, u128& out) override;
+    void write128(u32 phys, const u128& v) override;
     const char* name() const override { return "ee.io"; }
 
     /// The device owning physical address `phys` (alias bits ignored), or

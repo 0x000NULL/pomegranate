@@ -16,6 +16,8 @@ EE_LDFLAGS:= -nostdlib -T ee/link.ld -Wl,--gc-sections
 
 EE_TESTS := hello syscalls_probe alu64 muldiv branch loadstore mmi fpu cop0 timer intc \
             threads sema sleep alarm setsyscall handlers
+# M4: GS test programs (tests/golden/ENABLED; helpers in ee/gs_test.h).
+EE_TESTS += gs_clear gs_tri gs_tex gs_clut gs_blend gs_fmt
 EE_ELFS  := $(addprefix bin/ee_,$(addsuffix .elf,$(EE_TESTS)))
 
 IOP_STRIP ?= mipsel-none-elf-strip
@@ -30,7 +32,7 @@ IOP_EXPECTED := $(addprefix bin/iop_,$(addsuffix .expected,$(IOP_TESTS)))
 
 all: $(EE_ELFS) $(IOP_IRXS) $(IOP_EXPECTED)
 
-bin/ee_%.elf: ee/%.c ee/crt0.S ee/link.ld ee/ps2test.h
+bin/ee_%.elf: ee/%.c ee/crt0.S ee/link.ld ee/ps2test.h ee/gs_test.h
 	@mkdir -p bin
 	$(EE_CC) $(EE_CFLAGS) $(EE_LDFLAGS) -o $@ ee/crt0.S $<
 	$(EE_STRIP) --strip-all $@

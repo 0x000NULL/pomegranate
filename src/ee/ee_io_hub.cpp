@@ -17,6 +17,29 @@ EeIoHub::EeIoHub(IoDevice& timers, IoDevice& intc, IoDevice& sio, IoDevice& dmac
     route_[0xFF] = &exit;
 }
 
+void EeIoHub::set_route(unsigned first, unsigned last, IoDevice* dev) {
+    for (unsigned b = first; b <= last && b < route_.size(); ++b) route_[b] = dev;
+}
+
+void EeIoHub::read128(u32 phys, u128& out) {
+    const u32 a = phys & kPhysMask & ~0xFu;
+    if (IoDevice* dev = route(a)) {
+        dev->read128(a, out);
+        return;
+    }
+    out.d[0] = out.d[1] = 0;
+    IoDevice::unimpl_read(a);
+}
+
+void EeIoHub::write128(u32 phys, const u128& v) {
+    const u32 a = phys & kPhysMask & ~0xFu;
+    if (IoDevice* dev = route(a)) {
+        dev->write128(a, v);
+        return;
+    }
+    IoDevice::unimpl_write(a, v.w[0]);
+}
+
 void EeIoHub::attach(EeBus& bus) {
     bus.map_mmio(kWindowBase, kWindowSize, this);
     bus.map_mmio(kWindowBase | 0x80000000u, kWindowSize, this);

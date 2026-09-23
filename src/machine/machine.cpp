@@ -74,6 +74,10 @@ Machine::Machine(const MachineConfig& cfg)
       sif_hw_(sched_, ee_mem_, iop_mem_),
       dmac_(sched_, ee::IrqLine{this, &Machine::dmac_irq_sink}, ee_mem_, iop_mem_, sif_hw_),
       vblank_(sched_, intc_, timers_, timing_),
+      gs_(gs_mem_, raster_, intc_),
+      gif_(gs_),
+      vif0_(0, ee_mem_, intc_, nullptr),
+      vif1_(1, ee_mem_, intc_, &gif_),
       hub_(timers_, intc_, sio_, dmac_, sif_hw_.ee_view(), exit_),
       iop_intc_(iop::CoreLine{this, &Machine::iop_irq_sink}),
       iop_dmac_(sched_, iop_intc_, iop_mem_),
@@ -94,8 +98,37 @@ Machine::Machine(const MachineConfig& cfg)
     iop_dmac_.attach_port(iop::dma::CH_SIO2_IN, &sio2_.in_port());
     iop_dmac_.attach_port(iop::dma::CH_SIO2_OUT, &sio2_.out_port());
     kernel_.attach(core_, intc_, ee_bus_, sio_, timers_, dmac_, sif_hw_);
+    // M4: graphics wiring.
+    kernel_.set_gs(&gs_);
+    hub_.set_route(0x30, 0x30, &gif_);
+    hub_.set_route(0x38, 0x3B, &vif0_);
+    hub_.set_route(0x3C, 0x3F, &vif1_);
+    hub_.set_route(0x40, 0x40, &vif0_);
+    hub_.set_route(0x50, 0x50, &vif1_);
+    hub_.set_route(0x60, 0x60, &gif_);
+    dmac_.attach_sink(ee::dmac::CH_VIF0, &vif0_);
+    dmac_.attach_sink(ee::dmac::CH_VIF1, &vif1_);
+    dmac_.attach_sink(ee::dmac::CH_GIF, &gif_.path3_sink());
+    dmac_.set_cpcond_line(ee::IrqLine{this, &Machine::cpcond_sink});
+    vblank_.set_hooks(ee::VblankSource::Hooks{this, &Machine::vblank_start_hook, &Machine::vblank_end_hook});
     reset();
 }
+
+void Machine::cpcond_sink(void* self, bool level) { static_cast<Machine*>(self)->core_.s.cpcond0 = level; }
+
+void Machine::vblank_start_hook(void* self, u64 field) {
+    Machine* m = static_cast<Machine*>(self);
+    m->gs_.on_vblank_start(field);
+    m->crtc_.readback(m->gs_.priv(), m->gs_mem_, (field & 1u) != 0, m->frame_);
+    m->frame_index_ = m->vblank_.frames();
+    if (m->frame_.nonblack()) {
+        ++m->frames_nonblack_;
+        if (m->first_nonblack_ < 0) m->first_nonblack_ = static_cast<s64>(m->frame_index_);
+    }
+    if (m->frame_sink_) m->frame_sink_(m->frame_sink_self_, m->frame_, m->frame_index_);
+}
+
+void Machine::vblank_end_hook(void* self, u64 field) { static_cast<Machine*>(self)->gs_.on_vblank_end(field); }
 
 void Machine::irq_sink(void* self, bool level) {
     static_cast<Machine*>(self)->core_.set_int_line(0, level);
@@ -125,6 +158,7 @@ void Machine::install_maps() {
     ee_bus_.install_fixed_map(ee_mem_, iop_mem_);
     iop_bus_.install_fixed_map(iop_mem_, ee_mem_.bios);
     hub_.attach(ee_bus_);
+    gs_.attach(ee_bus_);
     iop_hub_.attach(iop_bus_);
 }
 
@@ -169,6 +203,16 @@ void Machine::reset() {
     iop_exit_.reset();
     sif_hw_.reset();
     dmac_.reset();
+    gs_mem_.reset();
+    raster_.stats = gs::RasterStats{};
+    gs_.reset();
+    gif_.reset();
+    vif0_.reset();
+    vif1_.reset();
+    frame_ = gs::Frame{};
+    frame_index_ = 0;
+    frames_nonblack_ = 0;
+    first_nonblack_ = -1;
     iop_core_.reset(0);
     iop_core_.s.cycles = 0;
     iop_hle_.reset();
@@ -397,7 +441,7 @@ void Machine::run_iop_to(Cycles t) {
 // --- save state -------------------------------------------------------------------------
 
 void Machine::serialize(Stream& st) {
-    if (st.section_begin("MACH", 5)) {
+    if (st.section_begin("MACH", 6)) {
         u8 region = static_cast<u8>(cfg_.region);
         u64 frames = vblank_.frames();
         s32 code = exit_code_;
@@ -412,6 +456,11 @@ void Machine::serialize(Stream& st) {
         st.bytes(elf_sha_, sizeof elf_sha_);
         st.value(idle_cycles_);
         st.value(iop_idle_cycles_);
+        st.value(frames_nonblack_);
+        st.value(first_nonblack_);
+        for (u64& n : raster_.stats.prims) st.value(n);
+        st.value(raster_.stats.pixels);
+        st.value(raster_.stats.texels);
         st.section_end();
         if (st.loading()) {
             exit_code_ = code;
@@ -440,6 +489,11 @@ void Machine::serialize(Stream& st) {
     iop_exit_.serialize(st);
     sif_hw_.serialize(st);
     dmac_.serialize(st);
+    gs_mem_.serialize(st);
+    gs_.serialize(st);
+    gif_.serialize(st);
+    vif0_.serialize(st);
+    vif1_.serialize(st);
     if (st.loading()) {
         intc_.sync();
         iop_intc_.sync();
@@ -451,7 +505,7 @@ void Machine::serialize(Stream& st) {
 
 u64 Machine::config_hash() const {
     u64 h = 0xCBF29CE484222325ull;
-    h = fnv1a64_bytes("ps2emu-m3", 9, h);
+    h = fnv1a64_bytes("ps2emu-m4", 9, h);
     const u8 region = static_cast<u8>(cfg_.region);
     h = fnv1a64_bytes(&region, 1, h);
     h = fnv1a64_bytes(elf_sha_, sizeof elf_sha_, h);

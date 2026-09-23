@@ -23,6 +23,7 @@
 #include "ee/ee_regs.h"
 #include "ee/ee_sio.h"
 #include "ee/hle_kernel/hle_kernel.h"
+#include "gs/gs.h"
 
 namespace ps2::ee {
 
@@ -271,6 +272,7 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
             // (TODO(verify): ps2sdk declares the u64 result, not its meaning).
             const u64 old = gs_imr_;
             gs_imr_ = arg64(core, 0);
+            if (gs_) gs_->put_imr(gs_imr_);
             LOG(ee_kernel, "GsPutIMR(%016llx) (was %016llx)", static_cast<unsigned long long>(gs_imr_),
                 static_cast<unsigned long long>(old));
             ret64(core, old);

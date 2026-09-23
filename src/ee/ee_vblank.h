@@ -38,6 +38,15 @@ public:
     /// M3: the IOP INTC also sees VBLANK start (line 0) and end (line 11).
     /// Construction-time wiring, not saved; null = no IOP.
     void set_iop_intc(iop::IopIntc* intc) { iop_intc_ = intc; }
+    /// M4: called at VblankStart (before the INTC lines are raised) and
+    /// VblankEnd with the field index - the GS (CSR.VSINT/FIELD) and the
+    /// Machine's CRTC readback / frame capture. Construction-time wiring.
+    struct Hooks {
+        void* self = nullptr;
+        void (*start)(void* self, u64 field) = nullptr;
+        void (*end)(void* self, u64 field) = nullptr;
+    };
+    void set_hooks(const Hooks& h) { hooks_ = h; }
 
 private:
     static void on_start(void* self, u64 param, Cycles now);
@@ -51,6 +60,7 @@ private:
     u64 frames_ = 0;
     bool in_vblank_ = false;
     iop::IopIntc* iop_intc_ = nullptr;
+    Hooks hooks_{};
 };
 
 }  // namespace ps2::ee
