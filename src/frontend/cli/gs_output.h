@@ -52,9 +52,9 @@ inline void print_gs_summary(FILE* f, Machine& m, const FrameDumper& d) {
                  m.last_frame_index(), fr.width, fr.height, fr.crc(), d.written);
     std::fprintf(f,
                  "gs_prims_by_path: path1 %" PRIu64 " path2 %" PRIu64 " path3 %" PRIu64
-                 "\nvu_pairs: vu0 %" PRIu64 " vu1 %" PRIu64 "\nxgkicks: %" PRIu64 "\n",
+                 "\nvu_pairs: vu0 %" PRIu64 " vu1 %" PRIu64 "\nxgkicks: %" PRIu64 "\ngs_cross_format_reads: %" PRIu64 "\n",
                  m.gif().prims_by_path(1), m.gif().prims_by_path(2), m.gif().prims_by_path(3), m.vu(0).pairs(),
-                 m.vu(1).pairs(), m.vu(1).xgkicks());
+                 m.vu(1).pairs(), m.vu(1).xgkicks(), m.gs_mem().cross_format_reads());
 }
 
 }  // namespace ps2::cli

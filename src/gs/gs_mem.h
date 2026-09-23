@@ -68,6 +68,13 @@ public:
     /// (CT24/Z24 keep bits 31..24; T8H/T4HL/T4HH keep the rest). No-op for an
     /// invalid psm.
     void write(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 v);
+    /// read() for texture sampling (M6, DECISIONS #57b): also counts a
+    /// cross-format read - the texel's 8 KB page was last written with a
+    /// different memory layout (e.g. drawn as CT32, sampled as T8), which is
+    /// exactly where the unverified swizzle tables (#47) become visible.
+    /// T8H/T4HL/T4HH count as the 32-bit layout they live in.
+    u32 read_tex(u32 psm, u32 bp, u32 bw, u32 x, u32 y);
+    u64 cross_format_reads() const { return cross_reads_; }
 
     // --- transmission (BITBLTBUF / TRXPOS / TRXREG / TRXDIR) ------------------------------
 
@@ -121,9 +128,14 @@ public:
     void serialize(Stream& s);  ///< "GSMM" v1 (4 MB + CLUT + CBP0/1)
 
 private:
+    static constexpr u32 kPages = 512;
     u32* words_;  ///< kWords, heap-allocated (4 MB)
     u16 clut_[kClutHalfwords]{};
     u32 cbp0_ = 0, cbp1_ = 0;
+    /// Layout class of the last write per 8 KB page (0 = never written).
+    u8 page_class_[kPages]{};
+    u64 cross_reads_ = 0;
+    u32 cross_seen_ = 0;  ///< (from, to) class pairs already logged, one bit each
 };
 
 }  // namespace ps2::gs

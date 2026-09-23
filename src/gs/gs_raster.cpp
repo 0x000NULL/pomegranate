@@ -340,7 +340,7 @@ private:
     /// One texel (already wrapped coordinates) as ABGR8888.
     u32 texel(u32 tx, u32 ty) const {
         ++stats_.texels;
-        const u32 raw = m_.read(s_.tpsm, s_.tbp, s_.tbw, tx, ty);
+        const u32 raw = m_.read_tex(s_.tpsm, s_.tbp, s_.tbw, tx, ty);
         switch (s_.tpsm) {
             case psm::CT32: case psm::Z32: return raw;
             case psm::CT24: case psm::Z24: {

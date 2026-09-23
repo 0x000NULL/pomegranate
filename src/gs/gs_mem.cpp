@@ -147,6 +147,9 @@ void GsMemory::reset() {
     std::memset(words_, 0, kBytes);
     std::memset(clut_, 0, sizeof clut_);
     cbp0_ = cbp1_ = 0;
+    std::memset(page_class_, 0, sizeof page_class_);
+    cross_reads_ = 0;
+    cross_seen_ = 0;
 }
 
 GsMemory::Loc GsMemory::locate(u32 p, u32 bp, u32 bw, u32 x, u32 y) {
@@ -199,6 +202,45 @@ GsMemory::Loc GsMemory::locate(u32 p, u32 bp, u32 bw, u32 x, u32 y) {
     return l;
 }
 
+namespace {
+
+/// Memory layout classes for the cross-format counter: formats in one class
+/// share a page/block/column organisation.
+u8 layout_class(u32 p) {
+    switch (p) {
+        case psm::CT32: case psm::CT24: case psm::T8H: case psm::T4HL: case psm::T4HH: return 1;
+        case psm::CT16: return 2;
+        case psm::CT16S: return 3;
+        case psm::T8: return 4;
+        case psm::T4: return 5;
+        case psm::Z32: case psm::Z24: return 6;
+        case psm::Z16: return 7;
+        case psm::Z16S: return 8;
+        default: return 0;
+    }
+}
+
+}  // namespace
+
+u32 GsMemory::read_tex(u32 p, u32 bp, u32 bw, u32 x, u32 y) {
+    const Loc l = locate(p, bp, bw, x, y);
+    if (l.bits == 0) return 0;
+    const u32 page = (l.word & (kWords - 1u)) >> 11;
+    const u8 was = page_class_[page], now = layout_class(p);
+    if (was != 0 && was != now) {
+        ++cross_reads_;
+        const u32 bit = 1u << ((was - 1u) * 4u % 32u + (now - 1u) % 4u);
+        if (!(cross_seen_ & bit)) {
+            cross_seen_ |= bit;
+            LOG(gs, "cross-format texture read: page %u last written as layout class %u, sampled as psm %02x (TODO(verify) swizzle, DECISIONS #47)",
+                page, was, p);
+        }
+    }
+    const u32 w = words_[l.word & (kWords - 1u)];
+    if (l.bits == 32) return w;
+    return (w >> l.shift) & ((1u << l.bits) - 1u);
+}
+
 u32 GsMemory::read(u32 p, u32 bp, u32 bw, u32 x, u32 y) const {
     const Loc l = locate(p, bp, bw, x, y);
     if (l.bits == 0) return 0;
@@ -210,6 +252,7 @@ u32 GsMemory::read(u32 p, u32 bp, u32 bw, u32 x, u32 y) const {
 void GsMemory::write(u32 p, u32 bp, u32 bw, u32 x, u32 y, u32 v) {
     const Loc l = locate(p, bp, bw, x, y);
     if (l.bits == 0) return;
+    page_class_[(l.word & (kWords - 1u)) >> 11] = layout_class(p);
     u32& w = words_[l.word & (kWords - 1u)];
     if (l.bits == 32) {
         w = v;
@@ -434,11 +477,14 @@ void GsMemory::Trx::serialize(Stream& s) {
 }
 
 void GsMemory::serialize(Stream& s) {
-    if (!s.section_begin("GSMM", 1)) return;
+    if (!s.section_begin("GSMM", 2)) return;
     s.blob(words_, kBytes);
     s.bytes(clut_, sizeof clut_);
     s.value(cbp0_);
     s.value(cbp1_);
+    s.array(page_class_);
+    s.value(cross_reads_);
+    s.value(cross_seen_);
     s.section_end();
 }
 
