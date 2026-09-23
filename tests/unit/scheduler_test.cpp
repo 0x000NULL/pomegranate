@@ -131,3 +131,23 @@ TEST_CASE("Scheduler: 256 live events fit") {
     }
     CHECK(s.live_count() == 256);
 }
+
+TEST_CASE("Scheduler: Rational::nth is exact and overflow-free at large n") {
+    using namespace ps2;
+    // Small n: identical to the naive n*num/den.
+    for (s64 n = 0; n < 5000; ++n) {
+        CHECK(kNtscLine.nth(n) == n * kNtscLine.num / kNtscLine.den);
+        CHECK(kPalLine.nth(n) == n * kPalLine.num / kPalLine.den);
+    }
+    // n = 2^40 lines: the naive product (2^40 * 295206912 ~ 2^78) overflows
+    // s64; the split form must still give floor(n * num / den).
+    const s64 n = s64(1) << 40;
+    // floor(2^40 * 295206912 / 15750) computed with 128-bit arithmetic.
+    const unsigned __int128 wide = static_cast<unsigned __int128>(n) * 295206912u / 15750u;
+    CHECK(kNtscLine.nth(n) == static_cast<s64>(wide));
+    // Monotonic and drift-free: consecutive lines differ by 18743 or 18744.
+    for (s64 k = n; k < n + 2000; ++k) {
+        const s64 d = kNtscLine.nth(k + 1) - kNtscLine.nth(k);
+        CHECK((d == 18743 || d == 18744));
+    }
+}

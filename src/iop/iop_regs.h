@@ -978,4 +978,14 @@ inline constexpr unsigned STRING_GPR = 5;
 inline constexpr unsigned LENGTH_GPR = 6;
 }  // namespace console
 
+// ---------------------------------------------------------------------------
+// Emulator-only debug ports (not hardware)                             [emu]
+// ---------------------------------------------------------------------------
+/// IOP twin of ee::debug::EXIT_PORT: a 32-bit store stops the machine with
+/// that exit code. Unused address inside the IOP scratchpad page's unmapped
+/// tail (real SPR is only 1 KB). Used from M3 on.
+namespace debug {
+inline constexpr u32 EXIT_PORT = 0x1F80FFF0;
+}  // namespace debug
+
 }  // namespace ps2::iop

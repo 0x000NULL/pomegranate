@@ -133,6 +133,24 @@ inline constexpr unsigned TAGLO = 28;
 inline constexpr unsigned TAGHI = 29;
 inline constexpr unsigned ERROREPC = 30;
 
+/// Count increments once per EE cycle (ps2tek: "COP0 Count"); when
+/// Count == Compare the COP0 timer interrupt is signalled (Cause.IP7).
+/// The emulator keeps Count virtual: `u32(cycles - count_base)`.
+/// PRId of the R5900: implementation 0x2E, revision 0x20.
+/// TODO(verify): revision field; ps2tek does not state it (FCR0 is 0x2E30
+/// per hardware-recorded ps2autotests output, so 0x2E is the family).
+inline constexpr u32 PRID_R5900 = 0x00002E20;
+/// Status a game sees when the Sony kernel jumps to its ELF: coprocessors
+/// 0-2 usable, master interrupt enable, INT0 (INTC) and INT1 (DMAC)
+/// unmasked, interrupts enabled, kernel mode, EXL/ERL/BEV clear. This is
+/// the post-BIOS boot contract used by the HLE loader (DECISIONS.md M1).
+inline constexpr u32 STATUS_BOOT = 0x70010C01;
+/// Config after the BIOS: kseg0 cached (K0=3), 8 KB D-cache (DC=1), 16 KB
+/// I-cache (IC=2), branch prediction, D/I cache enable, DIE.
+/// TODO(verify): field positions beyond K0 are from memory of the R5900
+/// manual, not from ps2tek; nothing at M1 depends on the value.
+inline constexpr u32 CONFIG_BOOT = 0x00071443;
+
 /// Exception vectors (ps2tek "EE COP0 Exception Handling").
 ///   Name           Normal      Bootstrap  Level
 ///   Reset/NMI      BFC00000h   BFC00000h  2
@@ -1024,6 +1042,17 @@ namespace misc {
 inline constexpr u32 MCH_DRD = 0x1000F430;   ///< RDRAM initialisation data
 inline constexpr u32 MCH_RICM = 0x1000F440;  ///< RDRAM initialisation command
 }  // namespace misc
+
+// ---------------------------------------------------------------------------
+// Emulator-only debug ports (not hardware)                             [emu]
+// ---------------------------------------------------------------------------
+/// A 32-bit store to EXIT_PORT stops the machine with that value as the
+/// guest exit code (tests/mips/ee/ps2test.h `test_exit`). The address is in
+/// the EE register window but no real device lives at 0x1000FFF0
+/// (PS2EMU_PROMPT.md 3: "an emulator-only debug port at an unused address").
+namespace debug {
+inline constexpr u32 EXIT_PORT = 0x1000FFF0;
+}  // namespace debug
 
 // ---------------------------------------------------------------------------
 // GS privileged registers                                    [tek][wiki][sdk]

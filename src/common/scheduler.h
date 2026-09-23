@@ -32,7 +32,11 @@ constexpr Cycles kSpu2SamplePeriod = 6144;
 /// its answer from n, not from the previous answer.
 struct Rational {
     s64 num, den;
-    constexpr Cycles nth(s64 n) const { return n * num / den; }
+    /// Same value as `n * num / den`, computed as
+    /// `(n / den) * num + ((n % den) * num) / den` so the product never
+    /// exceeds den * num (n * num alone overflows s64 after ~23 emulated
+    /// days of NTSC lines).
+    constexpr Cycles nth(s64 n) const { return (n / den) * num + ((n % den) * num) / den; }
 };
 
 /// NTSC: 59.94 Hz fields (the familiar "60 * 1000/1001"), 525 lines/frame,
