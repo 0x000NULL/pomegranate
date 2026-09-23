@@ -6,6 +6,8 @@
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
 #include "ee/ee_timers.h"
+#include "iop/iop_intc.h"
+#include "iop/iop_regs.h"
 
 namespace ps2::ee {
 
@@ -44,6 +46,7 @@ void VblankSource::on_start(void* self, u64 param, Cycles now) {
     LOG(sched, "vblank start field %llu (frame %llu)", static_cast<unsigned long long>(f),
         static_cast<unsigned long long>(v->frames_));
     v->intc_.raise(intc::VBLANK_START);
+    if (v->iop_intc_) v->iop_intc_->raise(iop::intc::VBLANK);
     v->timers_.on_vblank(true, v->start_time(f));
     v->sched_->schedule(EventKind::VblankEnd, v->end_time(f), f);
 }
@@ -54,6 +57,7 @@ void VblankSource::on_end(void* self, u64 param, Cycles now) {
     const u64 f = param;
     v->in_vblank_ = false;
     v->intc_.raise(intc::VBLANK_END);
+    if (v->iop_intc_) v->iop_intc_->raise(iop::intc::EVBLANK);
     v->timers_.on_vblank(false, v->end_time(f));
     v->field_ = f + 1;
     v->sched_->schedule(EventKind::VblankStart, v->start_time(f + 1), f + 1);

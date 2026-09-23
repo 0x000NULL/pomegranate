@@ -79,6 +79,7 @@ enum class EventKind : u16 {
     Cdvd,
     SifPoll,
     Alarm,
+    IopKernel,  ///< IOP HLE kernel timed work (alarms, DelayThread, reboot) - M3
     Test,
     Count,
 };

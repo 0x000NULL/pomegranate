@@ -14,6 +14,10 @@ namespace ps2 {
 class Stream;
 }
 
+namespace ps2::iop {
+class IopIntc;
+}
+
 namespace ps2::ee {
 
 class Intc;
@@ -31,6 +35,9 @@ public:
     Cycles start_time(u64 field) const;  ///< field.nth(f) + line.nth(vblank_off_lines)
     Cycles end_time(u64 field) const;    ///< field.nth(f + 1)
     void serialize(Stream& s);           ///< "VBLK" v1
+    /// M3: the IOP INTC also sees VBLANK start (line 0) and end (line 11).
+    /// Construction-time wiring, not saved; null = no IOP.
+    void set_iop_intc(iop::IopIntc* intc) { iop_intc_ = intc; }
 
 private:
     static void on_start(void* self, u64 param, Cycles now);
@@ -43,6 +50,7 @@ private:
     u64 field_ = 0;
     u64 frames_ = 0;
     bool in_vblank_ = false;
+    iop::IopIntc* iop_intc_ = nullptr;
 };
 
 }  // namespace ps2::ee

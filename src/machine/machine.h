@@ -8,7 +8,10 @@
 // deadline (never more than Scheduler::kMaxSlice cycles), advances the
 // scheduler to the core's time, and stops on guest exit, a fatal
 // exception, the cycle/frame budget, or (when configured) the first
-// unimplemented op/register/syscall counter. The IOP slot is M3.
+// unimplemented op/register/syscall counter. Each slice runs the EE to the
+// target, then the IOP to the time the EE reached, then advances the
+// scheduler (M3); a parked core skips its share of the slice without
+// fetching.
 //
 // State: serialize() writes every component in a fixed order; save_state /
 // load_state wrap it in a StateHeader whose config hash covers the region
@@ -26,6 +29,7 @@
 #include "common/types.h"
 #include "ee/ee_core.h"
 #include "ee/ee_debug_exit.h"
+#include "ee/ee_dmac.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_io_hub.h"
 #include "ee/ee_sif_boundary.h"
@@ -34,6 +38,13 @@
 #include "ee/ee_vblank.h"
 #include "ee/hle_kernel/hle_kernel.h"
 #include "ee/video_timing.h"
+#include "iop/hle/iop_hle.h"
+#include "iop/iop_core.h"
+#include "iop/iop_devices.h"
+#include "iop/iop_dmac.h"
+#include "iop/iop_intc.h"
+#include "iop/iop_io_hub.h"
+#include "sif/sif.h"
 
 namespace ps2 {
 
@@ -96,6 +107,7 @@ struct RunResult {
     u64 frames = 0;          // vblank frames at return
     int exit_code = 0;       // valid when reason == GuestExit
     Cycles idle_cycles = 0;  // cycles skipped while the EE was parked (cumulative)
+    Cycles iop_idle_cycles = 0;  // EE-clock cycles skipped while the IOP was parked (cumulative)
     u32 first_sif = 0;       // valid when reason == SifBoundary: register address or syscall id
     SifKind first_sif_kind = SifKind::None;
     u32 first_sif_pc = 0;    // pc of the accessing instruction (register) or of the slice end (syscall)
@@ -119,6 +131,11 @@ public:
     /// install the fioWrite intercept. On failure `err` names the reason
     /// and the machine is left reset.
     bool load_elf(std::span<const u8> bytes, const std::string& argv0, std::string* err);
+
+    /// IOP test harness (M3): reset, park the EE, and load + start `bytes`
+    /// as an IRX module on the HLE IOP (argv[0] = argv0). The config hash
+    /// covers the IRX's SHA-256 like an ELF's.
+    bool load_irx(std::span<const u8> bytes, const std::string& argv0, std::string* err);
 
     RunResult run(const RunBudget& budget);
 
@@ -144,6 +161,20 @@ public:
     ee::HleKernel& kernel() { return kernel_; }
     ee::DebugExit& debug_exit() { return exit_; }
     ee::SifBoundary& sif() { return sif_; }
+    iop::IopCore& iop_core() { return iop_core_; }
+    iop::hle::IopHle& iop_hle() { return iop_hle_; }
+    iop::IopIntc& iop_intc() { return iop_intc_; }
+    iop::IopDmac& iop_dmac() { return iop_dmac_; }
+    iop::IopTimers& iop_timers() { return iop_timers_; }
+    iop::Sio2& sio2() { return sio2_; }
+    iop::Spu2& spu2() { return spu2_; }
+    iop::UsbOhci& usb() { return usb_; }
+    iop::IopDebugExit& iop_debug_exit() { return iop_exit_; }
+    IopBus& iop_bus() { return iop_bus_; }
+    IopMemory& iop_mem() { return iop_mem_; }
+    sif::Sif& sif_hw() { return sif_hw_; }
+    ee::EeDmac& dmac() { return dmac_; }
+    Cycles iop_idle_cycles() const { return iop_idle_cycles_; }
     u64 frames() const { return vblank_.frames(); }
     Cycles idle_cycles() const { return idle_cycles_; }
     int exit_code() const { return exit_code_; }
@@ -160,7 +191,12 @@ private:
     static void irq_sink(void* self, bool level);
     static void stop_sink(void* self, int code);
     static void sif_sink(void* self, u32 addr, bool write);
+    static void iop_irq_sink(void* self, bool level);
+    static void dmac_irq_sink(void* self, bool level);
+    static void iop_stop_sink(void* self, int code);
     void install_maps();
+    /// Run the IOP to EE-clock time `t` (skipping while it is parked).
+    void run_iop_to(Cycles t);
     /// Record the first SIF interaction (once) and log the boundary line.
     void note_sif(SifKind kind, u32 id, u32 pc);
 
@@ -184,11 +220,26 @@ private:
     ee::VblankSource vblank_;
     ee::EeIoHub hub_;
 
+    // M3: the IOP, its devices, the SIF and the EE DMAC.
+    iop::IopCore iop_core_;
+    iop::IopIntc iop_intc_;
+    iop::IopDmac iop_dmac_;
+    iop::IopTimers iop_timers_;
+    iop::Sio2 sio2_;
+    iop::Spu2 spu2_;
+    iop::UsbOhci usb_;
+    iop::IopDebugExit iop_exit_;
+    sif::Sif sif_hw_;
+    ee::EeDmac dmac_;
+    iop::hle::IopHle iop_hle_;
+    iop::IopIoHub iop_hub_;
+
     u8 elf_sha_[32]{};
     bool elf_loaded_ = false;
     u32 elf_entry_ = 0;
     int exit_code_ = 0;
     Cycles idle_cycles_ = 0;
+    Cycles iop_idle_cycles_ = 0;
     u32 first_sif_ = 0;
     SifKind first_sif_kind_ = SifKind::None;
     u32 first_sif_pc_ = 0;

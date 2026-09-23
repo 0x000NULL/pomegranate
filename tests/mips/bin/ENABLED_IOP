@@ -1,0 +1,7 @@
+# IRX basenames in this directory that tests/unit/iop_irx_test.cpp runs in
+# process ("IOP irx: own test programs"): each must end with GuestExit code 0
+# (the IOP HLE kernel's harness stop), print exactly its .expected on the IOP
+# stdout, and leave every unimplemented counter at zero. `xfail <reason>`
+# rows must not pass yet:
+#   m3  the R3000A core / IOP HLE kernel is not in place yet (M3 step 0)
+iop_hello.irx xfail m3

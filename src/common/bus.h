@@ -373,9 +373,19 @@ public:
 /// install_fixed_map only needs to install each mapping once.
 class IopBus : public PageTable<29> {
 public:
-    /// Installs every fixed IOP mapping. `bios` is the (shared) ROM chip
-    /// image/HLE window backing store - owned by whoever constructs the
-    /// machine, not by IopMemory, since the EE and IOP see the same chip.
+    /// IOP HLE trampoline page (DECISIONS.md "M3 interface amendments"):
+    /// 256 slots of `BREAK 0x2000+n; nop; nop; nop` at BIOS page 0x1FC20000,
+    /// disjoint from the EE's page 0x1FC10000 in the shared ROM buffer. The
+    /// IOP HLE kernel sets $ra = trampoline_addr(slot) before calling guest
+    /// code; the core hands the BREAK to IopKernelHook::on_trampoline.
+    static constexpr u32 kTrampolineBase = 0x1FC20000u;
+    static constexpr u32 kTrampolineSlots = 256;
+    static constexpr u32 trampoline_addr(u32 slot) { return 0x9FC20000u + slot * 16u; }
+
+    /// Installs every fixed IOP mapping and writes the IOP trampoline table
+    /// into `bios`, the (shared) ROM chip image/HLE window backing store -
+    /// owned by whoever constructs the machine, not by IopMemory, since the
+    /// EE and IOP see the same chip.
     void install_fixed_map(IopMemory& iop, u8* bios);
 
 private:

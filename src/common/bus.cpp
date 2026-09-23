@@ -129,6 +129,14 @@ void IopBus::install_fixed_map(IopMemory& iop, u8* bios) {
     // BIOS: the IOP's own view of the same ROM chip the EE sees; read/exec
     // only.
     map_host(0x1FC00000u, EeMemory::kBiosSize, bios, PageKind::Bios, PF_EXEC);
+
+    // IOP HLE call trampoline: 256 slots of `BREAK 0x2000+n; nop; nop; nop`
+    // at BIOS page 0x1FC20000 (one 4 KB page).
+    u8* page = bios + (kTrampolineBase - 0x1FC00000u);
+    for (u32 slot = 0; slot < kTrampolineSlots; ++slot) {
+        const u32 words[4] = {encode_break(0x2000u + slot), kNop, kNop, kNop};
+        std::memcpy(page + slot * 16u, words, sizeof(words));
+    }
 }
 
 }  // namespace ps2

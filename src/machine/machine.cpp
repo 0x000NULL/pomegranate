@@ -13,6 +13,7 @@
 #include "common/sha256.h"
 #include "ee/ee_regs.h"
 #include "ee/hle_kernel/syscall_table.h"
+#include "iop/iop_regs.h"
 
 namespace ps2 {
 
@@ -99,8 +100,26 @@ Machine::Machine(const MachineConfig& cfg)
       exit_(ee::StopSink{this, &Machine::stop_sink}),
       sif_(ee::SifSink{this, &Machine::sif_sink}),
       vblank_(sched_, intc_, timers_, timing_),
-      hub_(timers_, intc_, sio_, sif_, exit_) {
+      hub_(timers_, intc_, sio_, sif_, exit_),
+      iop_intc_(iop::CoreLine{this, &Machine::iop_irq_sink}),
+      iop_dmac_(sched_, iop_intc_, iop_mem_),
+      iop_timers_(sched_, iop_intc_, iop_core_.clock()),
+      sio2_(iop_intc_),
+      spu2_(iop_intc_),
+      iop_exit_(iop::IopStopSink{this, &Machine::iop_stop_sink}),
+      sif_hw_(sched_, ee_mem_, iop_mem_),
+      dmac_(sched_, ee::IrqLine{this, &Machine::dmac_irq_sink}, ee_mem_, iop_mem_, sif_hw_),
+      iop_hub_(iop::IopDevices{&iop_intc_, &iop_dmac_, &iop_timers_, &usb_, &sio2_, &spu2_, &sif_hw_.iop_view(),
+                               &iop_exit_, nullptr}) {
     core_.attach(ee_bus_, kernel_);
+    iop_core_.attach(iop_bus_, iop_hle_);
+    iop_hle_.attach(iop_core_, iop_bus_, iop_mem_, iop_intc_, iop_dmac_, sif_hw_);
+    sif_hw_.set_ee_dmac(&dmac_);
+    vblank_.set_iop_intc(&iop_intc_);
+    iop_dmac_.attach_port(iop::dma::CH_SPU2_CORE0, &spu2_.port(0));
+    iop_dmac_.attach_port(iop::dma::CH_SPU2_CORE1, &spu2_.port(1));
+    iop_dmac_.attach_port(iop::dma::CH_SIO2_IN, &sio2_.in_port());
+    iop_dmac_.attach_port(iop::dma::CH_SIO2_OUT, &sio2_.out_port());
     kernel_.attach(core_, intc_, ee_bus_, sio_, timers_);
     kernel_.set_stop_at_sif(cfg_.stop_at_sif);
     reset();
@@ -108,6 +127,16 @@ Machine::Machine(const MachineConfig& cfg)
 
 void Machine::irq_sink(void* self, bool level) {
     static_cast<Machine*>(self)->core_.set_int_line(0, level);
+}
+
+void Machine::iop_irq_sink(void* self, bool level) { static_cast<Machine*>(self)->iop_core_.set_int_line(level); }
+
+void Machine::dmac_irq_sink(void* self, bool level) { static_cast<Machine*>(self)->core_.set_int_line(1, level); }
+
+void Machine::iop_stop_sink(void* self, int code) {
+    Machine* m = static_cast<Machine*>(self);
+    m->exit_code_ = code;
+    m->iop_core_.request_stop(iop::StopReason::ExitPort, static_cast<u32>(code));
 }
 
 void Machine::stop_sink(void* self, int code) {
@@ -144,6 +173,7 @@ void Machine::install_maps() {
     ee_bus_.install_fixed_map(ee_mem_, iop_mem_);
     iop_bus_.install_fixed_map(iop_mem_, ee_mem_.bios);
     hub_.attach(ee_bus_);
+    iop_hub_.attach(iop_bus_);
 }
 
 void Machine::reset() {
@@ -162,6 +192,11 @@ void Machine::reset() {
     timers_.bind(sched_);
     vblank_.bind(sched_);
     kernel_.bind(sched_);
+    iop_dmac_.bind(sched_);
+    iop_timers_.bind(sched_);
+    sif_hw_.bind(sched_);
+    dmac_.bind(sched_);
+    iop_hle_.bind(sched_);
 
     intc_.reset();
     timers_.reset();
@@ -174,15 +209,43 @@ void Machine::reset() {
     core_.s.cycles = 0;
     g_log.set_clock(core_.clock());
 
+    iop_intc_.reset();
+    iop_dmac_.reset();
+    iop_timers_.reset();
+    sio2_.reset();
+    spu2_.reset();
+    usb_.reset();
+    iop_exit_.reset();
+    sif_hw_.reset();
+    dmac_.reset();
+    iop_core_.reset(0);
+    iop_core_.s.cycles = 0;
+    iop_hle_.reset();
+    iop_hle_.boot();
+
     std::memset(elf_sha_, 0, sizeof elf_sha_);
     elf_loaded_ = false;
     elf_entry_ = 0;
     exit_code_ = 0;
     idle_cycles_ = 0;
+    iop_idle_cycles_ = 0;
     first_sif_ = 0;
     first_sif_kind_ = SifKind::None;
     first_sif_pc_ = 0;
     last_stop_ = StopReason::None;
+}
+
+bool Machine::load_irx(std::span<const u8> bytes, const std::string& argv0, std::string* err) {
+    reset();
+    Sha256::hash(bytes.data(), bytes.size(), elf_sha_);
+    // No EE program: park the EE for good (nothing runnable, interrupts off).
+    core_.s.idle = true;
+    if (!iop_hle_.load_irx(bytes, argv0, err)) {
+        reset();
+        return false;
+    }
+    elf_loaded_ = true;
+    return true;
 }
 
 // --- ELF boot -------------------------------------------------------------------------
@@ -264,6 +327,7 @@ RunResult Machine::run(const RunBudget& budget) {
         r.frames = vblank_.frames();
         r.exit_code = exit_code_;
         r.idle_cycles = idle_cycles_;
+        r.iop_idle_cycles = iop_idle_cycles_;
         r.first_sif = first_sif_;
         r.first_sif_kind = first_sif_kind_;
         r.first_sif_pc = first_sif_pc_;
@@ -298,20 +362,34 @@ RunResult Machine::run(const RunBudget& budget) {
 
         const Cycles target = std::min(sched_.next_deadline(), limit);
         if (core_.s.idle) {
-            // Nothing runnable: skip to the next scheduler event without
-            // fetching. Events may wake the kernel (alarm) or assert an INTC
+            // Nothing runnable on the EE: skip its share of the slice without
+            // fetching, run the IOP over the same span, then fire the due
+            // events. Events may wake the kernel (alarm) or assert an INTC
             // line; a deliverable interrupt un-parks the core and the next
             // run_to delivers it to the idle context.
             idle_cycles_ += target - core_.s.cycles;
             core_.s.cycles = target;
+            run_iop_to(target);
             sched_.advance_to(target);
             if (core_.s.idle && core_.interrupt_deliverable()) core_.s.idle = false;
+            if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
             if (core_.s.halted) return finish(core_.s.stop == ee::StopReason::ExitPort ? StopReason::GuestExit : StopReason::Fatal);
+            if (iop_core_.s.halted)
+                return finish(iop_core_.s.stop == iop::StopReason::ExitPort ? StopReason::GuestExit : StopReason::Fatal);
             if (cfg_.stop_on_unimpl && g_counters.any_unimpl()) return finish(StopReason::Unimpl);
             continue;
         }
         const ee::StopReason sr = core_.run_to(target);
+        run_iop_to(core_.s.cycles);
         sched_.advance_to(core_.s.cycles);
+        if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
+        if (iop_core_.s.halted) {
+            if (iop_core_.s.stop == iop::StopReason::ExitPort) {
+                sio_.flush();
+                return finish(StopReason::GuestExit);
+            }
+            return finish(StopReason::Fatal);
+        }
 
         switch (sr) {
             case ee::StopReason::ExitPort:
@@ -339,10 +417,36 @@ RunResult Machine::run(const RunBudget& budget) {
     }
 }
 
+void Machine::run_iop_to(Cycles t) {
+    while (iop_core_.s.cycles < t) {
+        if (iop_core_.s.halted) return;
+        if (iop_core_.s.idle) {
+            iop_idle_cycles_ += t - iop_core_.s.cycles;
+            iop_core_.s.cycles = t;
+            return;
+        }
+        const iop::StopReason sr = iop_core_.run_to(t);
+        switch (sr) {
+            case iop::StopReason::Trampoline:
+                iop_core_.fatal("IOP trampoline return with no HLE caller");
+                return;
+            case iop::StopReason::Fatal:
+            case iop::StopReason::Halted:
+            case iop::StopReason::ExitPort:
+                return;
+            case iop::StopReason::Idle:  // parked mid-slice: the loop skips the rest
+            case iop::StopReason::None:
+            case iop::StopReason::SliceDone:
+            case iop::StopReason::StepLimit:
+                break;
+        }
+    }
+}
+
 // --- save state -------------------------------------------------------------------------
 
 void Machine::serialize(Stream& st) {
-    if (st.section_begin("MACH", 3)) {
+    if (st.section_begin("MACH", 4)) {
         u8 region = static_cast<u8>(cfg_.region);
         u64 frames = vblank_.frames();
         s32 code = exit_code_;
@@ -357,6 +461,7 @@ void Machine::serialize(Stream& st) {
         st.value(elf_entry_);
         st.bytes(elf_sha_, sizeof elf_sha_);
         st.value(idle_cycles_);
+        st.value(iop_idle_cycles_);
         st.value(first_sif_);
         st.value(sif_kind);
         st.value(first_sif_pc_);
@@ -379,15 +484,29 @@ void Machine::serialize(Stream& st) {
     sio_.serialize(st);
     exit_.serialize(st);
     sif_.serialize(st);
+    iop_core_.serialize(st);
+    iop_hle_.serialize(st);
+    iop_intc_.serialize(st);
+    iop_dmac_.serialize(st);
+    iop_timers_.serialize(st);
+    sio2_.serialize(st);
+    spu2_.serialize(st);
+    usb_.serialize(st);
+    iop_exit_.serialize(st);
+    sif_hw_.serialize(st);
+    dmac_.serialize(st);
     if (st.loading()) {
         intc_.sync();
+        iop_intc_.sync();
+        dmac_.sync();
         core_.s.irq_recheck = true;
+        iop_core_.s.irq_recheck = true;
     }
 }
 
 u64 Machine::config_hash() const {
     u64 h = 0xCBF29CE484222325ull;
-    h = fnv1a64_bytes("ps2emu-m2", 9, h);
+    h = fnv1a64_bytes("ps2emu-m3", 9, h);
     const u8 region = static_cast<u8>(cfg_.region);
     h = fnv1a64_bytes(&region, 1, h);
     h = fnv1a64_bytes(elf_sha_, sizeof elf_sha_, h);

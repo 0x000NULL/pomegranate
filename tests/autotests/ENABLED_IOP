@@ -1,0 +1,30 @@
+# ps2autotests IOP modules (third_party/ps2autotests, ISC) that
+# tests/unit/iop_irx_test.cpp runs in process ("IOP irx: ps2autotests").
+# One path per line, relative to third_party/ps2autotests/tests, without
+# the .irx extension; the hardware-recorded <path>.expected is the oracle
+# (compared after the gentest.py normalization). An optional
+# `xfail <reason>` suffix marks a row that must NOT pass yet:
+#   m3  the R3000A core / IOP HLE kernel is not in place yet (M3 step 0)
+cpu/iop/alu xfail m3
+cpu/iop/branch xfail m3
+cpu/iop/branchdelay xfail m3
+cpu/iop/hilodelay xfail m3
+cpu/iop/lsu xfail m3
+cpu/iop/lsudelay xfail m3
+cpu/iop/muldiv xfail m3
+kernel/iop/eventflag/delete xfail m3
+kernel/iop/eventflag/poll xfail m3
+kernel/iop/interrupt/register xfail m3
+kernel/iop/interrupt/release xfail m3
+kernel/iop/libc/sprintf xfail m3
+kernel/iop/libc/strtok xfail m3
+kernel/iop/messagebox/poll xfail m3
+kernel/iop/messagebox/receive xfail m3
+kernel/iop/messagebox/send xfail m3
+kernel/iop/thread/cancelwakeup xfail m3
+kernel/iop/thread/create xfail m3
+kernel/iop/thread/delete xfail m3
+kernel/iop/thread/releasewait xfail m3
+kernel/iop/thread/stat xfail m3
+kernel/iop/vpool/create xfail m3
+kernel/iop/vpool/pallocate xfail m3
