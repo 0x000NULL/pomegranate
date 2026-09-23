@@ -1,3 +1,6 @@
+// STEP 0b skeleton (M3): the Machine-facing surface compiles and parks the
+// IOP idle; lane K replaces this file (registry, trap dispatch, trampolines,
+// harness stop, boot/reset, serialize_k).
 #include "iop/hle/iop_hle.h"
 
 #include "common/log.h"
@@ -18,11 +21,13 @@ void IopHle::bind(Scheduler& sched) { sched_ = &sched; }
 
 void IopHle::reset() {
     stdout_.clear();
+    event_log_.clear();
+    k = KState{};
+    r = RState{};
     if (core_) core_->s.idle = true;
 }
 
 void IopHle::boot() {
-    // Step 0: nothing runs on the IOP yet (wave 2 fills this in).
     if (core_) core_->s.idle = true;
 }
 
@@ -37,11 +42,17 @@ bool IopHle::on_trampoline(IopCore&, u32) { return false; }
 bool IopHle::on_interrupt(IopCore&) { return false; }
 
 void IopHle::serialize(Stream& st) {
-    if (st.section_begin("IOPK", 1)) {
+    if (st.section_begin("IOPK", 2)) {
         u32 n = static_cast<u32>(stdout_.size());
         st.value(n);
         if (st.loading()) stdout_.assign(n, '\0');
         if (n) st.bytes(stdout_.data(), n);
+        u32 e = static_cast<u32>(event_log_.size());
+        st.value(e);
+        if (st.loading()) event_log_.assign(e, '\0');
+        if (e) st.bytes(event_log_.data(), e);
+        st.value(k.current);
+        st.value(r.ee_cmd_buf);
         st.section_end();
     }
 }
