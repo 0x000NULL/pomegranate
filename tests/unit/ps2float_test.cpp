@@ -21,9 +21,9 @@ TEST_CASE("sanitize resolves denormals and the exponent-0xFF encoding") {
     // exponent field 0 (denormal-looking bits) -> signed zero, sign kept.
     CHECK(sanitize(ps2float{0x00000001u}).bits == 0u);
     CHECK(sanitize(ps2float{0x80000001u}).bits == kSignBit);
-    // exponent field 0xFF -> signed MAX regardless of mantissa.
-    CHECK(sanitize(ps2float{0x7F812345u}).bits == kMaxPos);
-    CHECK(sanitize(ps2float{0xFFABCDEFu}).bits == kMaxNeg);
+    // exponent field 0xFF is a legal PS2 exponent: kept verbatim [hw].
+    CHECK(sanitize(ps2float{0x7F812345u}).bits == 0x7F812345u);
+    CHECK(sanitize(ps2float{0xFFABCDEFu}).bits == 0xFFABCDEFu);
     // a plain normal value passes through unchanged.
     CHECK(sanitize(ps2float{kOne}).bits == kOne);
 }
@@ -305,3 +305,45 @@ TEST_CASE("host_env_ok reflects init_host_env") {
     init_host_env();
     CHECK(host_env_ok());
 }
+
+TEST_CASE("exponent-0xFF operands are ordinary 2^128-range values [hw ps2autotests ee_fpu]") {
+    // arithmetic.expected: add 0, 0x7F800000 -> 7f800000 (no overflow).
+    const Result a = add(ps2float{0u}, ps2float{0x7F800000u});
+    CHECK(a.v.bits == 0x7F800000u);
+    CHECK((a.flags & Flag::O) == 0);
+    // 0x7F800001 + 1.0 = 0x7F800001 (1.0 is below the truncation granularity).
+    const Result b = add(ps2float{0x7F800001u}, ps2float{kOne});
+    CHECK(b.v.bits == 0x7F800001u);
+    CHECK((b.flags & Flag::O) == 0);
+    // muldiv.expected: div 0x7F800001, 1.0 -> 7f800001.
+    const Result d = div(ps2float{0x7F800001u}, ps2float{kOne});
+    CHECK(d.v.bits == 0x7F800001u);
+    CHECK((d.flags & (Flag::O | Flag::D | Flag::I)) == 0);
+    // 2^127 + 2^127 = 2^128 exactly: representable, not an overflow.
+    const Result c = add(ps2float{0x7F000000u}, ps2float{0x7F000000u});
+    CHECK(c.v.bits == 0x7F800000u);
+    CHECK((c.flags & Flag::O) == 0);
+    // 2^128 * 2 needs exponent 256: overflow to MAX with O.
+    const Result o = mul(ps2float{0x7F800000u}, from_host(2.0f));
+    CHECK(o.v.bits == kMaxPos);
+    CHECK((o.flags & Flag::O) != 0);
+    // MAX * 1.0 is exact (the hardware multiplier is approximate here and
+    // prints 7ffffffe; that is a known deviation, DECISIONS.md #11).
+    CHECK(mul(kPosMax, ps2float{kOne}).v.bits == kMaxPos);
+}
+
+TEST_CASE("add/sub have no sticky bit: a far-shifted operand vanishes [hw arithmetic.expected]") {
+    // MAX - 1.0 = MAX and MAX + 1.0 = MAX (rows "sub CF_MAX, CF_ONE" / "add CF_MAX, CF_ONE").
+    CHECK(sub(kPosMax, ps2float{kOne}).v.bits == kMaxPos);
+    CHECK(add(kPosMax, ps2float{kOne}).v.bits == kMaxPos);
+    // -MAX + 1.0 = -MAX ("add CF_MIN, CF_ONE": ffffffff).
+    CHECK(add(kNegMax, ps2float{kOne}).v.bits == kMaxNeg);
+    // 1.0 + 2^-126 = 1.0 ("add CF_MIN_EXP, CF_ONE": 3f800000), and 1.0 - 2^-126 = 1.0 (no sticky).
+    CHECK(add(ps2float{kOne}, ps2float{0x00800000u}).v.bits == kOne);
+    CHECK(sub(ps2float{kOne}, ps2float{0x00800000u}).v.bits == kOne);
+    // Within the 64 guard bits the arithmetic is still exact: 1.0 - 2^-24 =
+    // (2^24 - 1) / 2^24, representable, = 0x3F7FFFFF; 1.0 - 2^-25 truncates to it too.
+    CHECK(sub(ps2float{kOne}, ps2float{0x33800000u}).v.bits == 0x3F7FFFFFu);
+    CHECK(sub(ps2float{kOne}, ps2float{0x33000000u}).v.bits == 0x3F7FFFFFu);
+}
+

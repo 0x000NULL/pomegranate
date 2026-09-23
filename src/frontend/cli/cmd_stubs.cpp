@@ -9,11 +9,6 @@ int cmd_run(int, char**) {
     return 2;
 }
 
-int cmd_elf(int, char**) {
-    std::fputs("ps2emu elf: not implemented until M1 (EE core)\n", stderr);
-    return 2;
-}
-
 int cmd_regress(int, char**) {
     std::fputs("ps2emu regress: not implemented until M4 (first pixels)\n", stderr);
     return 2;

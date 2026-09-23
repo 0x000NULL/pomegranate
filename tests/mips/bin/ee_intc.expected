@@ -1,0 +1,7 @@
+mask=00000001
+irq=00000001
+count=00000001
+epc_in_loop=00000001
+istat_after=00000000
+cause_ip2=00000000
+spins_ok=00000001

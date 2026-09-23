@@ -76,15 +76,18 @@ inline u32 branch_target(const EeCore& c, u32 w) {
 /// Return address written by JAL/JALR/BxxAL: the instruction after the slot.
 inline u32 link_addr(const EeCore& c) { return c.s.pc + 8u; }
 
-/// A branch or jump executing inside another branch's delay slot is
-/// undefined on hardware. We count it and execute the instruction as a
-/// non-branch (the slot's own continuation wins). Returns true if the
-/// branch may proceed.
+/// A branch or jump executing inside another branch's delay slot is not
+/// valid MIPS, but hardware-recorded runs (ps2autotests cpu/ee/branchdelay
+/// "beq: delay branch" = 2, ee_fpu "bc1tl: delay branch" = 2) show the
+/// inner branch simply overriding: the outer target's first instruction
+/// executes as the inner branch's delay slot, then the inner target is
+/// taken. That falls out of the delay-slot state machine with no special
+/// code (next_pc is already the outer target; take_branch() re-arms
+/// delay_pc), so this helper only logs the first occurrence and always
+/// allows the branch. (Non-likely COP1 branches in a slot read 4 on
+/// hardware, i.e. some other pipeline quirk: ee_fpu/branchdelay is xfail.)
 inline bool branch_allowed(EeCore& c, u32 w) {
-    if (c.s.in_delay_slot) {
-        unimplemented(c, w, "branch in delay slot");
-        return false;
-    }
+    if (c.s.in_delay_slot) LOG_ONCE(ee_cpu, "branch in a delay slot at %08x (%08x): inner branch overrides", c.s.pc, w);
     return true;
 }
 /// Taken branch/jump: the next instruction is the delay slot, then target.
@@ -92,7 +95,12 @@ inline void take_branch(EeCore& c, u32 target) {
     c.s.delay_pc = target;
     c.s.branch_pending = true;
 }
-/// Branch-likely not taken: the delay slot is skipped.
-inline void skip_delay_slot(EeCore& c) { c.s.next_pc += 4u; }
+/// Branch-likely not taken: the delay slot is skipped. Inside another
+/// branch's delay slot next_pc is that branch's target, which must not be
+/// disturbed (undefined on hardware; keeping the outer flow is the least
+/// surprising choice).
+inline void skip_delay_slot(EeCore& c) {
+    if (!c.s.in_delay_slot) c.s.next_pc += 4u;
+}
 
 }  // namespace ps2::ee::interp

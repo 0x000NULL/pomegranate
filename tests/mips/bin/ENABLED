@@ -1,0 +1,18 @@
+# ELF basenames in this directory that tests/unit/ee_elf_test.cpp runs in
+# process ("EE elf: own test programs"): each must reach the exit port with
+# code 0, print exactly its .expected, and leave every unimplemented counter
+# at zero. One name per line; '#' starts a comment.
+ee_hello.elf
+ee_alu64.elf
+ee_muldiv.elf
+ee_branch.elf
+ee_loadstore.elf
+ee_mmi.elf
+ee_fpu.elf
+ee_cop0.elf
+ee_timer.elf
+ee_intc.elf
+
+# needs_hle (M2): issues CreateThread/iWakeupThread, which the M1 kernel
+# only counts. Re-enable when the thread scheduler lands.
+# ee_syscalls_probe.elf

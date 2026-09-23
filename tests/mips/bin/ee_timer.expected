@@ -1,0 +1,13 @@
+count_ok=00000001
+count_inc=00000001
+equf=00000001
+zret=00000001
+istat_t0_off=00000000
+equf_kept=00000001
+equf_w1c=00000000
+ovff=00000001
+wrap=00000001
+ovff_w1c=00000000
+istat_t0=00000001
+istat_w1c=00000000
+mode_rb=00000082

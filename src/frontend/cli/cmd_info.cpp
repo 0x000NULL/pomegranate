@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "cli_util.h"
 #include "commands.h"
 #include "common/elf.h"
 #include "common/recon_report.h"
@@ -24,6 +25,8 @@
 
 namespace fs = std::filesystem;
 using namespace ps2;
+using ps2::cli::ends_with_ci;
+using ps2::cli::read_whole_file;
 
 namespace {
 
@@ -36,38 +39,11 @@ struct Options {
     std::string extract_dir;  // --extract-boot-elf DIR: write <bootid>.elf for `ps2emu elf`
 };
 
-bool ends_with_ci(const std::string& s, const char* suffix) {
-    size_t n = std::strlen(suffix);
-    if (s.size() < n) return false;
-    for (size_t i = 0; i < n; ++i) {
-        char a = static_cast<char>(std::tolower(static_cast<unsigned char>(s[s.size() - n + i])));
-        char b = static_cast<char>(std::tolower(static_cast<unsigned char>(suffix[i])));
-        if (a != b) return false;
-    }
-    return true;
-}
-
 bool is_video_name(const std::string& p) {
     static const char* const kExt[] = {".PSS", ".MPG", ".M2V", ".IPU", ".SFD", ".BIK", ".STR"};
     for (const char* e : kExt)
         if (ends_with_ci(p, e)) return true;
     return false;
-}
-
-bool read_whole_file(const std::string& path, std::vector<u8>& out) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return false;
-    std::fseek(f, 0, SEEK_END);
-    long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    if (n < 0) {
-        std::fclose(f);
-        return false;
-    }
-    out.resize(static_cast<size_t>(n));
-    size_t got = n ? std::fread(out.data(), 1, out.size(), f) : 0;
-    std::fclose(f);
-    return got == out.size();
 }
 
 // Streaming SHA-256 of the container file, cached in <json_dir>/hashes.txt as

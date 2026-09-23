@@ -1,0 +1,341 @@
+#include "machine/machine.h"
+
+#include <algorithm>
+#include <cstring>
+#include <limits>
+
+#include "common/counters.h"
+#include "common/elf.h"
+#include "common/log.h"
+#include "common/mips_decode.h"
+#include "common/savestate.h"
+#include "common/sha256.h"
+#include "ee/ee_regs.h"
+
+namespace ps2 {
+
+namespace {
+
+constexpr u64 fnv1a64_bytes(const void* p, size_t n, u64 h) {
+    const u8* b = static_cast<const u8*>(p);
+    for (size_t i = 0; i < n; ++i) {
+        h ^= b[i];
+        h *= 0x100000001B3ull;
+    }
+    return h;
+}
+
+}  // namespace
+
+const char* stop_reason_name(StopReason r) {
+    switch (r) {
+        case StopReason::None: return "none";
+        case StopReason::BudgetCycles: return "budget-cycles";
+        case StopReason::BudgetFrames: return "budget-frames";
+        case StopReason::GuestExit: return "guest-exit";
+        case StopReason::Fatal: return "fatal";
+        case StopReason::Trampoline: return "trampoline";
+        case StopReason::Unimpl: return "unimpl";
+    }
+    return "?";
+}
+
+bool looks_like_autotest_output(std::string_view text) { return text.find("-- TEST BEGIN") != std::string_view::npos; }
+
+std::string normalize_autotest_output(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') continue;
+        out.push_back(text[i]);
+    }
+    const size_t begin = out.find("-- TEST BEGIN");
+    if (begin != std::string::npos) out.erase(0, begin);
+    const char* kEnd = "-- TEST END";
+    size_t end = out.find(kEnd);
+    while (end != std::string::npos && end != 0 && out[end - 1] != '\n') end = out.find(kEnd, end + 1);
+    if (end != std::string::npos) {
+        out.erase(end + std::strlen(kEnd));
+        out.push_back('\n');
+    }
+    return out;
+}
+
+// --- construction -----------------------------------------------------------------
+
+Machine::Machine(const MachineConfig& cfg)
+    : cfg_(cfg),
+      timing_(ee::VideoTiming::of(cfg.region)),
+      intc_(ee::IrqLine{this, &Machine::irq_sink}),
+      timers_(sched_, intc_, core_.clock(), timing_),
+      exit_(ee::StopSink{this, &Machine::stop_sink}),
+      vblank_(sched_, intc_, timers_, timing_),
+      hub_(timers_, intc_, sio_, exit_) {
+    core_.attach(ee_bus_, kernel_);
+    kernel_.attach(core_, intc_, ee_bus_, sio_);
+    reset();
+}
+
+void Machine::irq_sink(void* self, bool level) {
+    static_cast<Machine*>(self)->core_.set_int_line(0, level);
+}
+
+void Machine::stop_sink(void* self, int code) {
+    Machine* m = static_cast<Machine*>(self);
+    m->exit_code_ = code;
+    m->core_.request_stop(ee::StopReason::ExitPort, static_cast<u32>(code));
+}
+
+void Machine::install_maps() {
+    ee_bus_.reset_maps();
+    iop_bus_.reset_maps();
+    ee_bus_.install_fixed_map(ee_mem_, iop_mem_);
+    iop_bus_.install_fixed_map(iop_mem_, ee_mem_.bios);
+    hub_.attach(ee_bus_);
+}
+
+void Machine::reset() {
+    std::memset(ee_mem_.ram, 0, EeMemory::kRamSize);
+    std::memset(ee_mem_.spr, 0, EeMemory::kSprSize);
+    std::memset(ee_mem_.vu0_micro, 0, EeMemory::kVu0MicroSize);
+    std::memset(ee_mem_.vu0_data, 0, EeMemory::kVu0DataSize);
+    std::memset(ee_mem_.vu1_micro, 0, EeMemory::kVu1MicroSize);
+    std::memset(ee_mem_.vu1_data, 0, EeMemory::kVu1DataSize);
+    std::memset(ee_mem_.bios, 0, EeMemory::kBiosSize);
+    std::memset(iop_mem_.ram, 0, IopMemory::kRamSize);
+    std::memset(iop_mem_.spr, 0, IopMemory::kSprSize);
+    install_maps();
+
+    sched_ = Scheduler{};
+    timers_.bind(sched_);
+    vblank_.bind(sched_);
+
+    intc_.reset();
+    timers_.reset();
+    sio_.reset();
+    exit_.reset();
+    vblank_.reset();
+    kernel_.reset();
+    core_.reset(0);
+    core_.s.cycles = 0;
+    g_log.set_clock(core_.clock());
+
+    std::memset(elf_sha_, 0, sizeof elf_sha_);
+    elf_loaded_ = false;
+    elf_entry_ = 0;
+    exit_code_ = 0;
+    last_stop_ = StopReason::None;
+}
+
+// --- ELF boot -------------------------------------------------------------------------
+
+bool Machine::load_elf(std::span<const u8> bytes, const std::string& argv0, std::string* err) {
+    reset();
+    Sha256::hash(bytes.data(), bytes.size(), elf_sha_);
+
+    ElfFile elf;
+    if (!elf.parse(bytes, err)) return false;
+    if (elf.type() != kEtExec) {
+        if (err) *err = "not an ET_EXEC ELF (IRX modules run on the IOP, M3)";
+        return false;
+    }
+    bool ok = elf.load([this](u32 vaddr, u32 n) -> u8* {
+        std::span<u8> sp = ee_bus_.host_span(vaddr, n);
+        return sp.empty() ? nullptr : sp.data();
+    });
+    if (!ok) {
+        if (err) *err = "a PT_LOAD segment does not fit in host-backed EE memory";
+        reset();
+        return false;
+    }
+    elf_loaded_ = true;
+    elf_entry_ = elf.entry();
+
+    // Boot arguments: argc, argv[0] -> string, argv[1] = 0, then the string.
+    const u32 argv_addr = kBootArgsAddr + 4;
+    const u32 str_addr = kBootArgsAddr + 12;
+    ee_bus_.write<u32>(kBootArgsAddr, 1);
+    ee_bus_.write<u32>(argv_addr, str_addr);
+    ee_bus_.write<u32>(argv_addr + 4, 0);
+    for (size_t i = 0; i < argv0.size() && i < 240; ++i) ee_bus_.write<u8>(str_addr + static_cast<u32>(i), static_cast<u8>(argv0[i]));
+    ee_bus_.write<u8>(str_addr + static_cast<u32>(std::min<size_t>(argv0.size(), 240)), 0);
+
+    core_.reset(elf_entry_);
+    core_.s.cycles = 0;
+    core_.s.gpr[mips::kSp].d[0] = kBootStackTop;
+    core_.s.gpr[mips::kA0].d[0] = 1;
+    core_.s.gpr[mips::kA1].d[0] = argv_addr;
+    core_.s.gpr[28].d[0] = 0;  // $gp
+
+    if (cfg_.libc_fio_hook) {
+        u32 hook = 0;
+        for (const ElfSegment& seg : elf.segments()) {
+            if (seg.type != kPtLoad || seg.memsz == 0) continue;
+            std::span<u8> sp = ee_bus_.host_span(seg.vaddr, seg.memsz);
+            if (sp.empty()) continue;
+            hook = ee::HleKernel::find_fio_write(std::span<const u8>(sp.data(), sp.size()), seg.vaddr, seg.memsz);
+            if (hook) break;
+        }
+        if (hook) {
+            kernel_.set_fio_hook(hook);
+            // ps2sdk crt0 treats a non-zero $a0 at entry as a loader return
+            // block and dereferences it at exit; a0 = 0 selects Exit(retval)
+            // (ps2autotests convention, DECISIONS.md #22).
+            core_.s.gpr[mips::kA0].d[0] = 0;
+            core_.s.gpr[mips::kA1].d[0] = 0;
+            LOG(ee_kernel, "libc fioWrite intercept installed at %08x; boot a0 = 0", hook);
+        }
+    }
+    return true;
+}
+
+std::string Machine::elf_sha256_hex() const {
+    if (!elf_loaded_) return {};
+    return sha256_hex(elf_sha_);
+}
+
+// --- run loop -------------------------------------------------------------------------
+
+RunResult Machine::run(const RunBudget& budget) {
+    RunResult r;
+    auto finish = [&](StopReason why) {
+        last_stop_ = why;
+        r.reason = why;
+        r.cycles = core_.s.cycles;
+        r.frames = vblank_.frames();
+        r.exit_code = exit_code_;
+        return r;
+    };
+
+    if (core_.s.halted) {
+        // Already stopped for good (guest exit / fatal): report it again.
+        if (last_stop_ == StopReason::GuestExit || last_stop_ == StopReason::Fatal) return finish(last_stop_);
+        return finish(core_.s.stop == ee::StopReason::ExitPort ? StopReason::GuestExit : StopReason::Fatal);
+    }
+
+    const Cycles start = core_.s.cycles;
+    const Cycles limit =
+        budget.cycles >= 0 ? start + budget.cycles : std::numeric_limits<Cycles>::max();
+    const u64 frame_limit =
+        budget.frames >= 0 ? vblank_.frames() + static_cast<u64>(budget.frames) : std::numeric_limits<u64>::max();
+
+    for (;;) {
+        if (vblank_.frames() >= frame_limit) return finish(StopReason::BudgetFrames);
+        if (core_.s.cycles >= limit) return finish(StopReason::BudgetCycles);
+
+        const Cycles target = std::min(sched_.next_deadline(), limit);
+        const ee::StopReason sr = core_.run_to(target);
+        sched_.advance_to(core_.s.cycles);
+
+        switch (sr) {
+            case ee::StopReason::ExitPort:
+                exit_code_ = static_cast<int>(core_.s.stop_code);
+                sio_.flush();
+                // An unimplemented hit in the exiting slice still wins under
+                // --stop-on-unimpl: the flag asks "did anything go missing".
+                if (cfg_.stop_on_unimpl && g_counters.any_unimpl()) return finish(StopReason::Unimpl);
+                return finish(StopReason::GuestExit);
+            case ee::StopReason::Fatal:
+                return finish(StopReason::Fatal);
+            case ee::StopReason::Trampoline:
+                core_.fatal("trampoline return with no HLE caller");
+                return finish(StopReason::Fatal);
+            case ee::StopReason::Halted:
+                return finish(core_.s.stop == ee::StopReason::ExitPort ? StopReason::GuestExit : StopReason::Fatal);
+            case ee::StopReason::None:
+            case ee::StopReason::SliceDone:
+            case ee::StopReason::StepLimit:
+                break;
+        }
+        if (cfg_.stop_on_unimpl && g_counters.any_unimpl()) return finish(StopReason::Unimpl);
+    }
+}
+
+// --- save state -------------------------------------------------------------------------
+
+void Machine::serialize(Stream& st) {
+    if (st.section_begin("MACH", 1)) {
+        u8 region = static_cast<u8>(cfg_.region);
+        u64 frames = vblank_.frames();
+        s32 code = exit_code_;
+        u8 stop = static_cast<u8>(last_stop_);
+        u8 loaded = elf_loaded_ ? 1 : 0;
+        st.value(region);
+        st.value(frames);
+        st.value(code);
+        st.value(stop);
+        st.value(loaded);
+        st.value(elf_entry_);
+        st.bytes(elf_sha_, sizeof elf_sha_);
+        st.section_end();
+        if (st.loading()) {
+            exit_code_ = code;
+            last_stop_ = static_cast<StopReason>(stop);
+            elf_loaded_ = loaded != 0;
+        }
+    }
+    sched_.serialize(st);
+    ee_mem_.serialize(st);
+    iop_mem_.serialize(st);
+    core_.serialize(st);
+    kernel_.serialize(st);
+    timers_.serialize(st);
+    intc_.serialize(st);
+    vblank_.serialize(st);
+    sio_.serialize(st);
+    exit_.serialize(st);
+    if (st.loading()) {
+        intc_.sync();
+        core_.s.irq_recheck = true;
+    }
+}
+
+u64 Machine::config_hash() const {
+    u64 h = 0xCBF29CE484222325ull;
+    h = fnv1a64_bytes("ps2emu-m1", 9, h);
+    const u8 region = static_cast<u8>(cfg_.region);
+    h = fnv1a64_bytes(&region, 1, h);
+    h = fnv1a64_bytes(elf_sha_, sizeof elf_sha_, h);
+    return h;
+}
+
+bool Machine::save_state(std::vector<u8>& out, std::string* err) {
+    MemoryStream ms;
+    StateHeader hdr;
+    hdr.config_hash = config_hash();
+    hdr.serialize(ms);
+    serialize(ms);
+    if (!ms.ok()) {
+        if (err) *err = ms.error();
+        return false;
+    }
+    out = ms.data();
+    return true;
+}
+
+bool Machine::load_state(std::span<const u8> data, std::string* err) {
+    MemoryStream ms(std::vector<u8>(data.begin(), data.end()));
+    StateHeader hdr;
+    if (!hdr.serialize(ms)) {
+        if (err) *err = ms.error();
+        return false;
+    }
+    if (hdr.config_hash != config_hash()) {
+        if (err) *err = "save state belongs to a different ELF/region (config hash mismatch)";
+        return false;
+    }
+    serialize(ms);
+    if (!ms.ok()) {
+        if (err) *err = ms.error();
+        return false;
+    }
+    return true;
+}
+
+u64 Machine::state_hash() {
+    HashStream hs;
+    serialize(hs);
+    return hs.hash();
+}
+
+}  // namespace ps2

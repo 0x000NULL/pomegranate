@@ -47,7 +47,7 @@ check: configure
 	ninja -C $(REL)
 	mkdir -p runs
 	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
-	  ctest --test-dir $(CHK) --output-on-failure -LE m1 2>&1 | tee runs/check.log
+	  ctest --test-dir $(CHK) --output-on-failure -LE needs_hle 2>&1 | tee runs/check.log
 	@grep -q "100% tests passed" runs/check.log
 
 test: check

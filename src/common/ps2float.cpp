@@ -16,7 +16,7 @@ using u128i = unsigned __int128;
 
 struct Unpacked {
     bool neg;
-    u32 exp;  // biased, 0 for zero, 1..255 otherwise (255 = MAX treated as a real exponent)
+    u32 exp;  // biased, 0 for zero, 1..255 otherwise (255 is a real exponent on the PS2)
     u32 mant; // 24 bits with the implicit 1, 0 for zero
 };
 
@@ -61,7 +61,7 @@ constexpr Result normalize(bool neg, u128i mag, s64 scale) {
     // value = (mag / 2^p) * 2^(p + scale - 23)  ->  unbiased exponent p + scale - 23
     const s64 unbiased = static_cast<s64>(p) + scale - 23;
     const s64 biased = unbiased + 127;
-    if (biased >= 255) return max_result(neg);
+    if (biased >= 256) return max_result(neg);  // exponent 255 is representable; 256+ overflows
     if (biased <= 0) return Result{signed_zero(neg), static_cast<u8>(Flag::U | Flag::Z | (neg ? Flag::S : 0))};
     u32 m24;
     if (p >= 23)
@@ -104,11 +104,14 @@ constexpr Result add_core(Unpacked a, Unpacked b, bool negate_b) {
     }
     const u32 diff = a.exp - b.exp;
     // Both mantissas on a common scale: A carries 64 guard bits, B is shifted
-    // right by the exponent difference. Beyond 64 bits the smaller operand
-    // only matters as a sticky "nonzero below the guard bits" unit, which is
-    // exactly what truncation needs (a - tiny -> prev(a), a + tiny -> a).
+    // right by the exponent difference. Bits shifted out are LOST - there is
+    // no sticky bit. Hardware-recorded rows (ps2autotests ee_fpu
+    // arithmetic.expected: MAX - 1.0 = MAX, -MAX + 1.0 = -MAX) show the
+    // far-shifted operand vanishing entirely, whereas a sticky unit would
+    // pull the result down one ulp. TODO(verify): the real alignment width
+    // is unknown; 64 guard bits keep every case up to a 2^64 ratio exact.
     const u128i A = u128i{a.mant} << 64;
-    const u128i B = (diff <= 64) ? (u128i{b.mant} << (64 - diff)) : u128i{1};
+    const u128i B = (diff < 64) ? (u128i{b.mant} << (64 - diff)) : u128i{0};
     bool neg;
     u128i R;
     if (a.neg == b.neg) {

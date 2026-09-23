@@ -14,7 +14,7 @@ EE_CFLAGS := -D_EE -O2 -G0 -Wall -Wextra -ffreestanding -nostdlib -fno-builtin \
              -fno-pic -mno-abicalls -mno-gpopt -fno-stack-protector
 EE_LDFLAGS:= -nostdlib -T ee/link.ld -Wl,--gc-sections
 
-EE_TESTS := hello syscalls_probe
+EE_TESTS := hello syscalls_probe alu64 muldiv branch loadstore mmi fpu cop0 timer intc
 EE_ELFS  := $(addprefix bin/ee_,$(addsuffix .elf,$(EE_TESTS)))
 
 all: $(EE_ELFS)

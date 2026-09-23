@@ -1,0 +1,40 @@
+# ps2autotests EE CPU programs (third_party/ps2autotests, ISC) that
+# tests/unit/ee_elf_test.cpp runs in process ("EE elf: ps2autotests").
+# One path per line, relative to third_party/ps2autotests/tests, without
+# the .elf extension; the hardware-recorded <path>.expected is the oracle
+# (compared after the gentest.py normalization). An optional
+# `xfail <reason>` suffix marks a row that must NOT pass yet:
+#   m2  wraps test_main in CreateThread/StartThread/WaitSema (thread scheduler)
+#   m5  additionally needs VU0 micro programs (VCALLMS)
+#   fpu-approx  rows depend on the hardware's approximate divide/sqrt/
+#               multiply units (DIV 1/(2-eps) = 0.5 + ulp, SQRT MAX rounds
+#               up, MAX * 1.0 = 0x7FFFFFFE); ps2float is exact truncation
+#               (DECISIONS.md #11). Every other row in these files passes.
+#   bd-quirk    "bc1t: delay branch" reads 4 on hardware (a non-likely COP1
+#               branch inside a delay slot chains through the following
+#               branches); the override model that matches every integer
+#               and likely-branch row gives 2 (DECISIONS.md M1).
+cpu/ee/alu
+cpu/ee/branch
+cpu/ee/branchdelay
+cpu/ee/lsu xfail m2
+cpu/ee/lsudelay
+cpu/ee/muldiv
+cpu/ee_cop0/performance xfail m2
+cpu/ee_fpu/arithmetic
+cpu/ee_fpu/branch
+cpu/ee_fpu/branchdelay xfail bd-quirk
+cpu/ee_fpu/compare
+cpu/ee_fpu/convert
+cpu/ee_fpu/fcr
+cpu/ee_fpu/muldiv xfail fpu-approx
+cpu/ee_fpu/sqrt xfail fpu-approx
+cpu/ee_fpu/transfer
+cpu/ee_simd/arithmetic
+cpu/ee_simd/compare
+cpu/ee_simd/funnel
+cpu/ee_simd/logic
+cpu/ee_simd/muldiv
+cpu/ee_simd/shuffle
+cpu/vu0_macro/integer
+cpu/vu0_macro/transfer xfail m5

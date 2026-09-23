@@ -4,7 +4,11 @@
 // host float. Rules (ps2tek "Floating Point Unit"):
 //   - no NaN, no Inf, no denormals.
 //   - exponent field 0 (bits [30:23]) => value is a signed zero.
-//   - exponent field 0xFF => value is signed MAX (0x7FFFFFFF / 0xFFFFFFFF).
+//   - exponent field 0xFF is an ordinary exponent (2^128): 0x7F800000 is
+//     exactly 2^128 and 0x7FFFFFFF ("MAX") is the largest value. Hardware
+//     keeps such operands with their mantissa (ps2autotests ee_fpu:
+//     0x7F800001 + 1.0 = 0x7F800001, 0 + 0x7F800000 = 0x7F800000); only a
+//     result that would need exponent 256 or more overflows.
 //   - rounding = truncate toward zero.
 //   - overflow clamps to +-MAX (sign kept) and sets the O flag.
 //   - underflow (magnitude too small to represent as a normal) flushes to
@@ -26,9 +30,15 @@
 //     is what makes results identical host to host (determinism rule) and
 //     immune to compiler/MXCSR rounding surprises (an earlier host-float
 //     design was miscompiled by GCC 13 hoisting `ldmxcsr`).
-//   - A MAX operand (exponent field 0xFF) is valued as a real exponent-128
-//     number, in [2^128, 2^129), as the hardware does; any result with
-//     magnitude >= 2^128 clamps to signed MAX and sets O.
+//   - Exponent-field-0xFF operands are real exponent-128 numbers in
+//     [2^128, 2^129), kept verbatim; any result with magnitude >= 2^129
+//     clamps to signed MAX and sets O.
+//   - The adder has no sticky bit: an operand shifted entirely below the
+//     guard bits vanishes (MAX - 1.0 == MAX on hardware), so "a - tiny" is
+//     a, not prev(a). Known unmatched hardware rows: 2^128 + 1.0 reads
+//     0x7F800001 on hardware (one ulp up; mechanism unknown), and the
+//     divide/sqrt/multiply units are approximate (DIV 1/(2-eps) = 0.5+ulp,
+//     SQRT MAX rounds up, MAX * 1.0 = 0x7FFFFFFE); ours are exact.
 //   - Known deviation: the hardware's divide/sqrt units are approximate
 //     (ps2tek); ours are exactly truncated IEEE quotients/roots.
 //   - Underflow vs. exact zero: a result of exactly zero (e.g. x + (-x)) and
@@ -88,13 +98,13 @@ struct Result {
 };
 
 /// Clamp a raw bit pattern into the PS2 float domain: exponent 0 -> signed
-/// zero, exponent 0xFF -> signed MAX, anything else unchanged. Every op
-/// applies this to its inputs first, so callers may pass raw guest bits.
+/// zero (denormals flush), anything else unchanged (exponent 0xFF is a
+/// legal value on the PS2, see the file header). Every op applies this to
+/// its inputs first, so callers may pass raw guest bits.
 constexpr ps2float sanitize(ps2float x) {
     const u32 sign = x.bits & kSignBit;
     const u32 exp = (x.bits >> 23) & 0xFFu;
     if (exp == 0u) return ps2float{sign};
-    if (exp == 0xFFu) return ps2float{sign | kMaxPos};
     return x;
 }
 
@@ -109,12 +119,13 @@ constexpr float to_host(ps2float x) {
     return std::bit_cast<float>(x.bits);
 }
 
-/// Host float -> ps2float. Host NaN/Inf map to signed MAX, host denormals
-/// (and exact zero) map to signed zero, matching sanitize()'s two special
-/// cases exactly (a host NaN or Inf has exponent field 0xFF; a host
-/// denormal or exact zero has exponent field 0).
+/// Host float -> ps2float. Host NaN/Inf map to signed MAX (the host has no
+/// finite exponent-0xFF values, so this is the only sensible mapping);
+/// host denormals and exact zero map to signed zero.
 constexpr ps2float from_host(float f) {
-    return sanitize(ps2float{std::bit_cast<u32>(f)});
+    const u32 bits = std::bit_cast<u32>(f);
+    if (((bits >> 23) & 0xFFu) == 0xFFu) return ps2float{(bits & kSignBit) | kMaxPos};
+    return sanitize(ps2float{bits});
 }
 
 namespace detail {
