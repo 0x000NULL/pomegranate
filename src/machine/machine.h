@@ -208,6 +208,21 @@ public:
         frame_sink_ = fn;
     }
 
+    /// Diagnostic PC histogram (M6 sweep triage): the EE / IOP pc sampled at
+    /// every slice end while the core is not parked. Not saved, not part of
+    /// the state hash; it never influences emulation.
+    struct PcHist {
+        static constexpr unsigned kSlots = 4096;
+        u32 pc[kSlots]{};
+        u64 n[kSlots]{};
+        void add(u32 v);
+        /// Up to `k` (pc, count) pairs, most frequent first.
+        unsigned top(unsigned k, u32* pcs, u64* counts) const;
+    };
+    const PcHist& ee_pc_hist() const { return ee_hist_; }
+    const PcHist& iop_pc_hist() const { return iop_hist_; }
+    const PcHist& ee_ra_hist() const { return ee_ra_hist_; }
+
     Cycles iop_idle_cycles() const { return iop_idle_cycles_; }
     u64 frames() const { return vblank_.frames(); }
     Cycles idle_cycles() const { return idle_cycles_; }
@@ -298,6 +313,9 @@ private:
     void* frame_sink_self_ = nullptr;
     FrameSink frame_sink_ = nullptr;
     const input::InputSource* input_ = nullptr;
+    PcHist ee_hist_;
+    PcHist iop_hist_;
+    PcHist ee_ra_hist_;
 
     u8 elf_sha_[32]{};
     bool elf_loaded_ = false;

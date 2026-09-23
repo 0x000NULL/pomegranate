@@ -3,6 +3,7 @@
 // frontend-only.
 #pragma once
 #include <cinttypes>
+#include <cstring>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -55,6 +56,33 @@ inline void print_gs_summary(FILE* f, Machine& m, const FrameDumper& d) {
                  "\nvu_pairs: vu0 %" PRIu64 " vu1 %" PRIu64 "\nxgkicks: %" PRIu64 "\ngs_cross_format_reads: %" PRIu64 "\n",
                  m.gif().prims_by_path(1), m.gif().prims_by_path(2), m.gif().prims_by_path(3), m.vu(0).pairs(),
                  m.vu(1).pairs(), m.vu(1).xgkicks(), m.gs_mem().cross_format_reads());
+    // Hot PCs (diagnostic): top EE / IOP slice-end PCs, and the 8 words
+    // around each of the top 3 EE ones (for offline disassembly).
+    u32 pcs[8];
+    u64 cnt[8];
+    unsigned k = m.ee_pc_hist().top(8, pcs, cnt);
+    std::fprintf(f, "ee_hot_pcs:");
+    for (unsigned i = 0; i < k; ++i) std::fprintf(f, " %08x:%" PRIu64, pcs[i], cnt[i]);
+    std::fprintf(f, "\n");
+    for (unsigned i = 0; i < k && i < 3; ++i) {
+        const u32 base = (pcs[i] & ~3u) - 16u;
+        std::fprintf(f, "ee_code_%08x:", base);
+        for (u32 a = base; a < base + 32u; a += 4) {
+            const std::span<u8> sp = m.bus().host_span(a, 4);
+            u32 w = 0;
+            if (sp.size() == 4) std::memcpy(&w, sp.data(), 4);
+            std::fprintf(f, " %08x", w);
+        }
+        std::fprintf(f, "\n");
+    }
+    k = m.ee_ra_hist().top(8, pcs, cnt);
+    std::fprintf(f, "ee_hot_ra:");
+    for (unsigned i = 0; i < k; ++i) std::fprintf(f, " %08x:%" PRIu64, pcs[i], cnt[i]);
+    std::fprintf(f, "\n");
+    k = m.iop_pc_hist().top(8, pcs, cnt);
+    std::fprintf(f, "iop_hot_pcs:");
+    for (unsigned i = 0; i < k; ++i) std::fprintf(f, " %08x:%" PRIu64, pcs[i], cnt[i]);
+    std::fprintf(f, "\n");
 }
 
 }  // namespace ps2::cli

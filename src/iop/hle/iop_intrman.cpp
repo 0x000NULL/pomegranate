@@ -230,6 +230,90 @@ void frame_call(IopHle& h, u32 fn, u32 a0, u32 a1, u32 ret_slot, Site site) {
     redirect(s, fn & ~3u, site);
 }
 
+// --- timrman handler timers (M6) ------------------------------------------------------------
+//
+// ps2sdk timrman.c irqHandler, run as an interrupt frame: snapshot the
+// timer's MODE (reading it clears CMPF/OVFF), call the overflow handler if
+// OVFF was set, then the timeup handler if CMPF was set; a zero from the
+// overflow handler stops the timer, a zero from the timeup handler stops it
+// too, a non-zero one becomes the next compare value. Stopped (or stopped
+// meanwhile): MODE = 0 and the line stays masked; otherwise re-enabled.
+
+namespace {
+
+constexpr u32 kTmrCmpIrq = 1u << 11, kTmrOvflIrq = 1u << 12;
+constexpr u8 kTimerIrq[6] = {4, 5, 6, 0xE, 0xF, 0x10};
+
+u32 timer_mode_addr(u32 idx) { return 0xA0000000u | (timer::base(idx) + 4u); }
+
+void timer_step(IopHle& h, Site site) {
+    Frame& f = top_frame(h);
+    const u32 idx = f.cursor;
+    HwTimerRun& t = h.k.timer_run[idx];
+    const u32 ctrl = f.aux & 0xFFFFu;
+    u32 phase = (f.aux >> 16) & 3u;
+    const u32 stop = f.aux >> 24;
+    if (phase == 0) {
+        phase = 1;
+        f.aux = ctrl | (phase << 16) | (stop << 24);
+        if ((ctrl & kTmrOvflIrq) && t.ovf_fn) {
+            frame_call(h, t.ovf_fn, t.ovf_arg, 0, slot::kTimerHandler, site);
+            return;
+        }
+    }
+    if (phase == 1) {
+        phase = 2;
+        f.aux = ctrl | (phase << 16) | (stop << 24);
+        if ((ctrl & kTmrCmpIrq) && t.up_fn) {
+            frame_call(h, t.up_fn, t.up_arg, 0, slot::kTimerHandler, site);
+            return;
+        }
+    }
+    if (stop || t.mode == 0) {
+        t.mode = 0;
+        h.wr16(timer_mode_addr(idx), 0);
+    } else {
+        mask_on(h, f.line);
+    }
+    pop_frame(h, site);
+}
+
+void timer_returned(IopHle& h, u32 v0, Site site) {
+    Frame& f = top_frame(h);
+    const u32 idx = f.cursor;
+    const u32 phase = (f.aux >> 16) & 3u;
+    u32 stop = f.aux >> 24;
+    if (phase == 1) {
+        if (v0 == 0) stop |= 1u << 5;
+    } else if (v0 == 0) {
+        stop |= 1u << 4;
+    } else {
+        const u32 cmp = (timer_mode_addr(idx) - 4u) + 8u;
+        if (idx < 3)
+            h.wr16(cmp, static_cast<u16>(v0));
+        else
+            h.wr32(cmp, v0);
+    }
+    f.aux = (f.aux & 0x00FFFFFFu) | (stop << 24);
+    timer_step(h, site);
+}
+
+void timer_irq(IopHle& h, u32 line, Site site) {
+    u32 idx = 6;
+    for (u32 i = 0; i < 6; ++i)
+        if (kTimerIrq[i] == line) idx = i;
+    if (idx == 6) return;
+    const u32 ctrl = h.rd16(timer_mode_addr(idx));
+    Frame* f = push_frame(h, fkind::Timer, site);
+    if (!f) return;
+    f->line = static_cast<u8>(line);
+    f->cursor = static_cast<u16>(idx);
+    f->aux = ctrl & 0xFFFFu;
+    timer_step(h, site);
+}
+
+}  // namespace
+
 bool frame_returned(IopHle& h, u32 ret_slot, Site site) {
     if (h.k.frame_depth == 0) {
         h.core_->fatal("IOP handler return with no interrupt frame");
@@ -257,6 +341,12 @@ bool frame_returned(IopHle& h, u32 ret_slot, Site site) {
                 if (v0 == 0 && f.cursor < kcfg::kVblankItems && h.k.vblank[f.cursor].used)
                     vblank_unlink(h, list, f.cursor);
                 vblank_walk(h, list, f.line, next, site);
+                return true;
+            }
+            break;
+        case slot::kTimerHandler:
+            if (f.kind == fkind::Timer) {
+                timer_returned(h, v0, site);
                 return true;
             }
             break;
@@ -295,6 +385,7 @@ bool intr_dispatch(IopHle& h, Site site) {
             return true;
         case ihle::VblankEnd: vblank_walk(h, 1, line, h.k.vblank_head[1], site); return true;
         case ihle::Dma: dma_walk(h, 0, site); return true;
+        case ihle::Timer: timer_irq(h, line, site); return true;
         default: break;
     }
     if ((s.handler & ~3u) == 0) {

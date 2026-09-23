@@ -11,7 +11,9 @@
 // IopDmac device: those calls are counted stubs.
 // timrman (ps2sdk timrman.c): the hardware timer table (T5 is threadman's,
 // as on hardware where threadman allocates it first); counters/modes/compares
-// go straight to the timer registers. Handler-based timers are IMPORT-UNIMPL.
+// go straight to the timer registers. Handler timers (M6): Set{Timer,Overflow}
+// Handler / SetupHardTimer / Start/StopHardTimer per ps2sdk timrman.c; the
+// interrupt side is intrman's ihle::Timer frame (iop_intrman.cpp).
 // secrman: the memory-card handlers are stored; SecrAuthCard fails (no card
 // authentication in the HLE, TODO(verify) what mcman does with 0); the
 // boot/download functions are IMPORT-UNIMPL.
@@ -44,6 +46,12 @@ constexpr HwTimer kTimers[6] = {
     {0xBF801480u, 5, 32, 1, 0xE},    {0xBF801490u, 1, 32, 256, 0xF}, {0xBF8014A0u, 1, 32, 256, 0x10},
 };
 constexpr u32 kTimerOrder[6] = {2, 5, 4, 3, 0, 1};
+
+/// ps2sdk timrman.c TMR_CTRL_* mode bits.
+namespace mode_bits {
+inline constexpr u32 kZeroReturn = 1u << 3, kCmpIrq = 1u << 4, kOvflIrq = 1u << 5, kRepeat = 1u << 6,
+                     kExtSignal = 1u << 8;
+}
 
 /// Timer index of a timrman timer id, or -1.
 s32 timer_of(u32 timid) {
@@ -206,6 +214,7 @@ bool call_timrman(IopHle& h, u16 ordn) {
                 h.k.timer_mode[idx] = 0;
                 h.intc_->set_mask(h.intc_->mask() & ~(1u << ht.irq));
                 h.k.timer_users[idx] = 1;
+                kzero(h.k.timer_run[idx]);
                 return h.ret(static_cast<s32>(timid)), true;
             }
             h.ret(ke::NO_TIMER);
@@ -265,6 +274,89 @@ bool call_timrman(IopHle& h, u16 ordn) {
             return true;
         case o::GetTimerCompare: h.ret(static_cast<s32>(wide ? h.rd32(addr + 8) : h.rd16(addr + 8))); return true;
         case o::GetHardTimerIntrCode: h.ret(t < 0 ? ke::ILLEGAL_TIMERID : kTimers[t].irq); return true;
+        case o::SetTimerHandler:
+        case o::SetOverflowHandler: {
+            if (t < 0) return h.ret(ke::ILLEGAL_TIMERID), true;
+            HwTimerRun& r = h.k.timer_run[t];
+            if (r.mode != 0) return h.ret(-156), true;
+            if (ordn == o::SetTimerHandler) {
+                r.compare = a1;
+                r.up_fn = h.arg(2);
+                r.up_arg = h.arg(3);
+                r.up_flags = r.up_fn ? (mode_bits::kZeroReturn | mode_bits::kCmpIrq | mode_bits::kRepeat) : 0u;
+            } else {
+                r.ovf_fn = a1;
+                r.ovf_arg = h.arg(2);
+                r.ovf_flags = r.ovf_fn ? (mode_bits::kOvflIrq | mode_bits::kRepeat) : 0u;
+            }
+            h.ret(0);
+            return true;
+        }
+        case o::SetupHardTimer: {
+            if (in_intr(h)) return h.ret(ke::ILLEGAL_CONTEXT), true;
+            if (t < 0) return h.ret(ke::ILLEGAL_TIMERID), true;
+            HwTimerRun& r = h.k.timer_run[t];
+            if (r.mode != 0) return h.ret(-154), true;
+            const u32 source = a1, mode = h.arg(2), prescale = h.arg(3);
+            r.ctrl_config = 0;
+            // The line now belongs to timrman's interrupt handler.
+            IntrSlot& slot_ = h.k.intr[kTimers[t].irq];
+            slot_.handler = 0;
+            slot_.arg = 0;
+            slot_.mode = 1;
+            slot_.internal = ihle::Timer;
+            if (mode != 0 && mode != 1 && mode != 3 && mode != 5 && mode != 7) return h.ret(ke::ILLEGAL_MODE), true;
+            u32 m = mode | 0x80000000u;
+            if (source == 2 || source == 4)
+                m |= mode_bits::kExtSignal;
+            else if (source != 1)
+                return h.ret(-152), true;
+            // TODO(verify): ps2sdk accepts only 8/16/256; a prescale of 1
+            // (no prescaler) is accepted here as well - the drivers that
+            // pass it expect the plain sysclock.
+            if (prescale == 8)
+                m |= t >= 3 ? 0x2000u : 0x200u;
+            else if (prescale == 16)
+                m |= 0x4000u;
+            else if (prescale == 256)
+                m |= 0x6000u;
+            else if (prescale != 1)
+                return h.ret(-153), true;
+            r.ctrl_config = m;
+            h.ret(0);
+            return true;
+        }
+        case o::StartHardTimer: {
+            if (t < 0) return h.ret(ke::ILLEGAL_TIMERID), true;
+            HwTimerRun& r = h.k.timer_run[t];
+            if (r.mode != 0) return h.ret(-154), true;
+            // TODO(verify): ps2sdk timrman.c returns -155 when ctrl_config is
+            // NON-zero, which would reject every SetupHardTimer'd timer; read
+            // as "not set up" (zero) here.
+            if (r.ctrl_config == 0) return h.ret(-155), true;
+            h.wr16(addr + 4, 0);
+            if (r.up_flags) {
+                if (wide)
+                    h.wr32(addr + 8, r.compare);
+                else
+                    h.wr16(addr + 8, static_cast<u16>(r.compare));
+            }
+            r.mode = r.ctrl_config | r.up_flags | r.ovf_flags;
+            h.wr16(addr + 4, static_cast<u16>(r.mode));
+            if (r.mode & 0x30u) h.intc_->set_mask(h.intc_->mask() | (1u << kTimers[t].irq));
+            h.ret(0);
+            return true;
+        }
+        case o::StopHardTimer: {
+            if (t < 0) return h.ret(ke::ILLEGAL_TIMERID), true;
+            HwTimerRun& r = h.k.timer_run[t];
+            if (r.mode == 0) return h.ret(-156), true;
+            if (r.mode & 0x30u) h.intc_->set_mask(h.intc_->mask() & ~(1u << kTimers[t].irq));
+            r.mode = 0;
+            h.wr16(addr + 4, 0);
+            h.ret(0);
+            return true;
+        }
         default: return false;
     }
 }

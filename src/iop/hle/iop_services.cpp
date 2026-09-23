@@ -379,7 +379,7 @@ void fileio_call(IopHle& h, const RCall& c, Site site) {
         h.r.fio_slot[1] = h.rd32(in + 4);
         h.r.fio_init = 1;
         h.r.fio_next = 0;
-        reply_words(h, c, {kFioVersion, 2});
+        reply_words(h, c, {h.r.fio_version ? h.r.fio_version : kFioVersion, 2});
         return;
     }
     if (!h.r.fio_init) {
@@ -771,7 +771,7 @@ void loadfile_call(IopHle& h, const RCall& c, Site site) {
             return;
         }
         case 0xFF:
-            reply_words(h, c, {kLoadfileVersion});
+            reply_words(h, c, {h.r.lf_version ? h.r.lf_version : kLoadfileVersion});
             return;
         default:
             LOG(sif, "loadfile fno %u not implemented", c.fno);

@@ -179,6 +179,12 @@ struct RState {
     u32 cd_sectors;
     u32 fio_opens;
     u32 binds;
+    // --- M6: version strings the loadfile / FILEIO 0xFF calls answer ----------
+    /// Four ASCII digits as a little-endian word ("2500" = 0x30303532), read
+    /// from the rebooted IOPRP image's own LOADFILE / FILEIO module; 0 = none
+    /// (then the M3 default "2700" answers). Survive reboots like the counters.
+    u32 lf_version;
+    u32 fio_version;
 };
 
 static_assert(std::is_trivially_copyable_v<RState>);

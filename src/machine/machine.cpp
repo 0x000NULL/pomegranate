@@ -263,6 +263,9 @@ void Machine::reset() {
     first_nonblack_ = -1;
     iop_core_.reset(0);
     iop_core_.s.cycles = 0;
+    ee_hist_ = PcHist{};
+    iop_hist_ = PcHist{};
+    ee_ra_hist_ = PcHist{};
     iop_hle_.reset();
     iop_hle_.set_disc(iso_.get());
     iop_hle_.boot();
@@ -375,6 +378,41 @@ std::string Machine::elf_sha256_hex() const {
 
 // --- run loop -------------------------------------------------------------------------
 
+void Machine::PcHist::add(u32 v) {
+    u32 i = (v >> 2) * 2654435761u % kSlots;
+    for (unsigned probe = 0; probe < kSlots; ++probe, i = (i + 1) % kSlots) {
+        if (n[i] == 0) {
+            pc[i] = v;
+            n[i] = 1;
+            return;
+        }
+        if (pc[i] == v) {
+            ++n[i];
+            return;
+        }
+    }
+}
+
+unsigned Machine::PcHist::top(unsigned k, u32* pcs, u64* counts) const {
+    unsigned got = 0;
+    for (unsigned i = 0; i < kSlots; ++i) {
+        if (n[i] == 0) continue;
+        unsigned j = got < k ? got++ : k;
+        if (j == k) {
+            if (n[i] <= counts[k - 1]) continue;
+            j = k - 1;
+        }
+        while (j > 0 && counts[j - 1] < n[i]) {
+            pcs[j] = pcs[j - 1];
+            counts[j] = counts[j - 1];
+            --j;
+        }
+        pcs[j] = pc[i];
+        counts[j] = n[i];
+    }
+    return got;
+}
+
 RunResult Machine::run(const RunBudget& budget) {
     RunResult r;
     auto finish = [&](StopReason why) {
@@ -426,7 +464,12 @@ RunResult Machine::run(const RunBudget& budget) {
             continue;
         }
         const ee::StopReason sr = core_.run_to(target);
+        if (!core_.s.idle) {
+            ee_hist_.add(core_.s.pc);
+            ee_ra_hist_.add(static_cast<u32>(core_.s.gpr[31].d[0]));
+        }
         run_iop_to(core_.s.cycles);
+        if (!iop_core_.s.idle) iop_hist_.add(iop_core_.s.pc);
         vu_host_.sync(core_.s.cycles);
         spu2_.run_to(core_.s.cycles);
         sched_.advance_to(core_.s.cycles);

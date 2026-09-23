@@ -146,6 +146,7 @@ struct Alarm {
 /// line 3); ReleaseIntrHandler drops those exactly like a guest handler.
 namespace ihle {
 inline constexpr u8 None = 0, VblankStart = 1, VblankEnd = 2, Dma = 3;
+inline constexpr u8 Timer = 4;  ///< timrman's hardware-timer handler (M6; iop_intrman.cpp)
 }
 struct IntrSlot {
     u32 handler;  ///< guest function (0 = none)
@@ -168,6 +169,7 @@ inline constexpr u8 Intr = 1;    ///< intrman handler for INTC line `line`
 inline constexpr u8 Dma = 2;     ///< DMA sub-line handler (cursor = sub-line index 0..12)
 inline constexpr u8 Vblank = 3;  ///< vblank handler list `line` (0 start / 1 end); cursor = item
 inline constexpr u8 Alarm = 4;   ///< alarm handler; cursor = alarm slot
+inline constexpr u8 Timer = 5;   ///< timrman timer handlers; cursor = timer index, aux = ctrl | phase<<16 | stop<<24
 }
 
 struct Frame {
@@ -176,6 +178,17 @@ struct Frame {
     u32 aux;         ///< Dma: remaining sub-line bits; Vblank: next item
     u32 sp_base;     ///< the handler stack pointer of this frame
     IopContext saved;
+};
+
+/// timrman's per-timer handler state beyond the allocation table (ps2sdk
+/// timrman.c struct Timer: mode, ctrl_config, timeup/overflow flags,
+/// compare value, handlers and their common arguments).
+struct HwTimerRun {
+    u32 mode;         ///< running mode word (0 = stopped)
+    u32 ctrl_config;  ///< SetupHardTimer's mode | 0x80000000
+    u32 up_flags, ovf_flags;
+    u32 compare;
+    u32 up_fn, up_arg, ovf_fn, ovf_arg;
 };
 
 struct MemBlock {
@@ -265,6 +278,7 @@ struct KState {
     u8 timer_users[6];
     u8 pad_t[2];
     u32 timer_mode[6];         ///< timrman SetTimerMode shadow (GetTimerMode)
+    HwTimerRun timer_run[6];   ///< M6: handler timers (SetupHardTimer & co.)
     u32 strtok_ptr;            ///< sysclib strtok state
     u32 tab_col;               ///< stdio fdputc tab-stop column
     u32 line_len;

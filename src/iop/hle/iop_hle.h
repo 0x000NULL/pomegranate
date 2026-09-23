@@ -114,6 +114,7 @@ inline constexpr u32 kRpcFunction = 0x05;    ///< an LLE RPC server function ret
 inline constexpr u32 kGuestCall = 0x06;      ///< generic thread-context guest call (Tcb::cont)
 inline constexpr u32 kIdle = 0x07;           ///< the idle context's pc
 inline constexpr u32 kFirstFree = 0x10;      ///< lanes may define more from here (document them)
+inline constexpr u32 kTimerHandler = 0x10;   ///< M6: a timrman timeup/overflow handler returned ($v0)
 }  // namespace slot
 
 /// Kernel continuations (Tcb cont): what on_trampoline / the dispatcher does

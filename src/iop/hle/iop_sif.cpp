@@ -419,6 +419,26 @@ void handle_packet(IopHle& h, const RInPkt& p, Site site) {
         STUB("iop.sif", "user command without a handler");
 }
 
+/// The RPC version word a Sony LOADFILE / FILEIO module answers to fno 0xFF:
+/// the module's only NUL-terminated run of exactly four ASCII digits (the
+/// IOPRP234/250/270 modules of Disgaea, FFX and Kingdom Hearts each hold one:
+/// "2340", "2500", "2700" - the SDK release the image belongs to). EE
+/// libraries compare it with the release they were built for (Kingdom
+/// Hearts' libloadfile rejects anything but "2500"), so it has to come from
+/// the game's own image. ps2sdk's reimplementation answers its own "3100"
+/// (iop/system/loadfile loadfile_get_version). 0 if not found.
+u32 rpc_version_word(std::span<const u8> body) {
+    auto digit = [](u8 c) { return c >= '0' && c <= '9'; };
+    for (size_t i = 0; i + 5 <= body.size(); ++i) {
+        if (i > 0 && digit(body[i - 1])) continue;
+        if (!digit(body[i]) || !digit(body[i + 1]) || !digit(body[i + 2]) || !digit(body[i + 3]) || body[i + 4] != 0)
+            continue;
+        return static_cast<u32>(body[i]) | (static_cast<u32>(body[i + 1]) << 8) | (static_cast<u32>(body[i + 2]) << 16) |
+               (static_cast<u32>(body[i + 3]) << 24);
+    }
+    return 0;
+}
+
 /// "rom0:UDNL <image>": list the replacement image's modules. Every one stays
 /// HLE (DECISIONS.md #41c).
 void list_ioprp(IopHle& h, const std::string& path) {
@@ -455,6 +475,15 @@ void list_ioprp(IopHle& h, const std::string& path) {
         if (d.offset <= img.size() && d.size <= img.size() - d.offset)
             body = std::span<const u8>(img.data() + d.offset, d.size);
         const std::string ver = irx_version(body);
+        if (d.name == "LOADFILE" || d.name == "FILEIO") {
+            const u32 v = rpc_version_word(body);
+            if (v) {
+                (d.name == "LOADFILE" ? h.r.lf_version : h.r.fio_version) = v;
+                const char txt[5] = {static_cast<char>(v), static_cast<char>(v >> 8), static_cast<char>(v >> 16),
+                                     static_cast<char>(v >> 24), 0};
+                h.note_event("%s: %s RPC version \"%s\"", label.c_str(), d.name.c_str(), txt);
+            }
+        }
         if (is_hle_module_name(d.name)) {
             h.note_event("%s: %s %s -> HLE", label.c_str(), d.name.c_str(), ver.c_str());
         } else {
@@ -475,6 +504,7 @@ void do_reboot(IopHle& h) {
     const std::string out = h.stdout_;
     const disc::Iso9660* disc = h.disc();
     const u32 sectors = h.r.cd_sectors, opens = h.r.fio_opens, binds = h.r.binds;
+    const u32 lf_version = h.r.lf_version, fio_version = h.r.fio_version;
     h.reset();  // K: threads, modules, memory, libraries; R: reset_r()
     h.set_disc(disc);
     h.event_log_ = log;
@@ -483,6 +513,8 @@ void do_reboot(IopHle& h) {
     h.r.cd_sectors = sectors;
     h.r.fio_opens = opens;
     h.r.binds = binds;
+    h.r.lf_version = lf_version;
+    h.r.fio_version = fio_version;
     h.note_event("IOP reboot \"%s\"", arg.c_str());
     const std::string udnl = "rom0:UDNL ";
     if (arg.compare(0, udnl.size(), udnl) == 0) {
