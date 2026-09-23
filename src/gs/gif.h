@@ -70,6 +70,23 @@ public:
     /// No path owns the GIF and nothing is queued (FLUSHA / SyncPath view).
     bool idle() const;
 
+    // --- M5 ------------------------------------------------------------------------------
+    /// Called (path = 1..3) whenever a path that was refused (`waiting`) may
+    /// now be served: the owner released the GIF at EOP, PSE cleared, or a
+    /// PATH3 mask was lifted. Machine routes it to VU1 (XGKICK retry) and
+    /// DMAC kick(VIF1 / GIF). Construction-time wiring, not saved.
+    void set_path_free_hook(void* self, void (*fn)(void* self, unsigned path)) {
+        free_self_ = self;
+        free_fn_ = fn;
+    }
+    /// Path `path` (1..3) owns the GIF or has a packet in progress.
+    bool path_busy(unsigned path) const;
+    /// A PATH3 IMAGE transfer is in progress (VIF1 DIRECTHL waits for it).
+    bool path3_image_active() const;
+    /// GS primitives drawn from data pushed on each path (statistic, not
+    /// saved; index 1..3).
+    u64 prims_by_path(unsigned path) const { return path < 4 ? prims_path_[path] : 0; }
+
     // IoDevice: 0x10003000 register block; FIFO 0x10006000 via write128.
     u32 read32(u32 addr) override;
     void write32(u32 addr, u32 value) override;
@@ -106,6 +123,13 @@ private:
     unsigned owner_ = 0; ///< 0 = idle, else the path mid-packet
     u32 ctrl_ = 0, mode_ = 0;
     bool vif_m3p_ = false;
+
+    // M5.
+    size_t push_packets(unsigned path, std::span<const u128> qw);
+    void notify_free(unsigned path);
+    void* free_self_ = nullptr;
+    void (*free_fn_)(void*, unsigned) = nullptr;
+    u64 prims_path_[4]{};
 };
 
 }  // namespace ps2::gs

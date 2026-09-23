@@ -20,6 +20,12 @@ EE_TESTS := hello syscalls_probe alu64 muldiv branch loadstore mmi fpu cop0 time
 EE_TESTS += gs_clear gs_tri gs_tex gs_clut gs_blend gs_fmt
 EE_ELFS  := $(addprefix bin/ee_,$(addsuffix .elf,$(EE_TESTS)))
 
+# M5: VU/VIF programs. Each ee/<name>.c links ee/<name>.vsm, assembled by the
+# ps2dev image's dvp-as into .vudata (see ee/vu_test.h).
+EE_DVP   ?= $(PS2DEV)/dvp/bin/dvp-as
+VU_TESTS := vu0_micro vu1_cube vif_paths
+VU_ELFS  := $(addprefix bin/ee_,$(addsuffix .elf,$(VU_TESTS)))
+
 IOP_STRIP ?= mipsel-none-elf-strip
 IOP_FIXUP ?= iopfixup
 IOP_CFLAGS := -D_IOP -fno-builtin -G0 -Os -Wall -msoft-float -mno-explicit-relocs \
@@ -30,11 +36,20 @@ IOP_TESTS    := hello threads intr
 IOP_IRXS     := $(addprefix bin/iop_,$(addsuffix .irx,$(IOP_TESTS)))
 IOP_EXPECTED := $(addprefix bin/iop_,$(addsuffix .expected,$(IOP_TESTS)))
 
-all: $(EE_ELFS) $(IOP_IRXS) $(IOP_EXPECTED)
+all: $(EE_ELFS) $(VU_ELFS) $(IOP_IRXS) $(IOP_EXPECTED)
 
 bin/ee_%.elf: ee/%.c ee/crt0.S ee/link.ld ee/ps2test.h ee/gs_test.h
 	@mkdir -p bin
 	$(EE_CC) $(EE_CFLAGS) $(EE_LDFLAGS) -o $@ ee/crt0.S $<
+	$(EE_STRIP) --strip-all $@
+
+obj/vu/%.o: ee/%.vsm
+	@mkdir -p obj/vu
+	$(EE_DVP) $< -o $@
+
+$(VU_ELFS): bin/ee_%.elf: ee/%.c obj/vu/%.o ee/crt0.S ee/link.ld ee/ps2test.h ee/gs_test.h ee/vu_test.h
+	@mkdir -p bin
+	$(EE_CC) $(EE_CFLAGS) $(EE_LDFLAGS) -o $@ ee/crt0.S $< obj/vu/$*.o
 	$(EE_STRIP) --strip-all $@
 
 # --- IOP modules (IRX) ------------------------------------------------------

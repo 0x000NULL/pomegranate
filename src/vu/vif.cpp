@@ -138,6 +138,10 @@ u32 unpack_words(u32 code, u32 cycle) {
 
 Vif::Vif(unsigned n, EeMemory& mem, ee::Intc& intc, gs::Gif* gif) : n_(n), mem_(mem), intc_(intc), gif_(gif) {}
 
+// M5 step 0: interface only (lane F implements the waits these resume).
+void Vif::vu_ended() { (void)vu_; }
+void Vif::gif_path_free() { (void)dmac_; }
+
 void Vif::reset() {
     stat_ = err_ = mark_ = cycle_ = mode_ = num_ = mask_ = code_ = 0;
     itops_ = itop_ = base_ = ofst_ = tops_ = top_ = 0;

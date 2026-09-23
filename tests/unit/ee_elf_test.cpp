@@ -112,6 +112,15 @@ TEST_CASE("EE elf: own test programs") {
 
         ElfRun r = run_elf(elf_path, /*fio_hook=*/false);
         REQUIRE_MESSAGE(r.loaded, r.err);
+        if (row.xfail) {
+            // M5: own programs may be listed xfail until their feature lands.
+            const bool ok = r.result.reason == StopReason::GuestExit && r.result.exit_code == 0 &&
+                            r.captured == expected && !r.any_unimpl;
+            CHECK_MESSAGE(!ok, row.name << " passed but is listed xfail (" << row.xfail_reason
+                                        << "); promote it in tests/mips/bin/ENABLED");
+            MESSAGE(row.name << ": xfail (" << row.xfail_reason << ") -> " << stop_reason_name(r.result.reason));
+            continue;
+        }
         REQUIRE_MESSAGE(r.result.reason == StopReason::GuestExit,
                         "stop " << stop_reason_name(r.result.reason) << " after " << r.result.cycles
                                 << " cycles; output so far:\n"

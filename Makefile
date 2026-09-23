@@ -6,16 +6,17 @@
 #   make build    release build only
 #   make info     ps2emu info over roms/ -> runs/recon/, refresh roms/MANIFEST.md
 #   make run1     target #1 for 600 frames (first picture at 480), frames every 60 to runs/run1/frames
+#   make run2     M5 game target (Fantavision) for 600 frames, frames every 60 to runs/run2/frames
 #   make regress  replay tests/regress/* and diff frame hashes
 #   make mips     rebuild tests/mips/bin/* in the ps2dev container
 #   make image    (re)build the ps2emu-build docker image
 
-.PHONY: all configure build check test info run1 regress mips image clean shell
+.PHONY: all configure build check test info run1 run2 regress mips image clean shell
 
 ifeq ($(PS2EMU_IN_CONTAINER),)
 # ---------------------------------------------------------------- host side
 COMPOSE := docker compose
-all build configure check test info run1 regress clean:
+all build configure check test info run1 run2 regress clean:
 	$(COMPOSE) run --rm build make $@
 mips:
 	$(COMPOSE) run --rm ps2dev make -C tests/mips
@@ -30,6 +31,7 @@ REL := $(BUILD_DIR)/release
 CHK := $(BUILD_DIR)/check
 PS2EMU := $(REL)/ps2emu
 TARGET1 := $(shell cat tests/regress/TARGET1 2>/dev/null)
+TARGET2 := $(shell cat tests/regress/TARGET2 2>/dev/null)
 
 all: build
 
@@ -62,6 +64,13 @@ run1: build
 	-$(PS2EMU) run "roms/$(TARGET1)" --frames 600 --summary runs/run1/latest.txt --dump-frames runs/run1/frames --dump-every 60; echo "ps2emu run exit code: $$?"
 	@echo "--- runs/run1/latest.txt ---"
 	@cat runs/run1/latest.txt
+
+run2: build
+	@test -n "$(TARGET2)" || (echo "tests/regress/TARGET2 is empty" && exit 1)
+	mkdir -p runs/run2
+	-$(PS2EMU) run "roms/$(TARGET2)" --frames 600 --summary runs/run2/latest.txt --dump-frames runs/run2/frames --dump-every 60; echo "ps2emu run exit code: $$?"
+	@echo "--- runs/run2/latest.txt ---"
+	@cat runs/run2/latest.txt
 
 regress: build
 	$(PS2EMU) regress tests/regress --roms-dir roms

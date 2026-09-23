@@ -226,6 +226,7 @@ void Gs::vertex_kick(bool draw) {
         LOG(gs_prim, "%s attr %03x ctx %u v0 (%04x,%04x) rgba %02x%02x%02x%02x", prim_name(p.type), p.attr, p.ctx(),
             p.v[0].x, p.v[0].y, p.v[0].r, p.v[0].g, p.v[0].b, p.v[0].a);
         raster_.draw(p, regs_, mem_);
+        ++prims_drawn_;
     }
     // Advance the queue.
     switch (type) {

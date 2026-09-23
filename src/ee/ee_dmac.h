@@ -94,6 +94,12 @@ public:
     /// Where CPCOND0 goes (Machine -> EeCore state); level = CPCOND0.
     void set_cpcond_line(IrqLine line) { cpcond_ = line; }
     bool cpcond0() const;
+    /// M5: the sink behind channel `ch` can accept data again (VIF stall
+    /// cleared, VU program ended, GIF path freed). A channel whose last step
+    /// stalled is retried at now + 1 instead of waiting for the
+    /// kDmaStallPoll fallback; otherwise a no-op. Deterministic: callers are
+    /// devices acting on scheduler time.
+    void kick(unsigned ch);
 
     u32 read32(u32 addr) override;
     void write32(u32 addr, u32 value) override;

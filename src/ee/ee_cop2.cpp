@@ -22,12 +22,24 @@
 //   28 FBRST            write stored (its bits are self-clearing on the
 //                       hardware: reads 0)
 //   29 VPU_STAT         read-only (VU0 never "runs" at M1: reads 0)
+//                       M5: read from the Cop2Host (bits 0..5 VU0,
+//                       8..13 VU1) when one is attached
 // CFC2 sign-extends into the 64-bit GPR (transfer.expected: cfc2 vi21 =
 // ffffffff ffffffff after ctc2 ~0). QMTC2/LQC2 to vf0 are ignored.
 //
 // BC2F/T/FL/TL branch on "VU0 busy"; VU0 micro execution does not exist at
 // M1, so the condition is always false. VCALLMS/VCALLMSR are counted
 // (Cat::ee_op) and skipped until M5. The ".I" interlock bit is ignored.
+//
+// M5 (with a Cop2Host attached, ee_cop2_host.h): VCALLMS imm / VCALLMSR
+// start VU0 at pair index imm / CMSAR0; CTC2 CMSAR1 starts VU1 at the value
+// written; CTC2 FBRST goes to the host; CFC2 VPU_STAT reads it; BC2 tests
+// "VU0 busy". Every COP2 instruction first syncs the VUs to the EE clock
+// when VU0 is running. The interlock: the ".I" forms of QMFC2/QMTC2/CFC2/
+// CTC2, every V* macro operation, VCALLMS/VCALLMSR and LQC2/SQC2 wait for
+// VU0's program to end first (TODO(verify): the plain forms of the moves
+// do not wait on hardware only while the M bit allows it; modelled as
+// "never wait").
 //
 // VU0 data memory is host-mapped at 0x11004000 (4 KB): VLQI/VSQI/VLQD/
 // VSQD/VILWR/VISWR go through the EE bus at 0x11004000 + ((vi * 16) & 0xFFF).
@@ -75,6 +87,15 @@ u32 ctrl_read(const vu::VuRegs& r, unsigned n) {
     }
 }
 
+/// Catch the VUs up to the EE clock; `wait` also runs VU0 to the end of its
+/// program (the interlock).
+void vu_sync(EeCore& c, bool wait) {
+    Cop2Host* h = c.cop2;
+    if (!h || !h->vu0_busy()) return;
+    h->sync(c.s.cycles);
+    if (wait && h->vu0_busy()) h->vu0_wait();
+}
+
 void ctrl_write(vu::VuRegs& r, unsigned n, u32 v) {
     if (n == 0) return;
     if (n < 16) {
@@ -100,7 +121,8 @@ void exec_bc2(EeCore& c, u32 w) {
     const u32 cond = mips::rt(w) & 3u;
     const bool want_true = (cond & 1u) != 0;
     const bool likely = (cond & 2u) != 0;
-    const bool vu0_busy = false;  // M1: no VU0 micro execution
+    if (c.cop2) c.cop2->sync(c.s.cycles);
+    const bool vu0_busy = c.cop2 != nullptr && c.cop2->vu0_busy();
     if (vu0_busy == want_true)
         take_branch(c, branch_target(c, w));
     else if (likely)
@@ -201,8 +223,18 @@ void exec_special1(EeCore& c, u32 w) {
         }
         case s1::VIAND: set_vi(r, opc::vid(w), static_cast<u32>(r.vi[opc::vis(w)] & r.vi[opc::vit(w)])); break;
         case s1::VIOR: set_vi(r, opc::vid(w), static_cast<u32>(r.vi[opc::vis(w)] | r.vi[opc::vit(w)])); break;
-        case s1::VCALLMS: unimplemented(c, w, "VCALLMS"); break;
-        case s1::VCALLMSR: unimplemented(c, w, "VCALLMSR"); break;
+        case s1::VCALLMS:
+            if (c.cop2)
+                c.cop2->vu0_start((w >> 6) & 0x7FFFu);
+            else
+                unimplemented(c, w, "VCALLMS");
+            break;
+        case s1::VCALLMSR:
+            if (c.cop2)
+                c.cop2->vu0_start(r.cmsar0 & 0xFFFFu);
+            else
+                unimplemented(c, w, "VCALLMSR");
+            break;
         default: reserved_instruction(c, w); break;
     }
 }
@@ -309,12 +341,14 @@ void exec_cop2(EeCore& c, u32 w) {
     const u32 rt = mips::rt(w), fs = opc::fs(w);
     vu::VuRegs& r = vu0(c);
     if (rs >= k::SPECIAL_MIN) {
+        vu_sync(c, true);
         if (mips::funct(w) >= k::s1::SPECIAL2_MIN)
             exec_special2(c, w);
         else
             exec_special1(c, w);
         return;
     }
+    if (rs != k::BC2) vu_sync(c, (w & k::INTERLOCK) != 0);
     switch (rs) {
         case k::QMFC2: {
             const vu::Vec4 v = vu::read_vf(r, fs);
@@ -323,11 +357,26 @@ void exec_cop2(EeCore& c, u32 w) {
             set_gpr128(c, rt, q);
             break;
         }
-        case k::CFC2: set_gpr32(c, rt, ctrl_read(r, fs)); break;
+        case k::CFC2:
+            if (fs == vu::ctrl::VPU_STAT && c.cop2) {
+                c.cop2->sync(c.s.cycles);
+                set_gpr32(c, rt, c.cop2->vpu_stat());
+            } else {
+                set_gpr32(c, rt, ctrl_read(r, fs));
+            }
+            break;
         case k::QMTC2:
             if (fs != 0) r.vf[fs] = gpr128(c, rt);
             break;
-        case k::CTC2: ctrl_write(r, fs, gpr32(c, rt)); break;
+        case k::CTC2: {
+            const u32 v = gpr32(c, rt);
+            ctrl_write(r, fs, v);
+            if (c.cop2) {
+                if (fs == vu::ctrl::FBRST) c.cop2->write_fbrst(v);
+                if (fs == vu::ctrl::CMSAR1) c.cop2->vu1_start(v & 0xFFFFu);
+            }
+            break;
+        }
         case k::BC2: exec_bc2(c, w); break;
         default: reserved_instruction(c, w); break;
     }
@@ -337,6 +386,7 @@ void exec_lqc2_sqc2(EeCore& c, u32 w, bool store) {
     const u32 addr = gpr32(c, mips::rs(w)) + static_cast<u32>(mips::simm(w));
     const u32 ft = mips::rt(w);
     vu::VuRegs& r = vu0(c);
+    vu_sync(c, true);
     if (store) {
         const vu::Vec4 v = vu::read_vf(r, ft);
         u128 q{};

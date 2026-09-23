@@ -50,6 +50,11 @@ inline void print_gs_summary(FILE* f, Machine& m, const FrameDumper& d) {
                  st.prims[gs::prim_type::POINT], st.prims[gs::prim_type::LINE], st.prims[gs::prim_type::TRIANGLE],
                  st.prims[gs::prim_type::SPRITE], st.pixels, st.texels, m.frames_nonblack(), m.first_nonblack_frame(),
                  m.last_frame_index(), fr.width, fr.height, fr.crc(), d.written);
+    std::fprintf(f,
+                 "gs_prims_by_path: path1 %" PRIu64 " path2 %" PRIu64 " path3 %" PRIu64
+                 "\nvu_pairs: vu0 %" PRIu64 " vu1 %" PRIu64 "\nxgkicks: %" PRIu64 "\n",
+                 m.gif().prims_by_path(1), m.gif().prims_by_path(2), m.gif().prims_by_path(3), m.vu(0).pairs(),
+                 m.vu(1).pairs(), m.vu(1).xgkicks());
 }
 
 }  // namespace ps2::cli

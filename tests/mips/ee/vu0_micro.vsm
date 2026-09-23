@@ -1,0 +1,79 @@
+; vu0_micro.vsm - VU0 micro programs for tests/mips/ee/vu0_micro.c (M5).
+; Uploaded to VU0 micro memory address 0 by VIF0 MPG; entry points are
+; pair indices from vu0_code_start (the C side computes them).
+;
+; VU0 data memory layout (quadwords):
+;   0..3   matrix columns c0..c3        4..7   input vertices (x, y, z, 1)
+;   8..11  transformed vertices         12     (9, 4, 16, 2) FDIV operands
+;   13     (3, -5, 1, 2) CLIP operand   14     FDIV results (xyz)
+;   15     x = CLIP flags (FCGET)       16     four raw words for VU1 VF10
+        .vu
+        .align 4
+        .global vu0_code_start
+        .global vu0_code_end
+        .global vu0_fdiv_entry
+        .global vu0_win_entry
+vu0_code_start:
+; --- matrix transform: out[i] = c0*x + c1*y + c2*z + c3*w ---------------------
+        NOP                             lq VF01, 0(VI00)
+        NOP                             lq VF02, 1(VI00)
+        NOP                             lq VF03, 2(VI00)
+        NOP                             lq VF04, 3(VI00)
+        NOP                             iaddiu VI01, VI00, 4
+        NOP                             iaddiu VI02, VI00, 8
+        NOP                             iaddiu VI03, VI00, 4
+mloop:
+        NOP                             lqi VF05, (VI01++)
+        mulax.xyzw ACC, VF01, VF05x     NOP
+        madday.xyzw ACC, VF02, VF05y    NOP
+        maddaz.xyzw ACC, VF03, VF05z    NOP
+        maddw.xyzw VF06, VF04, VF05w    NOP
+        NOP                             sqi VF06, (VI02++)
+        NOP                             iaddi VI03, VI03, -1
+        NOP                             ibne VI03, VI00, mloop
+        NOP                             NOP
+        NOP[E]                          NOP
+        NOP                             NOP
+; --- FDIV + CLIP + FCGET ---------------------------------------------------------
+vu0_fdiv_entry:
+        NOP                             lq VF07, 12(VI00)
+        NOP                             lq VF09, 13(VI00)
+        NOP                             div Q, VF07x, VF07y
+        NOP                             waitq
+        addq.x VF08, VF00, Q            NOP
+        NOP                             sqrt Q, VF07z
+        NOP                             waitq
+        addq.y VF08, VF00, Q            NOP
+        NOP                             rsqrt Q, VF07w, VF07z
+        NOP                             waitq
+        addq.z VF08, VF00, Q            NOP
+        clipw.xyz VF09, VF09w           NOP
+        NOP                             NOP
+        NOP                             NOP
+        NOP                             NOP
+        NOP                             fcget VI04
+        NOP                             sq.xyz VF08, 14(VI00)
+        NOP                             isw.x VI04, 15(VI00)
+        NOP[E]                          NOP
+        NOP                             NOP
+; --- VU1 register window (VU0 addresses 0x400..) --------------------------------
+vu0_win_entry:
+        NOP                             iaddiu VI01, VI00, 0x1234
+        NOP                             iaddiu VI02, VI00, 0x400
+        NOP                             isw.x VI01, 0x25(VI02)
+        NOP                             lq VF10, 16(VI00)
+        NOP                             sq VF10, 0x0a(VI02)
+        NOP[E]                          NOP
+        NOP                             NOP
+        .align 4
+vu0_code_end:
+; --- VU1 readback program (copied by the EE into VU1 micro memory 0) ----------
+        .global vu1_read_start
+        .global vu1_read_end
+vu1_read_start:
+        NOP                             isw.x VI05, 0(VI00)
+        NOP                             sq VF10, 1(VI00)
+        NOP[E]                          NOP
+        NOP                             NOP
+        .align 4
+vu1_read_end:

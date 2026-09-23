@@ -46,6 +46,23 @@ void Gif::reset() {
 }
 
 size_t Gif::push(unsigned path, std::span<const u128> qw) {
+    const u64 before = gs_.prims_drawn();
+    const size_t n = push_packets(path, qw);
+    if (path < 4) prims_path_[path] += gs_.prims_drawn() - before;
+    return n;
+}
+
+// M5 step 0: interface only (lane D calls notify_free where a waiting path
+// becomes servable, and implements path_busy / path3_image_active).
+void Gif::notify_free(unsigned path) {
+    if (free_fn_) free_fn_(free_self_, path);
+}
+
+bool Gif::path_busy(unsigned path) const { return owner_ == path; }
+
+bool Gif::path3_image_active() const { return false; }
+
+size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
     if (path < 1 || path > 3) {
         g_counters.bump(Cat::unmapped, path, "gif: push on an invalid path");
         return 0;

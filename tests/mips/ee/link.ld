@@ -6,7 +6,7 @@ SECTIONS
     . = 0x00100000;
     .text : { *(.text .text.*) }
     .rodata ALIGN(16) : { *(.rodata .rodata.*) }
-    .data ALIGN(16) : { *(.data .data.*) }
+    .data ALIGN(16) : { *(.data .data.*) KEEP(*(.vutext .vudata)) }
     _gp = ALIGN(16) + 0x7ff0;
     .sdata ALIGN(16) : { *(.sdata .sdata.*) }
     _fbss = ALIGN(16);

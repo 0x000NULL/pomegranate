@@ -141,6 +141,9 @@ void EeDmac::recompute() {
     int1_.set(l);
 }
 
+// M5 step 0: interface only (lane D implements the stalled-step retry).
+void EeDmac::kick(unsigned ch) { (void)ch; }
+
 bool EeDmac::cpcond0() const {
     return ((~pcr_ | stat_) & dmac::pcr::CPC_MASK) == dmac::pcr::CPC_MASK;
 }

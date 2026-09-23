@@ -106,6 +106,8 @@ public:
     void on_vblank_end(u64 field);
 
     const GsRegs& regs() const { return regs_; }
+    /// Primitives handed to the rasterizer since reset (statistic, not saved).
+    u64 prims_drawn() const { return prims_drawn_; }
     const GsPriv& priv() const { return priv_; }
     GsMemory& mem() { return mem_; }
     const GsMemory& mem() const { return mem_; }
@@ -128,6 +130,7 @@ private:
     Vertex queue_[3];
     unsigned queued_ = 0;
     unsigned strip_n_ = 0;  ///< vertices seen since PRIM (strips/fans)
+    u64 prims_drawn_ = 0;
 };
 
 }  // namespace ps2::gs

@@ -18,6 +18,7 @@
 
 #include "common/bus.h"
 #include "common/types.h"
+#include "ee/ee_cop2_host.h"
 #include "ee/ee_kernel_hook.h"
 #include "ee/ee_state.h"
 
@@ -81,6 +82,9 @@ public:
     EeState s{};
     EeBus* bus = nullptr;
     KernelHook* hook = nullptr;
+    /// VU micro-mode cores (M5); null = COP2 as at M1 (no VU0 execution).
+    /// Construction-time wiring, not saved.
+    Cop2Host* cop2 = nullptr;
 
 private:
     void check_interrupt();

@@ -1,0 +1,265 @@
+// VU micro-mode core (M5, lane V): one implementation for VU0 and VU1,
+// parameterized by the unit index (VU0: 4 KB micro / 4 KB data, VU1: 16 KB /
+// 16 KB). Instruction semantics live in vu_ops.h (lane O); this class owns
+// the pair loop, the pipeline/stall model, program start/end, the memories
+// and XGKICK.
+//
+// Time. A Vu runs on the EE cycle timeline: one instruction pair per EE
+// cycle (TODO(verify): the VU clock equals the EE clock; stalls add
+// cycles). `run_to(t)` executes pairs while the unit is running and its
+// clock is below t; an idle unit just moves its clock to t. The Machine
+// calls run_to after every EE slice (like the IOP), and every EE-visible
+// synchronisation point (VPU_STAT read, a COP2 `.I` interlock, VIF MSCAL /
+// FLUSH*, BC2) catches the unit up first, so the EE never observes a VU
+// that is "behind".
+//
+// Pair semantics (ps2tek "VU instruction set", TODO(verify) corner cases):
+//   - The upper word (FMAC) and the lower word execute in the same cycle.
+//     Both read the register file as it was before the pair; the core runs
+//     lower first into a LowerOut (buffered), then upper directly on the
+//     registers, then commits the LowerOut. When both write the same VF
+//     register, the lower write wins.
+//   - I bit (upper bit 31): the lower word is the 32-bit immediate loaded
+//     into I after the pair; no lower instruction executes.
+//   - E bit (upper bit 30): the program ends after the NEXT pair (the
+//     delay slot) executes; VPU_STAT running clears, TPC = pc of the pair
+//     after the slot, the pipeline drains (pending Q/P/flags land), the end
+//     hook fires.
+//   - M bit (29, VU0): ignored (it only allows VCALLMS interlock timing).
+//   - D bit (28) / T bit (27): stop like E (D/T stop reported in VPU_STAT
+//     bits 1/2) and raise INTC VU0/VU1 when FBRST DE/TE for that unit is
+//     set; with the enable clear they are ignored.
+//   - Branches have one delay slot. A branch inside a delay slot, or an
+//     E-bit pair in a delay slot: TODO(verify), recorded in DECISIONS.
+//
+// Pipeline (the timing the ps2autotests oracles pin, vu/lower/fdivdelay and
+// vu/upper/clip; everything else is 1 pair per cycle):
+//   - FMAC results (upper writes, and lower LQ/LQI/LQD/MOVE/MR32/MFIR/MFP
+//     VF writes) land immediately in the register file but a VF register
+//     is not *ready* until kFmacLatency cycles later. A pair that reads a
+//     not-ready register stalls (the clock advances) until it is ready.
+//   - MAC / status / clip flags: the upper op updates VuRegs::mac/status/
+//     clip at once (vu_alu does that), and the core records the new values
+//     in a history ring with ready = now + kFlagLatency. Lower flag readers
+//     (FSAND/FSEQ/FSOR/FMAND/FMEQ/FMOR/FCAND/FCEQ/FCOR/FCGET) see
+//     `flags_visible()`, the newest entry that is ready.
+//   - FDIV (DIV/SQRT/RSQRT): the result goes to a pending Q, visible (and
+//     the status D/I bits merged) kDivLatency / kSqrtLatency /
+//     kRsqrtLatency cycles later. WAITQ stalls until it lands; a second
+//     FDIV while one is pending stalls until the first lands.
+//   - EFU (E* ops, VU1 only): pending P with a per-op latency (vu_ops
+//     returns it); WAITP / a second EFU op stall until it lands.
+//   - Integer (VI) writes land at the end of the pair (no stall);
+//     a branch reads the VI values the previous pair left.
+// At program end the pipeline drains, so the EE (CFC2) always sees the
+// final values.
+//
+// XGKICK (VU1): `vi*16` (wrapping at 16 KB) is the start of a GIF packet
+// chain in VU1 data memory. The core walks tags until EOP and pushes the
+// quadwords to Gif::push(1, ...). A refused or partial push leaves the kick
+// pending (resumed by `gif_path_free()` or the next pair); a second XGKICK
+// while one is pending stalls the VU until the first completes. A walk
+// longer than the whole data memory is cut (counted).
+//
+// VU0 register window (ps2tek): VU0 lower LQ/SQ/ILW/ISW addresses
+// 0x4000..0x43FF (quadword 0x400..0x43F) access VU1's VF00-31 (0x400..
+// 0x41F), VI00-15 (0x420..0x42F, low 16 bits of word 0) and control
+// registers (0x430..0x43F: status, MAC, clip, -, R, I, Q, P, -, -, TPC,
+// ...), mirroring the CFC2 numbering 16..31. Other addresses wrap to the
+// unit's data size.
+#pragma once
+#include "common/types.h"
+#include "vu/vu_regs.h"
+
+namespace ps2 {
+class Stream;
+}
+
+namespace ps2::gs {
+class Gif;
+}
+
+namespace ps2::ee {
+class Intc;
+}
+
+namespace ps2::vu {
+
+inline constexpr unsigned kFmacLatency = 4;  ///< VF write -> ready (TODO(verify))
+inline constexpr unsigned kFlagLatency = 4;  ///< MAC/status/clip write -> visible to lower readers
+inline constexpr unsigned kDivLatency = 7;   ///< DIV -> Q (ps2tek; fdivdelay pins it)
+inline constexpr unsigned kSqrtLatency = 7;
+inline constexpr unsigned kRsqrtLatency = 13;
+
+/// VPU_STAT bits for one unit (VU1's are these shifted left by 8).
+namespace vpu {
+inline constexpr u32 RUNNING = 1u << 0;  ///< VBS: executing a micro program
+inline constexpr u32 DSTOP = 1u << 1;    ///< VDS: stopped by a D bit
+inline constexpr u32 TSTOP = 1u << 2;    ///< VTS: stopped by a T bit
+inline constexpr u32 FDIV_BUSY = 1u << 3;
+inline constexpr u32 IBIT = 1u << 4;     ///< (unused)
+inline constexpr u32 EFU_BUSY = 1u << 5; ///< VU1 only; (VU1 bit 11 = "VIF1/XGKICK busy" not modelled)
+}  // namespace vpu
+
+/// FBRST bits for one unit (VU1's are these shifted left by 8).
+namespace fbrst {
+inline constexpr u32 FB = 1u << 0;  ///< force break
+inline constexpr u32 RS = 1u << 1;  ///< reset
+inline constexpr u32 DE = 1u << 2;  ///< D-bit interrupt enable
+inline constexpr u32 TE = 1u << 3;  ///< T-bit interrupt enable
+}  // namespace fbrst
+
+/// Flag values as a lower flag-reading instruction sees them.
+struct FlagSnapshot {
+    u32 mac = 0, status = 0, clip = 0;
+};
+
+class Vu {
+public:
+    /// n = 0 or 1. `micro` / `data` point at EeMemory's buffers (sizes by
+    /// unit). `gif` is VU1's XGKICK target (null for VU0); `intc` gets
+    /// VU0/VU1 D/T interrupts. `peer` (set_peer, VU0 only) is VU1 for the
+    /// 0x4000 register window.
+    Vu(unsigned n, VuRegs& regs, u8* micro, u8* data, ee::Intc& intc, gs::Gif* gif);
+
+    void set_peer(Vu* vu1) { peer_ = vu1; }
+    /// Called when a program ends (E bit, D/T stop, force break), after the
+    /// pipeline drained. Machine routes it to the VIF (clear VEW, kick DMAC).
+    void set_end_hook(void* self, void (*fn)(void* self, unsigned n)) {
+        end_self_ = self;
+        end_fn_ = fn;
+    }
+
+    unsigned index() const { return n_; }
+    u32 micro_size() const { return n_ ? 0x4000u : 0x1000u; }
+    u32 data_size() const { return n_ ? 0x4000u : 0x1000u; }
+    u8* micro() { return micro_; }
+    u8* data() { return data_; }
+    VuRegs& regs() { return r_; }
+    const VuRegs& regs() const { return r_; }
+
+    /// Power-on / FBRST RS: stop, clear the pipeline and registers (VuRegs::
+    /// reset), clear VPU_STAT for this unit. Memories are untouched.
+    void reset();
+    /// Start a micro program at `pc_dwords` (instruction-pair index, the
+    /// CMSAR / MSCAL immediate), masked to the micro size. A start while
+    /// running is a caller bug (VIF waits, EE waits via interlock): counted,
+    /// the running program is restarted at the new pc.
+    void start(u32 pc_dwords);
+    /// FBRST FB: stop now (VPU_STAT running clears, end hook fires).
+    void force_break();
+    bool busy() const { return running_; }
+
+    /// Execute until this unit's clock reaches `t` (EE cycles) or it stops.
+    void run_to(Cycles t);
+    /// Run until the program ends, at most `max_pairs` pairs (counted when the
+    /// cap trips). For the COP2 interlock and tests. Returns !busy().
+    bool run_to_idle(u64 max_pairs = kRunToIdleCap);
+    static constexpr u64 kRunToIdleCap = 1u << 24;
+
+    Cycles clock() const { return clock_; }
+    void set_clock(Cycles t) { clock_ = t; }
+
+    /// This unit's VPU_STAT bits (vpu::*, unshifted).
+    u32 vpu_stat() const { return vpu_stat_; }
+    /// Apply this unit's FBRST bits (fbrst::*, unshifted); DE/TE are kept.
+    void write_fbrst(u32 bits);
+
+    /// GIF PATH1 became free: retry a pending XGKICK (VU1).
+    void gif_path_free();
+    bool xgkick_pending() const { return kick_.active; }
+
+    // --- used by vu_ops (lane O) -----------------------------------------------------
+
+    /// Data memory quadword `qaddr` (address / 16). VU0: 0x400..0x43F is the
+    /// VU1 register window, everything else wraps to 4 KB; VU1 wraps to 16 KB.
+    u128 load_q(u32 qaddr) const;
+    /// Store the lanes of `v` selected by `dest` (vu::Dest order) to `qaddr`.
+    void store_q(u32 qaddr, const u128& v, unsigned dest);
+    /// The flags a lower instruction sees this cycle.
+    FlagSnapshot flags_visible() const;
+    /// The current Q / P as a lower/upper instruction sees them this cycle
+    /// (the pending value once it has landed).
+    u32 q_visible() const;
+    u32 p_visible() const;
+    /// The pc (pair index) of the instruction being executed, for
+    /// BAL/JALR link values and branch targets.
+    u32 pc() const { return pc_; }
+    /// VIF TOP / ITOP as XTOP / XITOP read them (the VIF sets them at MSCAL*).
+    u32 vif_top() const { return vif_top_; }
+    u32 vif_itop() const { return vif_itop_; }
+    void set_vif_tops(u32 top, u32 itop) {
+        vif_top_ = top;
+        vif_itop_ = itop;
+    }
+
+    // --- statistics ----------------------------------------------------------------
+    u64 pairs() const { return pairs_; }
+    u64 xgkicks() const { return xgkicks_; }
+
+    void serialize(Stream& s);  ///< "VU0S" / "VU1S" v1 (pipeline + run state; not VuRegs)
+
+private:
+    /// Execute one pair at pc_ (including stalls), advancing clock_.
+    void step();
+    void end_program(u32 stop_bits);
+    void drain_pipeline();
+    void xgkick_start(u32 qaddr);
+    void xgkick_continue();
+
+    unsigned n_;
+    VuRegs& r_;
+    u8* micro_;
+    u8* data_;
+    ee::Intc& intc_;
+    gs::Gif* gif_;
+    Vu* peer_ = nullptr;
+    void* end_self_ = nullptr;
+    void (*end_fn_)(void*, unsigned) = nullptr;
+
+public:
+    // Pipeline and run state (lane V may add fields; all of it is serialized).
+    // Public so vu_ops (lane O) and tests can inspect it; only the core
+    // mutates it outside of LowerOut commits.
+    struct Pending {
+        bool active = false;
+        Cycles ready = 0;
+        u32 value = 0;
+        u32 status_bits = 0;  ///< FDIV: D/I bits merged into status when it lands
+    };
+    struct FlagEntry {
+        Cycles ready = 0;
+        FlagSnapshot f{};
+    };
+    static constexpr unsigned kFlagRing = 8;
+
+    bool running_ = false;
+    u32 pc_ = 0;              ///< current pair index
+    u32 next_pc_ = 0;
+    bool branch_pending_ = false;
+    u32 branch_target_ = 0;
+    bool end_pending_ = false;  ///< E/D/T bit seen: stop after the delay-slot pair
+    u32 end_bits_ = 0;
+    Cycles clock_ = 0;
+    Cycles vf_ready_[32]{};   ///< clock at which vf[i] is ready (FMAC latency)
+    Pending q_{}, p_{};
+    FlagEntry flags_[kFlagRing]{};
+    unsigned flag_head_ = 0;
+    u32 vpu_stat_ = 0;
+    u32 fbrst_enables_ = 0;   ///< DE/TE bits
+    struct Kick {
+        bool active = false;
+        u32 qaddr = 0;        ///< next quadword to push
+        u32 qw_left = 0;      ///< data quadwords left in the current tag (0 = tag next)
+        bool eop = false;     ///< the current tag has EOP
+        u32 walked = 0;       ///< quadwords walked (cap)
+    } kick_{};
+    bool kick_stall_ = false;  ///< a second XGKICK waits for kick_
+    u32 kick_stall_qaddr_ = 0;
+    u32 vif_top_ = 0, vif_itop_ = 0;
+
+    u64 pairs_ = 0;
+    u64 xgkicks_ = 0;
+};
+
+}  // namespace ps2::vu

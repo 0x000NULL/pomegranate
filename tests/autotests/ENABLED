@@ -6,6 +6,8 @@
 # `xfail <reason>` suffix marks a row that must NOT pass yet:
 #   m2  wraps test_main in CreateThread/StartThread/WaitSema (thread scheduler)
 #   m5  additionally needs VU0 micro programs (VCALLMS)
+#       (M5 step 0: also every VU/VIF/DMAC/SPR/GS oracle row added below,
+#       flipped to passing as the M5 lanes land)
 #   fpu-approx  rows depend on the hardware's approximate divide/sqrt/
 #               multiply units (DIV 1/(2-eps) = 0.5 + ulp, SQRT MAX rounds
 #               up, MAX * 1.0 = 0x7FFFFFFE); ps2float is exact truncation
@@ -49,3 +51,23 @@ kernel/ee/thread/suspend
 kernel/ee/thread/terminate
 kernel/ee/thread/wakeup
 memory/ee/default
+dma/dmac/cpcond xfail m5
+dma/dmac/tagintr xfail m5
+dma/spr/chain xfail m5
+dma/spr/interleave xfail m5
+dma/spr/normal xfail m5
+dma/vif/basic xfail m5
+dma/vif/intstall xfail m5
+dma/vif/mskpath3
+dma/vif/stcycl xfail m5
+dma/vif/stmod xfail m5
+dma/vif/unpack xfail m5
+gs/label
+gs/signal
+vu/games/triace xfail m5
+vu/lower/branch xfail m5
+vu/lower/efu xfail m5
+vu/lower/fdivdelay xfail m5
+vu/lower/integer xfail m5
+vu/lower/random xfail m5
+vu/upper/clip xfail m5

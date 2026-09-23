@@ -27,3 +27,5 @@ ee_handlers.elf
 # ee_syscalls_probe.elf
 # lane R (M3): SIF RPC end to end - ps2sdk EE libkernel <-> HLE IOP + LLE iop_rpc_server.irx
 ee_sif_rpc.elf
+# M5: VU0 micro mode (VCALLMS/VCALLMSR, interlock, FBRST, VU1 register window)
+ee_vu0_micro.elf xfail m5

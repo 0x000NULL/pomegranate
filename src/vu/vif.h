@@ -47,9 +47,12 @@ class Gif;
 
 namespace ps2::ee {
 class Intc;
+class EeDmac;
 }
 
 namespace ps2::vu {
+
+class Vu;
 
 class Vif final : public ee::IoDevice, public DmaSink {
 public:
@@ -58,6 +61,19 @@ public:
     Vif(unsigned n, EeMemory& mem, ee::Intc& intc, gs::Gif* gif);
 
     void reset();
+
+    // --- M5 wiring (construction time, not saved; null = M4 behaviour) --------------
+    /// The VU this VIF feeds (MPG/UNPACK memories, MSCAL start, FLUSHE wait,
+    /// ITOP/TOP for XITOP/XTOP).
+    void set_vu(Vu* vu) { vu_ = vu; }
+    /// The DMAC, to kick channel n when a stall clears.
+    void set_dmac(ee::EeDmac* dmac) { dmac_ = dmac; }
+    /// The VU's program ended (Machine routes Vu's end hook here): clear VEW,
+    /// resume a waiting MSCAL/MPG/FLUSH*, kick the DMAC.
+    void vu_ended();
+    /// A GIF path became free (Machine routes Gif's hook here, VIF1): resume
+    /// a DIRECT/DIRECTHL/FLUSH/FLUSHA that was waiting, kick the DMAC.
+    void gif_path_free();
 
     // DmaSink (DMAC channel 0 / 1, and the FIFO).
     size_t push(std::span<const u128> qw) override;
@@ -90,6 +106,10 @@ private:
     u32 words_left_ = 0;
     u32 subpos_ = 0;  ///< position inside the command's data (STROW/STCOL/MPG address)
     bool stalled_ = false;
+
+    // M5 wiring.
+    Vu* vu_ = nullptr;
+    ee::EeDmac* dmac_ = nullptr;
 };
 
 }  // namespace ps2::vu

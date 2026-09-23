@@ -76,6 +76,9 @@ Machine::Machine(const MachineConfig& cfg)
       vblank_(sched_, intc_, timers_, timing_),
       gs_(gs_mem_, raster_, intc_),
       gif_(gs_),
+      vu0_(0, core_.s.vu0, ee_mem_.vu0_micro, ee_mem_.vu0_data, intc_, nullptr),
+      vu1_(1, vu1_regs_, ee_mem_.vu1_micro, ee_mem_.vu1_data, intc_, &gif_),
+      vu_host_(vu0_, vu1_),
       vif0_(0, ee_mem_, intc_, nullptr),
       vif1_(1, ee_mem_, intc_, &gif_),
       hub_(timers_, intc_, sio_, dmac_, sif_hw_.ee_view(), exit_),
@@ -111,7 +114,26 @@ Machine::Machine(const MachineConfig& cfg)
     dmac_.attach_sink(ee::dmac::CH_GIF, &gif_.path3_sink());
     dmac_.set_cpcond_line(ee::IrqLine{this, &Machine::cpcond_sink});
     vblank_.set_hooks(ee::VblankSource::Hooks{this, &Machine::vblank_start_hook, &Machine::vblank_end_hook});
+    // M5: VU micro mode.
+    core_.cop2 = &vu_host_;
+    vu0_.set_peer(&vu1_);
+    vu0_.set_end_hook(this, &Machine::vu_end_hook);
+    vu1_.set_end_hook(this, &Machine::vu_end_hook);
+    vif0_.set_vu(&vu0_);
+    vif1_.set_vu(&vu1_);
+    vif0_.set_dmac(&dmac_);
+    vif1_.set_dmac(&dmac_);
+    gif_.set_path_free_hook(this, &Machine::gif_free_hook);
     reset();
+}
+
+void Machine::vu_end_hook(void* self, unsigned n) { static_cast<Machine*>(self)->vif(n).vu_ended(); }
+
+void Machine::gif_free_hook(void* self, unsigned path) {
+    Machine* m = static_cast<Machine*>(self);
+    if (path == 1) m->vu1_.gif_path_free();
+    if (path == 2) m->vif1_.gif_path_free();
+    if (path == 3) m->dmac_.kick(ee::dmac::CH_GIF);
 }
 
 void Machine::cpcond_sink(void* self, bool level) { static_cast<Machine*>(self)->core_.s.cpcond0 = level; }
@@ -209,6 +231,10 @@ void Machine::reset() {
     gif_.reset();
     vif0_.reset();
     vif1_.reset();
+    vu0_.reset();
+    vu1_.reset();
+    vu0_.set_clock(0);
+    vu1_.set_clock(0);
     frame_ = gs::Frame{};
     frame_index_ = 0;
     frames_nonblack_ = 0;
@@ -366,6 +392,7 @@ RunResult Machine::run(const RunBudget& budget) {
             idle_cycles_ += target - core_.s.cycles;
             core_.s.cycles = target;
             run_iop_to(target);
+            vu_host_.sync(target);
             sched_.advance_to(target);
             if (core_.s.idle && core_.interrupt_deliverable()) core_.s.idle = false;
             if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
@@ -377,6 +404,7 @@ RunResult Machine::run(const RunBudget& budget) {
         }
         const ee::StopReason sr = core_.run_to(target);
         run_iop_to(core_.s.cycles);
+        vu_host_.sync(core_.s.cycles);
         sched_.advance_to(core_.s.cycles);
         if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
         if (iop_core_.s.halted) {
@@ -441,7 +469,7 @@ void Machine::run_iop_to(Cycles t) {
 // --- save state -------------------------------------------------------------------------
 
 void Machine::serialize(Stream& st) {
-    if (st.section_begin("MACH", 6)) {
+    if (st.section_begin("MACH", 7)) {
         u8 region = static_cast<u8>(cfg_.region);
         u64 frames = vblank_.frames();
         s32 code = exit_code_;
@@ -494,6 +522,9 @@ void Machine::serialize(Stream& st) {
     gif_.serialize(st);
     vif0_.serialize(st);
     vif1_.serialize(st);
+    vu1_regs_.serialize(st, "VU1R");
+    vu0_.serialize(st);
+    vu1_.serialize(st);
     if (st.loading()) {
         intc_.sync();
         iop_intc_.sync();
@@ -505,7 +536,7 @@ void Machine::serialize(Stream& st) {
 
 u64 Machine::config_hash() const {
     u64 h = 0xCBF29CE484222325ull;
-    h = fnv1a64_bytes("ps2emu-m4", 9, h);
+    h = fnv1a64_bytes("ps2emu-m5", 9, h);
     const u8 region = static_cast<u8>(cfg_.region);
     h = fnv1a64_bytes(&region, 1, h);
     h = fnv1a64_bytes(elf_sha_, sizeof elf_sha_, h);

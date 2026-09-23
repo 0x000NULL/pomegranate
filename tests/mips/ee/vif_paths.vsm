@@ -1,0 +1,16 @@
+; vif_paths.vsm - two back-to-back XGKICKs for tests/mips/ee/vif_paths.c
+; (M5). The second XGKICK is issued while the first packet may still be
+; going out over PATH1: the VU must stall until it has finished.
+        .vu
+        .align 4
+        .global vif_paths_start
+        .global vif_paths_end
+vif_paths_start:
+        NOP                             iaddiu VI01, VI00, 0
+        NOP                             iaddiu VI02, VI00, 8
+        NOP                             xgkick VI01
+        NOP                             xgkick VI02
+        NOP[E]                          NOP
+        NOP                             NOP
+        .align 4
+vif_paths_end:

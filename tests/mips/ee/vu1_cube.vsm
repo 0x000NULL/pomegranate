@@ -1,0 +1,62 @@
+; vu1_cube.vsm - VU1 transform + XGKICK for tests/mips/ee/vu1_cube.c (M5).
+;
+; Buffer layout at TOP (XTOP; the VIF double-buffers with BASE/OFFSET):
+;   0      GIFtag for the output packet (PACKED, PRE TRI|IIP, RGBAQ + XYZ2)
+;   1..4   matrix columns c0..c3 (out = c0*x + c1*y + c2*z + c3)
+;   5      (sx, sy, zscale, 2048.0)
+;   6      x = vertex count N (integer)
+;   7..    N positions (V3-16 unpacked integers; w filled from ROW)
+;   7+N..  N colours (V4-8 unsigned: R, G, B, A integers)
+;   7+2N.. output: tag, then N x (RGBAQ, XYZ2)
+; Screen: x = X/W * sx + 2048, y = Y/W * sy + 2048 (FTOI4 -> 12.4), z = Q *
+; zscale (FTOI0), with Q = 1/W from DIV. XGKICK of the output, then E.
+; The pair after the E delay slot is the MSCNT entry: it branches back to
+; the start, so MSCNT runs the same program on the other buffer.
+        .vu
+        .align 4
+        .global vu1_cube_start
+        .global vu1_cube_end
+vu1_cube_start:
+start:
+        NOP                             xtop VI02
+        NOP                             lq VF01, 1(VI02)
+        NOP                             lq VF02, 2(VI02)
+        NOP                             lq VF03, 3(VI02)
+        NOP                             lq VF04, 4(VI02)
+        NOP                             lq VF05, 5(VI02)
+        NOP                             ilw.x VI03, 6(VI02)
+        NOP                             iaddiu VI04, VI02, 7
+        NOP                             iadd VI05, VI04, VI03
+        NOP                             iadd VI06, VI05, VI03
+        NOP                             iadd VI07, VI05, VI03
+        NOP                             lq VF06, 0(VI02)
+        NOP                             sqi VF06, (VI06++)
+vloop:
+        NOP                             lqi VF07, (VI04++)
+        itof0.xyz VF07, VF07            NOP
+        mulax.xyzw ACC, VF01, VF07x     NOP
+        madday.xyzw ACC, VF02, VF07y    NOP
+        maddaz.xyzw ACC, VF03, VF07z    NOP
+        maddw.xyzw VF08, VF04, VF00w    NOP
+        NOP                             div Q, VF00w, VF08w
+        NOP                             waitq
+        mulq.xy VF08, VF08, Q           NOP
+        mulq.z VF08, VF05, Q            NOP
+        mul.xy VF08, VF08, VF05         NOP
+        addw.xy VF08, VF08, VF05w       NOP
+        ftoi4.xy VF09, VF08             NOP
+        ftoi0.z VF09, VF08              NOP
+        subw.w VF09, VF00, VF00w        NOP
+        NOP                             lqi VF10, (VI05++)
+        NOP                             sqi VF10, (VI06++)
+        NOP                             sqi VF09, (VI06++)
+        NOP                             iaddi VI03, VI03, -1
+        NOP                             ibne VI03, VI00, vloop
+        NOP                             NOP
+        NOP                             xgkick VI07
+        NOP[E]                          NOP
+        NOP                             NOP
+        NOP                             b start
+        NOP                             NOP
+        .align 4
+vu1_cube_end:

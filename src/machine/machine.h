@@ -53,6 +53,8 @@
 #include "iop/iop_io_hub.h"
 #include "sif/sif.h"
 #include "vu/vif.h"
+#include "vu/vu.h"
+#include "vu/vu_host.h"
 
 namespace ps2 {
 
@@ -177,6 +179,7 @@ public:
     gs::Gs& gs() { return gs_; }
     gs::Gif& gif() { return gif_; }
     vu::Vif& vif(unsigned n) { return n ? vif1_ : vif0_; }
+    vu::Vu& vu(unsigned n) { return n ? vu1_ : vu0_; }
     /// The CRTC image captured at the most recent VblankStart (empty before
     /// the first vblank; not part of the save state).
     const gs::Frame& last_frame() const { return frame_; }
@@ -214,6 +217,8 @@ private:
     static void cpcond_sink(void* self, bool level);
     static void vblank_start_hook(void* self, u64 field);
     static void vblank_end_hook(void* self, u64 field);
+    static void vu_end_hook(void* self, unsigned n);
+    static void gif_free_hook(void* self, unsigned path);
     void install_maps();
     /// Run the IOP to EE-clock time `t` (skipping while it is parked).
     void run_iop_to(Cycles t);
@@ -247,6 +252,10 @@ private:
     gs::Rasterizer raster_;
     gs::Gs gs_;
     gs::Gif gif_;
+    vu::VuRegs vu1_regs_{};
+    vu::Vu vu0_;
+    vu::Vu vu1_;
+    vu::VuHost vu_host_;
     vu::Vif vif0_;
     vu::Vif vif1_;
     ee::EeIoHub hub_;
