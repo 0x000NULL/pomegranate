@@ -272,11 +272,11 @@ private:
     }
 
     void log_unmapped_read(u32 vaddr) {
-        LOG_ONCE(bus, "unmapped read (first occurrence; further hits are only counted)");
+        LOG_ONCE(bus, "unmapped read at %08x (first occurrence; further hits are only counted)", vaddr);
         g_counters.bump(Cat::unmapped, vaddr >> kPageBits, "unmapped read");
     }
     void log_unmapped_write(u32 vaddr) {
-        LOG_ONCE(bus, "unmapped write (first occurrence; further hits are only counted)");
+        LOG_ONCE(bus, "unmapped write at %08x (first occurrence; further hits are only counted)", vaddr);
         g_counters.bump(Cat::unmapped, vaddr >> kPageBits, "unmapped write");
     }
     void log_readonly_write(u32 vaddr) {

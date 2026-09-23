@@ -4,6 +4,8 @@
 // dest-chain engine fed by sif::Sif. M4 (lane D): the source engine
 // (normal + source chain) for channels with an attached DmaSink (VIF0,
 // VIF1, GIF); every other channel's STR write still completes at once.
+// M5 (lane D): kick() for stalled channels; the scratchpad channels 8/9
+// (normal, chain - destination chain on ch8 -, interleave with D_SQWC).
 #include "ee/ee_dmac.h"
 
 #include <algorithm>
@@ -141,8 +143,24 @@ void EeDmac::recompute() {
     int1_.set(l);
 }
 
-// M5 step 0: interface only (lane D implements the stalled-step retry).
-void EeDmac::kick(unsigned ch) { (void)ch; }
+// M5: a sink that can take data again retries a stalled channel at once
+// (now + 1) instead of after the kDmaStallPoll fallback. A channel that did
+// not stall (running at bus pace, or idle) is left alone.
+void EeDmac::kick(unsigned ch) {
+    if (ch >= kChannels || ch == kChSif0 || !sched_) return;
+    Engine& e = eng_[ch];
+    if (!e.pending) {
+        // Running with no step scheduled = inside this channel's own step
+        // (its sink's push triggered the kick): a stall it ends with retries
+        // at now + 1 as well.
+        if (dmac::chcr_str(ch_[ch].chcr)) e.kick_seen = true;
+        return;
+    }
+    if (!e.stalled) return;
+    sched_->cancel(e.ev);
+    e.stalled = false;
+    e.ev = sched_->schedule(EventKind::DmaStep, sched_->now() + 1, ch);
+}
 
 bool EeDmac::cpcond0() const {
     return ((~pcr_ | stat_) & dmac::pcr::CPC_MASK) == dmac::pcr::CPC_MASK;
@@ -159,9 +177,10 @@ void EeDmac::attach_sink(unsigned ch, DmaSink* sink) {
     if (ch < kChannels && ch != kChSif0 && ch != kChSif1) sink_[ch] = sink;
 }
 
-// --- M4: source engine (channels with an attached DmaSink) --------------------
+// --- M4/M5: source engine (channels with an attached DmaSink, plus SPR) ------
 //
-// ps2tek "EE DMAC" (normal / source chain mode, "Source Chain Tag ID").
+// ps2tek "EE DMAC" (normal / source chain / destination chain / interleave
+// mode, "Source Chain Tag ID", "Dest Chain Tag ID", D_SQWC).
 // Timing (TODO(verify) rates, chosen for determinism and QWC-proportional
 // durations):
 //   * STR 0->1 schedules the first DmaStep at now + kEeCyclesPerQw (the
@@ -170,20 +189,54 @@ void EeDmac::attach_sink(unsigned ch, DmaSink* sink) {
 //     one) and reads up to kDmaChunkQw tags; the next step is due
 //     (quadwords pushed + tags read) * kEeCyclesPerQw later, or
 //     kDmaStallPoll later if the sink accepted fewer than offered (the rest
-//     is retried from the unchanged MADR/QWC).
+//     is retried from the unchanged MADR/QWC). kick(ch) (M5) pulls a stalled
+//     channel's retry forward to now + 1; a kick arriving during the
+//     channel's own step (the sink's push released a path, e.g. the GIF's
+//     deferred notification) makes that step's stall retry at now + 1.
 //   * The step after the last data finishes the transfer (STR clears, CIS
 //     sets), so a normal transfer of N quadwords started at t completes at
 //     t + kEeCyclesPerQw + N * kEeCyclesPerQw (N <= kDmaChunkQw).
-//   * A normal-mode start with QWC = 0 completes at once (TODO(verify)).
+//   * A normal/interleave-mode start with QWC = 0 completes at once
+//     (TODO(verify): ps2autotests dma/spr/normal leaves its QWC-0 case out
+//     because hardware sometimes moves one quadword).
 //   * Chain mode started with QWC > 0 first sends QWC quadwords from MADR,
 //     treating CHCR bits 31..16 as the last tag read (ps2tek): its ID
-//     (REFE/END) or IRQ+TIE decides whether the transfer ends after it.
+//     (REFE/END for a source chain, END for ch8's destination chain) or
+//     IRQ+TIE decides whether the transfer ends after it.
 //   * D_CTRL.DMAE is not gated on (no code path sets it yet; TODO(verify)).
 //   * Guest addresses: MADR/TADR/tag ADDR bit 31 selects the 16 KB
 //     scratchpad (offset = bits 13..4, TODO(verify) wrap), as does a
 //     0x70000000-0x70003FFF address; otherwise EE RAM (kseg/0x3.. mirrors
 //     via ee_ram_offset). Anything else is counted (Cat::unmapped) and ends
 //     the transfer (STR clears, CIS sets so the guest does not hang).
+// M5, scratchpad channels (ps2autotests dma/spr/{normal,chain,interleave},
+// dma/dmac/{cpcond,tagintr} are the oracles):
+//   * ch8 fromSPR moves SPR[SADR] -> RAM[MADR], ch9 toSPR RAM[MADR] ->
+//     SPR[SADR]; CHCR.DIR is ignored. SADR is stored & 0x3FF0 (0x14 reads
+//     0x10, 0x81234028 reads 0x20) and wraps at 16 KB (0x3FF0 + 1 qw = 0).
+//     MADR bit 31 is not stored on these channels (the "did not accept
+//     MADR: 80000000" WARNING lines), and their memory side is RAM only: a
+//     tag ADDR's SPR bit is ignored (TODO(verify): the tests say SPR-bit
+//     chains "seem to cause crashes"), anything outside RAM is counted and
+//     ends the transfer.
+//   * ch9 chain = the source-chain walker (tags from TADR in RAM); with TTE
+//     the {0, tag_hi} quadword is written to the SPR like data
+//     (TODO(verify)). ch8 chain = destination chain: each tag is the next
+//     quadword of the SPR stream at SADR (SADR += 16), MADR = ADDR, QWC =
+//     tag QWC; CNT/CNTS continue, END ends after the data, IRQ + TIE too;
+//     an undefined ID acts as CNT (counted STUB, TODO(verify)). ps2tek has
+//     CNT 0 / CNTS 1 while ps2autotests' dmatags.h has CNTS 0 / CNT 1: both
+//     only set MADR here, so the difference is invisible.
+//   * Interleave (MOD 2, ch8/ch9 only): D_SQWC TQWC (bits 23..16) and SQWC
+//     (bits 7..0) are 8-bit (257 acts as 1, 256 as 0 - interleave.expected);
+//     after every TQWC quadwords MADR skips SQWC quadwords, including after
+//     the last block (MADR advances QWC*16 + blocks*SQWC*16); SADR never
+//     skips. TQWC 0 = 256 (TODO(verify): with SQWC 0 a 1024-qw TQWC-0
+//     transfer completes on hardware; "transfer 0" with a skip hangs there).
+//     A QWC that is not a multiple of TQWC hangs hardware; here the
+//     transfer completes when QWC reaches 0 (counted STUB, TODO(verify)).
+//   * D_CTRL.STS = fromSPR: D_STADR = ch8's MADR after every write
+//     (TODO(verify) whether only CNTS tags update it).
 
 namespace {
 
@@ -208,14 +261,37 @@ bool stall_drain(u32 ctrl, unsigned ch) {
     return (std_ == dmac::ctrl::STD_VIF1 && ch == dmac::CH_VIF1) || (std_ == dmac::ctrl::STD_GIF && ch == dmac::CH_GIF);
 }
 
+constexpr bool spr_channel(unsigned ch) { return ch == dmac::CH_FROM_SPR || ch == dmac::CH_TO_SPR; }
+
+/// D_SQWC fields: 8 bits each; TQWC 0 = 256 (TODO(verify)).
+constexpr u32 sqwc_skip(u32 v) { return v & 0xFFu; }
+constexpr u32 sqwc_tqwc(u32 v) { return ((v >> 16) & 0xFFu) == 0 ? 256u : ((v >> 16) & 0xFFu); }
+/// D_SQWC stores only its two fields (TODO(verify) readback of the rest).
+constexpr u32 kSqwcMask = 0x00FF00FFu;
+
+u8* spr_qw(EeMemory& m, u32 sadr) { return m.spr + (sadr & dmac::SADR_MASK); }
+
 }  // namespace
+
+u8* EeDmac::mem_qw(unsigned ch, u32 addr) {
+    if (!spr_channel(ch)) return dma_qw_ptr(ee_, addr);
+    u32 off = 0;
+    if (!ee_ram_offset(addr & dmac::ADDR_MASK, 16, off)) return nullptr;
+    return ee_.ram + off;
+}
+
+void EeDmac::src_fail(unsigned ch, u32 addr, const char* what) {
+    LOG_ONCE(dma, "ch%u: %s address %08x out of range: transfer ended", ch, what, addr);
+    g_counters.bump(Cat::unmapped, addr, "ee dmac source address out of range");
+    src_finish(ch);
+}
 
 void EeDmac::src_start(unsigned ch) {
     Channel& c = ch_[ch];
     Engine& e = eng_[ch];
     if (sched_ && e.pending) sched_->cancel(e.ev);
     e = Engine{};
-    if (!sink_[ch]) {
+    if (!sink_[ch] && !spr_channel(ch)) {
         STUB("ee.dmac", "channel transfer with no device attached");
         src_finish(ch);
         return;
@@ -226,7 +302,8 @@ void EeDmac::src_start(unsigned ch) {
         src_finish(ch);
         return;
     }
-    if (mod != dmac::chcr::MOD_NORMAL && mod != dmac::chcr::MOD_CHAIN) {
+    const bool ilv = mod == dmac::chcr::MOD_INTERLEAVE && spr_channel(ch);
+    if (mod != dmac::chcr::MOD_NORMAL && mod != dmac::chcr::MOD_CHAIN && !ilv) {
         STUB("ee.dmac", "interleave-mode transfer");
         src_finish(ch);
         return;
@@ -238,7 +315,7 @@ void EeDmac::src_start(unsigned ch) {
     }
     if (stall_drain(ctrl_, ch)) STUB("ee.dmac", "stall control (D_CTRL.STD) ignored: drain never waits");
     const u32 qwc = c.qwc & dmac::QWC_MASK;
-    if (mod == dmac::chcr::MOD_NORMAL) {
+    if (mod != dmac::chcr::MOD_CHAIN) {
         if (qwc == 0) {  // TODO(verify): hardware behaviour of a QWC=0 normal transfer
             src_finish(ch);
             return;
@@ -247,15 +324,83 @@ void EeDmac::src_start(unsigned ch) {
         e.end_after = true;
     } else if (qwc > 0) {
         // ps2tek: CHCR.TAG is taken as the last DMAtag read; its data is
-        // MADR/QWC and the chain continues from TADR afterwards.
+        // MADR/QWC and the chain continues from TADR (ch8: the SPR stream)
+        // afterwards.
         const u32 id = (c.chcr >> 28) & 7u;
         const bool irq = (c.chcr & 0x80000000u) != 0;
+        const bool end_id = ch == dmac::CH_FROM_SPR ? id == dmatag::dest_id::END
+                                                    : (id == dmatag::id::REFE || id == dmatag::id::END);
         e.in_tag = true;
-        e.end_after = id == dmatag::id::REFE || id == dmatag::id::END || (irq && (c.chcr & dmac::chcr::TIE));
+        e.end_after = end_id || (irq && (c.chcr & dmac::chcr::TIE));
     }
     e.pending = true;
     e.ev = sched_->schedule_in(EventKind::DmaStep, kEeCyclesPerQw, ch);
-    LOG(dma, "ch%u start: CHCR %08x MADR %08x QWC %04x TADR %08x", ch, c.chcr, c.madr, qwc, c.tadr);
+    LOG(dma, "ch%u start: CHCR %08x MADR %08x QWC %04x TADR %08x SADR %04x", ch, c.chcr, c.madr, qwc, c.tadr,
+        c.sadr);
+}
+
+bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled) {
+    Channel& c = ch_[ch];
+    Engine& e = eng_[ch];
+    const bool ilv = (c.chcr & dmac::chcr::MOD_MASK) == dmac::chcr::MOD_INTERLEAVE;
+    const u32 tq = sqwc_tqwc(sqwc_), sq = sqwc_skip(sqwc_);
+    const bool stadr_follow =
+        ch == dmac::CH_FROM_SPR &&
+        ((ctrl_ & dmac::ctrl::STS_MASK) >> dmac::ctrl::STS_SHIFT) == dmac::ctrl::STS_FROM_SPR;
+    u32 qwc = c.qwc & dmac::QWC_MASK;
+    u128 buf[kDmaChunkQw];
+    while (qwc > 0 && moved < budget) {
+        size_t want = std::min<size_t>(qwc, budget - moved);
+        if (ilv) want = std::min<size_t>(want, tq - e.ilv_pos);
+        size_t n = 0;  // quadwords at MADR that are mapped
+        while (n < want && mem_qw(ch, c.madr + static_cast<u32>(n) * 16u)) ++n;
+        if (n == 0) {
+            src_fail(ch, c.madr, "MADR");
+            return false;
+        }
+        size_t acc = n;
+        if (ch == dmac::CH_FROM_SPR) {
+            for (size_t i = 0; i < n; ++i)
+                std::memcpy(mem_qw(ch, c.madr + static_cast<u32>(i) * 16u),
+                            spr_qw(ee_, c.sadr + static_cast<u32>(i) * 16u), 16);
+        } else {
+            for (size_t i = 0; i < n; ++i)
+                std::memcpy(&buf[i], mem_qw(ch, c.madr + static_cast<u32>(i) * 16u), 16);
+            if (ch == dmac::CH_TO_SPR) {
+                for (size_t i = 0; i < n; ++i) std::memcpy(spr_qw(ee_, c.sadr + static_cast<u32>(i) * 16u), &buf[i], 16);
+            } else {
+                acc = std::min(sink_[ch]->push(std::span<const u128>(buf, n)), n);
+            }
+        }
+        c.madr += static_cast<u32>(acc) * 16u;
+        if (spr_channel(ch)) c.sadr = (c.sadr + static_cast<u32>(acc) * 16u) & dmac::SADR_MASK;
+        qwc -= static_cast<u32>(acc);
+        c.qwc = qwc;
+        moved += acc;
+        if (ilv) {
+            e.ilv_pos += static_cast<u32>(acc);
+            if (e.ilv_pos >= tq) {
+                e.ilv_pos = 0;
+                c.madr += sq * 16u;
+            }
+        }
+        if (stadr_follow) stadr_ = c.madr;
+        if (acc < n) {
+            stalled = true;
+            return true;
+        }
+        if (n < want) {
+            src_fail(ch, c.madr, "MADR");
+            return false;
+        }
+    }
+    if (ilv && qwc == 0 && e.ilv_pos != 0) {
+        // Hardware hangs or misbehaves (interleave.cpp's "transfer more than
+        // qwc" case is commented out); complete deterministically instead.
+        STUB("ee.dmac", "interleave QWC not a multiple of D_SQWC.TQWC: completed at QWC 0");
+        e.ilv_pos = 0;
+    }
+    return true;
 }
 
 void EeDmac::src_step(unsigned ch, Cycles now) {
@@ -263,8 +408,10 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
     Engine& e = eng_[ch];
     e.pending = false;
     e.ev = EventId{};
+    e.stalled = false;
+    e.kick_seen = false;
     DmaSink* sink = sink_[ch];
-    if (!dmac::chcr_str(c.chcr) || !sink) return;
+    if (!dmac::chcr_str(c.chcr) || (!sink && !spr_channel(ch))) return;
     if (!e.in_tag && e.end_after) {
         src_finish(ch);
         return;
@@ -272,48 +419,11 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
     const bool chain = (c.chcr & dmac::chcr::MOD_MASK) == dmac::chcr::MOD_CHAIN;
     size_t moved = 0, tags = 0;
     bool stalled = false;
-    u128 buf[kDmaChunkQw];
-
-    auto fail = [&](u32 addr, const char* what) {
-        LOG_ONCE(dma, "ch%u: %s address %08x out of range: transfer ended", ch, what, addr);
-        g_counters.bump(Cat::unmapped, addr, "ee dmac source address out of range");
-        src_finish(ch);
-    };
 
     while (true) {
         if (e.in_tag) {
-            u32 qwc = c.qwc & dmac::QWC_MASK;
-            while (qwc > 0 && moved < kDmaChunkQw) {
-                const size_t want = std::min<size_t>(qwc, kDmaChunkQw - moved);
-                size_t n = 0;
-                bool bad = false;
-                for (; n < want; ++n) {
-                    const u8* p = dma_qw_ptr(ee_, c.madr + static_cast<u32>(n) * 16u);
-                    if (!p) {
-                        bad = true;
-                        break;
-                    }
-                    std::memcpy(&buf[n], p, 16);
-                }
-                if (n == 0) {
-                    fail(c.madr, "MADR");
-                    return;
-                }
-                const size_t acc = std::min(sink->push(std::span<const u128>(buf, n)), n);
-                c.madr += static_cast<u32>(acc) * 16u;
-                qwc -= static_cast<u32>(acc);
-                c.qwc = qwc;
-                moved += acc;
-                if (acc < n) {
-                    stalled = true;
-                    break;
-                }
-                if (bad) {
-                    fail(c.madr, "MADR");
-                    return;
-                }
-            }
-            if (stalled || qwc > 0) break;  // stalled, or this step's chunk is used up
+            if (!move_data(ch, kDmaChunkQw, moved, stalled)) return;
+            if (stalled || (c.qwc & dmac::QWC_MASK) > 0) break;  // stalled, or this step's chunk is used up
             e.in_tag = false;
             if (e.end_after || !chain) {
                 e.end_after = true;
@@ -326,10 +436,27 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
             break;
         }
         if (tags >= kDmaChunkQw || moved >= kDmaChunkQw) break;
+        if (ch == dmac::CH_FROM_SPR) {
+            // Destination chain: the tag is the next quadword from the SPR.
+            u128 tag;
+            std::memcpy(&tag, spr_qw(ee_, c.sadr), 16);
+            c.sadr = (c.sadr + 16u) & dmac::SADR_MASK;
+            ++tags;
+            const u64 lo = tag.d[0];
+            const u32 id = dmatag::tag_id(lo);
+            if (id != dmatag::dest_id::CNT && id != dmatag::dest_id::CNTS && id != dmatag::dest_id::END)
+                STUB("ee.dmac", "fromSPR destination-chain tag with an undefined ID: taken as CNT");
+            c.madr = dmatag::addr(lo);
+            c.qwc = dmatag::qwc(lo);
+            c.chcr = (c.chcr & 0x0000FFFFu) | (static_cast<u32>(lo) & dmac::chcr::TAG_MASK);
+            e.in_tag = true;
+            e.end_after = id == dmatag::dest_id::END || (dmatag::irq(lo) && (c.chcr & dmac::chcr::TIE));
+            continue;
+        }
         // Source chain: read the tag at TADR.
-        const u8* tp = dma_qw_ptr(ee_, c.tadr);
+        const u8* tp = mem_qw(ch, c.tadr);
         if (!tp) {
-            fail(c.tadr, "TADR");
+            src_fail(ch, c.tadr, "TADR");
             return;
         }
         u128 tag;
@@ -337,7 +464,10 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
         if ((c.chcr & dmac::chcr::TTE) && !e.tte_sent) {
             u128 t{};
             t.d[1] = tag.d[1];  // {0, tag bits 127..64} (DECISIONS #46)
-            if (sink->push(std::span<const u128>(&t, 1)) == 0) {
+            if (ch == dmac::CH_TO_SPR) {
+                std::memcpy(spr_qw(ee_, c.sadr), &t, 16);  // TODO(verify): TTE on toSPR
+                c.sadr = (c.sadr + 16u) & dmac::SADR_MASK;
+            } else if (sink->push(std::span<const u128>(&t, 1)) == 0) {
                 stalled = true;
                 break;
             }
@@ -349,7 +479,7 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
         const u64 lo = tag.d[0];
         const u32 id = dmatag::tag_id(lo);
         const u32 qwc = dmatag::qwc(lo);
-        const u32 addr = dmatag::addr(lo) | (dmatag::spr(lo) ? dmac::ADDR_SPR : 0u);
+        const u32 addr = dmatag::addr(lo) | (dmatag::spr(lo) && !spr_channel(ch) ? dmac::ADDR_SPR : 0u);
         u32 asp = dmac::chcr_asp(c.chcr);
         bool end = false;
         switch (id) {
@@ -379,7 +509,7 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
                     c.asr1 = c.madr + qwc * 16u;
                 else {
                     // ASP already 2: a third nested CALL. TODO(verify) hardware.
-                    fail(c.tadr, "CALL with ASP=2 at TADR");
+                    src_fail(ch, c.tadr, "CALL with ASP=2 at TADR");
                     return;
                 }
                 ++asp;
@@ -410,9 +540,11 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
         e.end_after = end;
     }
 
-    const Cycles delay =
-        stalled ? kDmaStallPoll : static_cast<Cycles>(std::max<size_t>(moved + tags, 1)) * kEeCyclesPerQw;
+    const Cycles delay = stalled ? (e.kick_seen ? Cycles{1} : kDmaStallPoll)
+                                 : static_cast<Cycles>(std::max<size_t>(moved + tags, 1)) * kEeCyclesPerQw;
     e.pending = true;
+    e.stalled = stalled && !e.kick_seen;
+    e.kick_seen = false;
     e.ev = sched_->schedule(EventKind::DmaStep, now + delay, ch);
 }
 
@@ -466,12 +598,13 @@ void EeDmac::write_channel(unsigned ch, u32 off, u32 v) {
             }
             return;
         }
-        case dmac::MADR: c.madr = v; return;
+        // M5: D8/D9 do not store the SPR bit (ps2autotests dma/spr/normal).
+        case dmac::MADR: c.madr = spr_channel(ch) ? (v & ~dmac::ADDR_SPR) : v; return;
         case dmac::QWC: c.qwc = v; return;
         case dmac::TADR: c.tadr = v; return;
         case dmac::ASR0: c.asr0 = v; return;
         case dmac::ASR1: c.asr1 = v; return;
-        case dmac::SADR: c.sadr = v; return;
+        case dmac::SADR: c.sadr = spr_channel(ch) ? (v & dmac::SADR_MASK) : v; return;
         default: IoDevice::unimpl_write(dmac::channel_base(ch) + off, v); return;
     }
 }
@@ -506,7 +639,7 @@ void EeDmac::write_ctrl(u32 off, u32 v) {
             pcr_ = v;
             push_cpcond();
             return;
-        case dmac::D_SQWC & 0xFFu: sqwc_ = v; return;
+        case dmac::D_SQWC & 0xFFu: sqwc_ = v & kSqwcMask; return;
         case dmac::D_RBSR & 0xFFu: rbsr_ = v; return;
         case dmac::D_RBOR & 0xFFu: rbor_ = v; return;
         case dmac::D_STADR & 0xFFu: stadr_ = v; return;
@@ -594,17 +727,22 @@ void EeDmac::step_sif0(Cycles) {
 // --- save state ----------------------------------------------------------------
 
 void EeDmac::serialize(Stream& s) {
-    if (!s.section_begin("DMAC", 3)) return;
+    if (!s.section_begin("DMAC", 4)) return;
     for (Engine& e : eng_) {
-        u8 f = static_cast<u8>((e.pending ? 1 : 0) | (e.in_tag ? 2 : 0) | (e.end_after ? 4 : 0) | (e.tte_sent ? 8 : 0));
+        u8 f = static_cast<u8>((e.pending ? 1 : 0) | (e.in_tag ? 2 : 0) | (e.end_after ? 4 : 0) | (e.tte_sent ? 8 : 0) |
+                               (e.stalled ? 16 : 0) | (e.kick_seen ? 32 : 0));
         s.value(f);
         s.value(e.ev.slot);
         s.value(e.ev.gen);
+        s.value(e.ilv_pos);
         if (s.loading()) {
+            if (e.ilv_pos > 256u) e.ilv_pos = 0;  // TQWC <= 256: a corrupt value never over-counts
             e.pending = (f & 1) != 0;
             e.in_tag = (f & 2) != 0;
             e.end_after = (f & 4) != 0;
             e.tte_sent = (f & 8) != 0;
+            e.stalled = (f & 16) != 0;
+            e.kick_seen = (f & 32) != 0;
         }
     }
     for (auto& c : ch_) {

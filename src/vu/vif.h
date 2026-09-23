@@ -1,33 +1,44 @@
-// VIF0 / VIF1 (lane D at M4, extended by M5): the VU interface units.
-// Register-honest at M4: every register stores/reads back, the VIFcode
-// stream arriving by DMA (channel 0 / 1) or the FIFO (0x10004000 /
-// 0x10005000, 128-bit stores) is decoded with correct lengths so the
-// stream stays in sync, and the commands that need no VU work are
-// implemented; the VU-side ones consume their data and count a STUB (M5).
+// VIF0 / VIF1 (lane D at M4, lane F at M5): the VU interface units.
+// Every register stores/reads back; the VIFcode stream arriving by DMA
+// (channel 0 / 1) or the FIFO (0x10004000 / 0x10005000, 128-bit stores) is
+// decoded with correct lengths so the stream stays in sync, and every
+// command is implemented (vif.cpp's file comment has the details and the
+// TODO(verify) choices).
 //
 // Registers (ee_regs.h ee::vif, offsets from 0x10003800 / 0x10003C00):
-//   STAT  VPS (0 idle once a command completes; 1 waiting for data mid-
-//         command), VEW/VGW 0 (nothing to wait for at M4), MRK set by MARK
-//         (cleared by writing MARK / FBRST.STC), DBF (VIF1), INT/VIS set by
-//         a VIFcode with the I bit (VIS stall unless ERR.MII; cleared by
-//         FBRST.STC), ER0/ER1 unused, FDR (VIF1 bit 23, set by
-//         CHCR.DIR = 0 transfers, M5), FQC 0.
+//   STAT  VPS (0 idle; 1 waiting for data mid-command; 2 a decoded VIFcode
+//         is held: the I-bit stall, or a VU/GIF wait), VEW (waiting for the
+//         VU: MSCAL/MSCALF/MSCNT/MPG/FLUSH*), VGW (waiting for the GIF: a
+//         refused DIRECT, DIRECTHL behind a PATH3 IMAGE, FLUSH/FLUSHA/MSCALF
+//         with a path busy), MRK set by MARK (cleared by writing MARK), DBF
+//         (VIF1), INT set by a VIFcode with the I bit, VIS (the stall on the
+//         next VIFcode that follows it, unless the I-bit command was MARK or
+//         ERR.MII), VSS/VFS (FBRST STP/FBK), ER1 (invalid VIFcode; stalls
+//         unless ERR.ME1), ER0 unused, FDR 0, FQC reads 0 (TODO(verify)).
 //   FBRST RST resets the VIF (registers except ERR, decoder, FIFO), FBK/STP
-//         set VFS/VSS (stall), STC clears VSS/VFS/VIS/INT/ER0/ER1 and resumes.
+//         set VFS/VSS (stall), STC clears VSS/VFS/VIS/INT/ER0/ER1 and resumes
+//         (what the FIFO holds is decoded at once, then the DMAC is kicked).
 //   ERR   MII/ME0/ME1 stored.
 //   MARK  write sets MARK and clears STAT.MRK.
-//   CYCLE, MODE, NUM, MASK, CODE, ITOPS, ITOP, BASE/OFST/TOPS/TOP (VIF1),
-//   R0-R3, C0-C3: read back what the decoder set.
+//   CYCLE, MODE, MASK, CODE, ITOPS, ITOP, BASE/OFST/TOPS/TOP (VIF1),
+//   R0-R3, C0-C3: read back what the decoder set. NUM: vectors (UNPACK) /
+//   doublewords (MPG) still to come.
 // Commands (vif::cmd): NOP; STCYCL; OFFSET (VIF1: OFST, DBF = 0, TOPS =
 // BASE); BASE; ITOP; STMOD; MSKPATH3 (VIF1 -> Gif::set_path3_vif_mask);
-// MARK; FLUSHE/FLUSH/FLUSHA (no VU running at M4, GIF synchronous: complete
-// at once); STMASK (+1 word); STROW/STCOL (+4 words); DIRECT/DIRECTHL (VIF1:
-// IMM quadwords, 0 = 65536, to Gif::push(2, ...), stalling when refused);
-// MPG (NUM*2 words, 0 = 512, written to VU micro memory - M4 stores it
-// without running anything); UNPACK (length from vn/vl/NUM/CL/WL, data
-// consumed, STUB "vif: UNPACK (M5)"); MSCAL/MSCALF/MSCNT (STUB (M5),
-// complete at once). An unknown command sets STAT.ER1 and, unless ERR.ME1,
-// stalls (counted).
+// MARK; FLUSHE (wait for the VU program to end), FLUSH (VIF1: + PATH1/PATH2
+// idle and no pending XGKICK), FLUSHA (VIF1: + the whole GIF idle); STMASK
+// (+1 word); STROW/STCOL (+4 words); DIRECT/DIRECTHL (VIF1: IMM quadwords,
+// 0 = 65536, to Gif::push(2, ...), stalling when refused; DIRECTHL first
+// waits while a PATH3 IMAGE transfer is active); MPG (NUM*2 words, 0 = 512;
+// waits for the VU, then writes micro memory); UNPACK (every format, sign /
+// zero extension, STMOD, STMASK, CL/WL skipping and filling, FLG, written
+// to the VU's data memory); MSCAL/MSCALF/MSCNT (wait for the VU - MSCALF
+// also for PATH1/PATH2 -, ITOP/TOP/DBF/TOPS bookkeeping, Vu::set_vif_tops,
+// Vu::start). An unknown command sets STAT.ER1 and, unless ERR.ME1, stalls
+// (counted).
+// A wait never consumes the waiting VIFcode: push() returns the whole
+// quadwords consumed so far and the DMAC retries; vu_ended() /
+// gif_path_free() re-check the condition and kick the DMAC.
 // A VIFcode with bit 31 (I) raises INTC VIF0/VIF1 after the command.
 #pragma once
 #include <span>
@@ -87,7 +98,7 @@ public:
 
     u32 stat() const { return stat_; }
 
-    void serialize(Stream& s);  ///< "VIF0" / "VIF1" v1
+    void serialize(Stream& s);  ///< "VIF0" / "VIF1" v2
 
 private:
     unsigned n_;
@@ -110,6 +121,36 @@ private:
     // M5 wiring.
     Vu* vu_ = nullptr;
     ee::EeDmac* dmac_ = nullptr;
+
+    // M5 (lane F): the UNPACK in progress (vif.cpp "UNPACK").
+    u32 up_addr_ = 0;    ///< next write, quadword index (wrapped when used)
+    u32 up_cyc_ = 0;     ///< write index inside the CL/WL block
+    u32 up_left_ = 0;    ///< vectors still to write
+    u32 up_nbytes_ = 0;  ///< bytes pending in up_buf_
+    u8 up_buf_[24]{};    ///< input bytes not yet forming a whole vector
+    // FIFO (vif.cpp "FIFO"): quadwords taken while an FBRST-cleared stall
+    // (VIS/VSS/VFS/ER1) holds the decoder; fifo_[0] is the partly decoded
+    // one (its word position is in cmd_).
+    static constexpr u32 kFifoMax = 16;
+    u128 fifo_[kFifoMax]{};
+    u32 fifo_n_ = 0;
+    bool in_push_ = false;  ///< re-entrancy guard (transient, not saved)
+
+    u32 fifo_cap() const { return n_ ? 16u : 8u; }
+    size_t decode(std::span<const u128> qw);
+    size_t absorb(std::span<const u128> qw);
+    void drain_fifo();
+    bool wait_clear(u32 code);  ///< the held VIFcode may run now (sets VEW/VGW)
+    void resume();
+    void update_vps();
+    void unpack_begin(u32 code);
+    bool unpack_drain();  ///< writes what it can; true = every vector written
+    void unpack_write(const u32* d, bool fill);
+    void start_vu(u32 c, u32 imm);
+    u8* data_mem();
+    u32 data_qw_mask() const;
+    u8* micro_mem();
+    u32 micro_words() const;
 };
 
 }  // namespace ps2::vu

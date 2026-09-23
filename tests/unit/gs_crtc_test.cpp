@@ -192,10 +192,13 @@ TEST_CASE("GS crtc: interlaced FIELD mode reads one field and line-doubles") {
         REQUIRE(f.frame.height == 8);
         for (u32 y = 0; y < 8; ++y) CHECK(px(f.frame, 0, y) == opaque(rgb((y | 1u) + 1, 0, 0)));
     }
-    SUBCASE("FRAME mode reads every line in both fields") {
+    SUBCASE("FRAME mode: each field scans (DH + 1) / 2 consecutive rows, line-doubled") {
         f.priv.smode2 = 3;  // INT, FFMD
-        f.run(true);
-        for (u32 y = 0; y < 8; ++y) CHECK(px(f.frame, 0, y) == opaque(rgb(y + 1, 0, 0)));
+        for (bool odd : {false, true}) {
+            f.run(odd);
+            REQUIRE(f.frame.height == 8);
+            for (u32 y = 0; y < 8; ++y) CHECK(px(f.frame, 0, y) == opaque(rgb((y >> 1) + 1, 0, 0)));
+        }
     }
     SUBCASE("odd height clamps the last odd-field row") {
         f.priv.smode2 = 1;

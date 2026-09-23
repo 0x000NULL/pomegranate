@@ -131,9 +131,11 @@ void Machine::vu_end_hook(void* self, unsigned n) { static_cast<Machine*>(self)-
 
 void Machine::gif_free_hook(void* self, unsigned path) {
     Machine* m = static_cast<Machine*>(self);
+    // VIF1 waits on every path (FLUSH / MSCALF on PATH1-2, FLUSHA / DIRECTHL
+    // on PATH3), so it hears about all of them.
     if (path == 1) m->vu1_.gif_path_free();
-    if (path == 2) m->vif1_.gif_path_free();
     if (path == 3) m->dmac_.kick(ee::dmac::CH_GIF);
+    m->vif1_.gif_path_free();
 }
 
 void Machine::cpcond_sink(void* self, bool level) { static_cast<Machine*>(self)->core_.s.cpcond0 = level; }
@@ -219,6 +221,7 @@ void Machine::reset() {
     iop_intc_.reset();
     iop_dmac_.reset();
     iop_timers_.reset();
+    iop_hub_.reset();
     sio2_.reset();
     spu2_.reset();
     usb_.reset();
@@ -511,6 +514,7 @@ void Machine::serialize(Stream& st) {
     iop_intc_.serialize(st);
     iop_dmac_.serialize(st);
     iop_timers_.serialize(st);
+    iop_hub_.serialize(st);
     sio2_.serialize(st);
     spu2_.serialize(st);
     usb_.serialize(st);

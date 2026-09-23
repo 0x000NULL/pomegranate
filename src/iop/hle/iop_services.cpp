@@ -816,6 +816,38 @@ void cd_scmd(IopHle& h, const RCall& c) {
 
 s32 cd_diskready(const IopHle& h) { return h.disc() ? kCdComplete : kCdNotReady; }
 
+/// `sectors` 2048-byte sectors from `lbn` into IOP RAM at `buf`, at once.
+/// False (nothing written) when out of range.
+bool cd_read_iop(IopHle& h, u32 lbn, u32 sectors, u32 buf) {
+    const disc::Iso9660* iso = h.disc();
+    const u32 disc_sectors = iso && iso->device() ? iso->device()->sector_count() : 0;
+    const u64 bytes = static_cast<u64>(sectors) * 2048u;
+    std::span<u8> dst = bytes <= IopHle::kRamSize ? h.ram_span(buf, static_cast<u32>(bytes)) : std::span<u8>{};
+    if (!iso || sectors == 0 || lbn >= disc_sectors || sectors > disc_sectors - lbn || dst.empty() ||
+        !disc_read(h, lbn, 0, static_cast<u32>(bytes), dst.data()))
+        return false;
+    h.r.cd_sectors += sectors;
+    return true;
+}
+
+/// sceCdlFILE {lsn, size, name[16], date[8]} of `path` at IOP address `out`;
+/// false when not found (the struct is zeroed).
+bool cd_fill_file(IopHle& h, const std::string& path, u32 out) {
+    const disc::Iso9660* iso = h.disc();
+    const disc::DirEntry* e = iso ? iso->find(path) : nullptr;
+    zero_ram(h, out, 32);
+    if (!e || e->is_dir) return false;
+    // date: TODO(verify), not kept by Iso9660
+    h.wr32(out, e->lba);
+    h.wr32(out + 4, e->size);
+    std::string nm = e->path;
+    const size_t slash = nm.find_last_of('\\');
+    if (slash != std::string::npos) nm.erase(0, slash + 1);
+    nm += ";1";
+    for (u32 i = 0; i < 15 && i < nm.size(); ++i) h.wr8(out + 8 + i, static_cast<u8>(nm[i]));
+    return true;
+}
+
 void cd_search(IopHle& h, const RCall& c) {
     const u32 in = rlay::kRecvCd597;
     // cbrpc_rpc4_fscall: the packet layout follows its length.
@@ -827,21 +859,7 @@ void cd_search(IopHle& h, const RCall& c) {
     }
     const std::string path = buf_string(h, in + path_off, 256);
     const u32 eedest = h.rd32(in + eedest_off);
-    s32 res = 0;
-    const disc::Iso9660* iso = h.disc();
-    const disc::DirEntry* e = iso ? iso->find(path) : nullptr;
-    zero_ram(h, in, 32);
-    if (e && !e->is_dir) {
-        // sceCdlFILE {lsn, size, name[16], date[8]} (date: TODO(verify), not kept by Iso9660)
-        h.wr32(in, e->lba);
-        h.wr32(in + 4, e->size);
-        std::string nm = e->path;
-        const size_t slash = nm.find_last_of('\\');
-        if (slash != std::string::npos) nm.erase(0, slash + 1);
-        nm += ";1";
-        for (u32 i = 0; i < 15 && i < nm.size(); ++i) h.wr8(in + 8 + i, static_cast<u8>(nm[i]));
-        res = 1;
-    }
+    const s32 res = cd_fill_file(h, path, in) ? 1 : 0;
     if (eedest) rint::dma_to_ee(h, in, eedest, dma);
     reply_words(h, c, {static_cast<u32>(res)});
 }
@@ -941,18 +959,12 @@ void cd_ncmd(IopHle& h, const RCall& c) {
             // value and sector pacing; Disgaea's NIS streams through it).
             const u32 in = rlay::kRecvCd595;
             const u32 lbn = h.rd32(in), sectors = h.rd32(in + 4), buf = h.rd32(in + 8);
-            const disc::Iso9660* iso = h.disc();
-            const u32 disc_sectors = iso && iso->device() ? iso->device()->sector_count() : 0;
-            const u64 bytes = static_cast<u64>(sectors) * 2048u;
-            std::span<u8> dst = bytes <= IopHle::kRamSize ? h.ram_span(buf, static_cast<u32>(bytes)) : std::span<u8>{};
-            if (!iso || sectors == 0 || lbn >= disc_sectors || sectors > disc_sectors - lbn || dst.empty() ||
-                !disc_read(h, lbn, 0, static_cast<u32>(bytes), dst.data())) {
+            if (!cd_read_iop(h, lbn, sectors, buf)) {
                 LOG(sif, "cdvdfsv ReadIOPMem lbn %u x %u -> %08x: out of range", lbn, sectors, buf);
                 h.wr32(out, 0);
                 break;
             }
             LOG(cdvd, "cdvdfsv ReadIOPMem lbn %u x %u -> IOP %08x", lbn, sectors, buf);
-            h.r.cd_sectors += sectors;
             h.wr32(out, 1);
             break;
         }
@@ -1119,6 +1131,31 @@ bool rint::call_io_impl(IopHle& h, Lib lib, u16 ord, Site) {
                 return true;
             case ord::cdvdman::sceCdTrayReq:
                 if (h.arg(1)) h.wr32(h.arg(1), 0);
+                h.ret(1);
+                return true;
+            // M5: an LLE module (Fantavision's FAFILEIO) reading the disc
+            // through cdvdman directly. Reads complete at once (TODO(verify)
+            // pacing), so sceCdSync always reports "done".
+            case ord::cdvdman::sceCdRead: {
+                const u32 lbn = h.arg(0), sectors = h.arg(1), buf = h.arg(2);
+                const bool ok = cd_read_iop(h, lbn, sectors, buf);
+                LOG(cdvd, "cdvdman sceCdRead lbn %u x %u -> IOP %08x%s", lbn, sectors, buf, ok ? "" : ": out of range");
+                h.ret(ok ? 1 : 0);
+                return true;
+            }
+            case ord::cdvdman::sceCdSync: h.ret(0); return true;
+            case ord::cdvdman::sceCdSearchFile: {
+                const std::string path = buf_string(h, h.arg(1), 256);
+                const bool ok = cd_fill_file(h, path, h.arg(0));
+                LOG(cdvd, "cdvdman sceCdSearchFile \"%s\" -> %d", path.c_str(), ok ? 1 : 0);
+                h.ret(ok ? 1 : 0);
+                return true;
+            }
+            case ord::cdvdman::sceCdSeek:
+            case ord::cdvdman::sceCdStandby:
+            case ord::cdvdman::sceCdStop:
+            case ord::cdvdman::sceCdPause:
+            case ord::cdvdman::sceCdBreak:
                 h.ret(1);
                 return true;
             default:

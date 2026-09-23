@@ -1,61 +1,112 @@
-// VIF0 / VIF1 (lane D, M4). Sources: ps2tek "VIF I/O Registers", "VIF
-// Commands", "VIF UNPACK"; the contract is vif.h's top comment.
+// VIF0 / VIF1 (lane D at M4, lane F at M5). Sources: ps2tek "VIF I/O
+// Registers", "VIF Commands", "VIF UNPACK"; hardware-recorded behaviour from
+// ps2autotests dma/vif/{basic,intstall,stcycl,stmod,unpack}.expected. The
+// contract is vif.h's top comment.
 //
 // Decoder model. The stream is a sequence of 32-bit words arriving as
-// quadwords (DMA or FIFO). push() walks the words of each offered quadword;
-// a quadword counts as accepted only once all four of its words have been
-// consumed. When the VIF stalls part-way through a quadword, push() returns
-// the whole quadwords consumed so far and remembers the word position, so
-// the DMAC's retry (which re-offers that same quadword) resumes at the
-// right word.
+// quadwords (DMA or FIFO). decode() walks the words of each offered
+// quadword; a quadword counts as accepted only once all four of its words
+// have been consumed. When the VIF stops part-way through a quadword, the
+// whole quadwords consumed so far are returned and the word position is
+// remembered, so the DMAC's retry (which re-offers that same quadword)
+// resumes at the right word.
 //
-// Decoder state lives in the header's existing fields (no header change at
-// M4; see the lane D report):
+// Decoder state:
 //   cmd_         bits 7..0  VIFcode bits 31..24 (I bit + CMD) of the
 //                           command whose data is still arriving
 //                bit 8      ACTIVE: that command is waiting for data
-//                bits 10..9 word position inside the quadword being offered
+//                bits 10..9 word position inside the (first) quadword
 //                bit 11     IPEND: an I-bit command completed; the next
 //                           non-MARK command stalls (VIS)
 //                bit 12     STOPPEND: FBRST.STP arrived mid-command; stall
 //                           (VSS) once it completes
+//                bit 13     HOLD: a VIFcode was read but not executed (the
+//                           VIS stall, or a wait); STAT.VPS reads 2
+//                bit 14     WAIT: the held VIFcode (code_) waits for the VU
+//                           or the GIF
 //   words_left_  data words still expected (DIRECT/DIRECTHL: quadwords)
 //   subpos_      STROW/STCOL register index, MPG micro-memory word index
 //   stalled_     mirror of "the VIF refuses data" (VSS/VFS/VIS/ER1 stall)
+//   up_*         the UNPACK in progress (below)
+//   fifo_        the FIFO (below)
+//
+// Waits (M5). MSCAL/MSCNT/MPG/FLUSHE wait while the VU runs (STAT.VEW);
+// MSCALF/FLUSH also while VU1 has an XGKICK pending or PATH1/PATH2 is busy
+// (VGW); FLUSHA while the VU runs (VEW) or the GIF is not idle (VGW);
+// DIRECTHL while a PATH3 IMAGE transfer is active (VGW). A waiting VIFcode
+// is read, CODE shows it, STAT.VPS reads 2, but it is not consumed: the
+// decoder stops before it, push() returns the whole quadwords done, and the
+// retry decodes it again. vu_ended() / gif_path_free() re-check the held
+// VIFcode and, once it may run, drain the FIFO and kick the DMAC channel.
+// UNPACK never waits for the VU (double buffering is the program's job).
+//
+// FIFO. ps2autotests intstall shows a VIF stalled on the I bit still lets a
+// 3-quadword DMA transfer finish (no timeout, MADR advanced), so a stall
+// that only an FBRST.STC write clears (VIS, VSS, VFS, ER1) lets the FIFO
+// take up to 8 (VIF0) / 16 (VIF1) more quadwords; STC decodes them at once.
+// Waits do not fill the FIFO (the DMAC retries, per the M5 plan), and a
+// FIFO write (write128) the VIF cannot take while waiting is dropped and
+// counted as at M4. STAT.FQC reads 0 even with quadwords queued: that is
+// what intstall.expected shows in exactly this state (TODO(verify) other
+// states).
+//
+// UNPACK. IMM bits 9..0 are the quadword address, bit 14 USN (zero- instead
+// of sign-extension of 8/16-bit components), bit 15 FLG (VIF1: + TOPS);
+// addresses wrap at the VU data size (VU0 256 quadwords, VU1 1024:
+// stcycl.expected's CL 253..255 rows show VIF0 wrapping). NUM 0 = 256
+// vectors written. CYCLE: WL 0 acts as 256 (unpack.expected's STCYCL(1, 0)
+// fills 256 quadwords from one input byte; stcycl's WL 0 rows equal WL 8).
+// CL >= WL is a skipping write: blocks of WL written quadwords, CL - WL
+// skipped after each block, every write reads an input vector. CL < WL is
+// a filling write: contiguous quadwords, in each block of WL the first CL
+// read input and the other WL - CL are filled without data. The cycle
+// counter restarts at every UNPACK (TODO(verify)). Mask row = min(cycle
+// index, 3). Input vectors are packed back to back in the stream (V4-5 =
+// 16 bits), the total rounded up to whole words. Output lanes: S x,x,x,x;
+// V2 x,y,x,y (unpack.expected); V3 x,y,z,0 (TODO(verify): unpack.expected
+// shows w = 0 where the next stream element is also 0); V4-5: R = bits
+// 4..0 << 3, G = 9..5 << 3, B = 14..10 << 3, A = bit 15 << 7. Per lane
+// with the m bit (CMD bit 4) set, the 2-bit MASK field (row * 8 + lane * 2)
+// selects 0 data, 1 ROW register, 2 COL register of the mask row, 3 write
+// protect; without m every lane is data. A data lane goes through MODE: 0
+// data, 1 data + ROW, 2 data + ROW and ROW := result, 3 data and ROW :=
+// data (stmod.expected; ROW/COL/protected lanes never change ROW). A filled
+// lane (filling write, no data) with mask field 0 (or no m bit) writes ROW
+// (TODO(verify)). NUM reads the vectors still to write; VIF1 reports 256
+// for NUM 0 and VIF0 0 (unpack.expected).
 //
 // Choices (TODO(verify)):
 //   * DIRECT/DIRECTHL data starts at the next quadword boundary: the rest
 //     of the VIFcode's quadword is skipped as padding. MPG data starts at
 //     the next 64-bit boundary (one padding word skipped when needed).
-//     Well-formed streams place these VIFcodes so no padding is needed.
-//   * UNPACK length: num = NUM (0 = 256) vectors written; with WL <= CL all
-//     of them come from the stream, with WL > CL (filling) only
-//     CL * (num / WL) + min(num % WL, CL) do. Each input vector is vn
-//     components of 32/16/8 bits (V4-5: one 16-bit value), and the total is
-//     rounded up to whole 32-bit words.
-//   * ERR.MII masks both the I-bit interrupt and its stall (ps2tek: "Disable
-//     interrupt bit stalls and interrupts").
+//   * ERR.MII masks both the I-bit interrupt and its stall.
 //   * The I-bit stall applies to the next VIFcode that is not MARK; a MARK
-//     executes and the stall stays pending.
+//     executes and the stall stays pending. An I bit on MARK itself raises
+//     the interrupt without a stall (intstall.expected: STAT 0x840).
 //   * VIF1-only commands (OFFSET, BASE, MSKPATH3, FLUSH, FLUSHA, MSCALF,
 //     DIRECT, DIRECTHL) are invalid on VIF0 (ER1).
 //   * An invalid command is consumed as a one-word command; ER1 is set and
 //     the VIF stalls unless ERR.ME1 (counted as Cat::unmapped).
 //   * MSCAL/MSCALF/MSCNT: ITOP = ITOPS; VIF1 also TOP = TOPS, DBF flips and
-//     TOPS = BASE (+ OFST when DBF = 1). No VU runs at M4 (STUB).
-//   * A FIFO write the VIF cannot take (stalled) is dropped and counted: the
-//     FIFO itself is not modelled (FQC reads 0).
+//     TOPS = BASE (+ OFST when DBF = 1); then Vu::set_vif_tops(TOP (VIF0:
+//     0), ITOP) and Vu::start(IMM, MSCNT: the VU's TPC).
+//   * VEW / VGW are set only while the VIF waits (ps2tek words VEW as "VU is
+//     executing"; a running VU without a waiting VIFcode reads VEW 0).
+//   * FLUSH counts a pending VU1 XGKICK as PATH1 activity.
 #include "vu/vif.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "common/counters.h"
 #include "common/log.h"
 #include "common/memory.h"
 #include "common/savestate.h"
+#include "ee/ee_dmac.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
 #include "gs/gif.h"
+#include "vu/vu.h"
 
 namespace ps2::vu {
 
@@ -70,6 +121,8 @@ constexpr unsigned kWposShift = 9;
 constexpr u32 kWposMask = 3u << kWposShift;
 constexpr u32 kIPend = 1u << 11;
 constexpr u32 kStopPend = 1u << 12;
+constexpr u32 kHold = 1u << 13;
+constexpr u32 kWait = 1u << 14;
 
 constexpr u32 kStallBits = V::stat::VSS | V::stat::VFS | V::stat::VIS;
 constexpr u32 kRegMask10 = 0x3FFu;
@@ -119,28 +172,43 @@ bool valid_cmd(u32 c) {
     return false;
 }
 
-/// Words of stream data an UNPACK with this VIFcode consumes (see the file
-/// comment; TODO(verify) the WL > CL formula).
+bool is_unpack(u32 c) { return (c & C::UNPACK_RANGE_MASK) == C::UNPACK_RANGE_MASK; }
+
+/// CYCLE.CL / CYCLE.WL (WL 0 acts as 256).
+u32 cycle_cl(u32 cycle) { return cycle & 0xFFu; }
+u32 cycle_wl(u32 cycle) {
+    const u32 wl = (cycle >> 8) & 0xFFu;
+    return wl ? wl : 256u;
+}
+
+/// Bytes of one input vector for UNPACK command byte `c`.
+u32 unpack_vec_bytes(u32 c) {
+    const u32 vn = ((c >> 2) & 3u) + 1u, vl = c & 3u;
+    return vl == 3u ? 2u : vn * (4u >> vl);
+}
+
+/// Words of stream data an UNPACK with this VIFcode consumes: the vectors
+/// that read input (all of them for a skipping write; CL of every WL for a
+/// filling write), packed back to back, rounded up to whole words.
 u32 unpack_words(u32 code, u32 cycle) {
     const u32 c = (code >> 24) & 0x7Fu;
-    const u32 vn = ((c >> 2) & 3u) + 1u;
-    const u32 vl = c & 3u;
     u32 num = (code >> 16) & 0xFFu;
     if (num == 0) num = 256;
-    const u32 cl = cycle & 0xFFu, wl = (cycle >> 8) & 0xFFu;
+    const u32 cl = cycle_cl(cycle), wl = cycle_wl(cycle);
     u32 n_in = num;
-    if (wl > cl) n_in = cl * (num / wl) + std::min(num % wl, cl);
-    const u32 bits_per_vec = vl == 3u ? 16u : vn * (32u >> vl);
-    return (n_in * bits_per_vec + 31u) / 32u;
+    if (cl < wl) n_in = cl * (num / wl) + std::min(num % wl, cl);
+    return (n_in * unpack_vec_bytes(c) + 3u) / 4u;
+}
+
+/// Stall state from STAT/ERR: the stalls an FBRST.STC write clears.
+bool is_stalled(u32 stat, u32 err) {
+    if (stat & kStallBits) return true;
+    return (stat & V::stat::ER1) && !(err & V::err::ME1);
 }
 
 }  // namespace
 
 Vif::Vif(unsigned n, EeMemory& mem, ee::Intc& intc, gs::Gif* gif) : n_(n), mem_(mem), intc_(intc), gif_(gif) {}
-
-// M5 step 0: interface only (lane F implements the waits these resume).
-void Vif::vu_ended() { (void)vu_; }
-void Vif::gif_path_free() { (void)dmac_; }
 
 void Vif::reset() {
     stat_ = err_ = mark_ = cycle_ = mode_ = num_ = mask_ = code_ = 0;
@@ -149,23 +217,204 @@ void Vif::reset() {
     for (u32& c : col_) c = 0;
     cmd_ = words_left_ = subpos_ = 0;
     stalled_ = false;
+    up_addr_ = up_cyc_ = up_left_ = up_nbytes_ = 0;
+    std::memset(up_buf_, 0, sizeof up_buf_);
+    for (u128& q : fifo_) q = u128{};
+    fifo_n_ = 0;
 }
 
-namespace {
-
-/// Stall state from STAT/ERR (+ the header's stalled_ mirror).
-bool is_stalled(u32 stat, u32 err) {
-    if (stat & kStallBits) return true;
-    return (stat & V::stat::ER1) && !(err & V::err::ME1);
+u8* Vif::data_mem() {
+    if (vu_) return vu_->data();
+    return n_ ? mem_.vu1_data : mem_.vu0_data;
 }
 
-}  // namespace
+u32 Vif::data_qw_mask() const {
+    const u32 size = vu_ ? vu_->data_size() : (n_ ? EeMemory::kVu1DataSize : EeMemory::kVu0DataSize);
+    return size / 16u - 1u;
+}
 
-size_t Vif::push(std::span<const u128> qw) {
+u8* Vif::micro_mem() {
+    if (vu_) return vu_->micro();
+    return n_ ? mem_.vu1_micro : mem_.vu0_micro;
+}
+
+u32 Vif::micro_words() const {
+    return (vu_ ? vu_->micro_size() : (n_ ? EeMemory::kVu1MicroSize : EeMemory::kVu0MicroSize)) / 4u;
+}
+
+void Vif::update_vps() {
+    const u32 vps = (cmd_ & kActive) ? 1u : (cmd_ & kHold) ? 2u : 0u;
+    stat_ = (stat_ & ~V::stat::VPS_MASK) | vps;
+    stalled_ = is_stalled(stat_, err_);
+}
+
+// --- waits ------------------------------------------------------------------------------
+
+bool Vif::wait_clear(u32 code) {
+    const u32 c = (code >> 24) & 0x7Fu;
+    const bool vu_busy = vu_ && vu_->busy();
+    const bool kick = vu_ && n_ && vu_->xgkick_pending();
+    const bool p12 = gif_ && (gif_->path_busy(1) || gif_->path_busy(2));
+    bool vew = false, vgw = false;
+    switch (c) {
+        case C::FLUSHE:
+        case C::MSCAL:
+        case C::MSCNT:
+        case C::MPG: vew = vu_busy; break;
+        case C::MSCALF:
+        case C::FLUSH:
+            vew = vu_busy;
+            vgw = kick || p12;
+            break;
+        case C::FLUSHA:
+            vew = vu_busy;
+            vgw = kick || (gif_ && !gif_->idle());
+            break;
+        case C::DIRECTHL: vgw = gif_ && gif_->path3_image_active(); break;
+        default: return true;
+    }
+    stat_ = (stat_ & ~(V::stat::VEW | V::stat::VGW)) | (vew ? V::stat::VEW : 0u) | (vgw ? V::stat::VGW : 0u);
+    return !vew && !vgw;
+}
+
+void Vif::resume() {
+    if (in_push_) return;  // push() re-checks by itself
+    if ((cmd_ & kWait) && !wait_clear(code_)) return;
+    in_push_ = true;
+    drain_fifo();
+    in_push_ = false;
+    update_vps();
+    if (dmac_) dmac_->kick(n_ ? ee::dmac::CH_VIF1 : ee::dmac::CH_VIF0);
+}
+
+void Vif::vu_ended() { resume(); }
+
+void Vif::gif_path_free() { resume(); }
+
+void Vif::start_vu(u32 c, u32 imm) {
+    itop_ = itops_;
+    if (n_) {
+        top_ = tops_;
+        stat_ ^= V::stat::DBF;
+        tops_ = (stat_ & V::stat::DBF) ? ((base_ + ofst_) & kRegMask10) : base_;
+    }
+    if (!vu_) {
+        STUB("vif", "MSCAL/MSCALF/MSCNT with no VU attached");
+        return;
+    }
+    vu_->set_vif_tops(n_ ? top_ : 0u, itop_);
+    vu_->start(c == C::MSCNT ? vu_->regs().tpc : imm);
+}
+
+// --- UNPACK -----------------------------------------------------------------------------
+
+void Vif::unpack_begin(u32 code) {
+    const u32 imm = code & 0xFFFFu;
+    u32 num = (code >> 16) & 0xFFu;
+    if (num == 0) num = 256;
+    up_addr_ = (imm & C::UNPACK_IMM_ADDR_MASK) + ((n_ && (imm & C::UNPACK_IMM_FLG)) ? tops_ : 0u);
+    up_cyc_ = 0;
+    up_left_ = num;
+    up_nbytes_ = 0;
+    num_ = n_ ? num : (num & 0xFFu);
+    words_left_ = unpack_words(code, cycle_);
+}
+
+void Vif::unpack_write(const u32* d, bool fill) {
+    const u32 row = std::min(up_cyc_, 3u);
+    const bool m = (cmd_ & C::UNPACK_MASK_BIT) != 0;
+    u8* dst = data_mem() + (up_addr_ & data_qw_mask()) * 16u;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        u32 sel = m ? (mask_ >> (row * 8u + lane * 2u)) & 3u : 0u;
+        if (fill && sel == 0) sel = 1;  // TODO(verify): a filled lane without a mask field writes ROW
+        u32 v = 0;
+        switch (sel) {
+            case 0:
+                switch (mode_ & 3u) {
+                    case 0: v = d[lane]; break;
+                    case 1: v = d[lane] + row_[lane]; break;
+                    case 2:
+                        v = d[lane] + row_[lane];
+                        row_[lane] = v;
+                        break;
+                    default:  // mode 3 (stmod.expected): data written, ROW := data
+                        v = d[lane];
+                        row_[lane] = v;
+                        break;
+                }
+                break;
+            case 1: v = row_[lane]; break;
+            case 2: v = col_[row]; break;
+            default: continue;  // write protect
+        }
+        std::memcpy(dst + lane * 4u, &v, 4);
+    }
+}
+
+bool Vif::unpack_drain() {
+    const u32 c = cmd_ & 0x7Fu;
+    const u32 cl = cycle_cl(cycle_), wl = cycle_wl(cycle_);
+    const bool filling = cl < wl;
+    const u32 vb = unpack_vec_bytes(c);
+    const u32 vn = ((c >> 2) & 3u) + 1u, vl = c & 3u;
+    const bool usn = (code_ & C::UNPACK_IMM_USN) != 0;
+    while (up_left_ != 0) {
+        const bool fill = filling && up_cyc_ >= cl;
+        u32 d[4]{};
+        if (!fill) {
+            if (up_nbytes_ < vb) return false;
+            const u8* b = up_buf_;
+            if (vl == 3u) {
+                const u32 v = b[0] | (u32{b[1]} << 8);
+                d[0] = (v & 0x1Fu) << 3;
+                d[1] = ((v >> 5) & 0x1Fu) << 3;
+                d[2] = ((v >> 10) & 0x1Fu) << 3;
+                d[3] = ((v >> 15) & 1u) << 7;
+            } else {
+                u32 comp[4]{};
+                const u32 cb = 4u >> vl;
+                for (u32 k = 0; k < vn; ++k) {
+                    u32 x = 0;
+                    for (u32 j = 0; j < cb; ++j) x |= u32{b[k * cb + j]} << (8u * j);
+                    if (cb == 2 && !usn) x = static_cast<u32>(static_cast<s32>(static_cast<s16>(x)));
+                    if (cb == 1 && !usn) x = static_cast<u32>(static_cast<s32>(static_cast<s8>(x)));
+                    comp[k] = x;
+                }
+                switch (vn) {
+                    case 1: d[0] = d[1] = d[2] = d[3] = comp[0]; break;
+                    case 2:
+                        d[0] = d[2] = comp[0];
+                        d[1] = d[3] = comp[1];
+                        break;
+                    case 3:
+                        d[0] = comp[0];
+                        d[1] = comp[1];
+                        d[2] = comp[2];
+                        d[3] = 0;  // TODO(verify)
+                        break;
+                    default: std::memcpy(d, comp, sizeof d); break;
+                }
+            }
+            up_nbytes_ -= vb;
+            std::memmove(up_buf_, up_buf_ + vb, up_nbytes_);
+        }
+        unpack_write(d, fill);
+        --up_left_;
+        num_ = n_ ? up_left_ : (up_left_ & 0xFFu);
+        ++up_addr_;
+        if (++up_cyc_ >= wl) {
+            up_cyc_ = 0;
+            if (!filling) up_addr_ += cl - wl;  // skipping write
+        }
+    }
+    return true;
+}
+
+// --- decoder ----------------------------------------------------------------------------
+
+size_t Vif::decode(std::span<const u128> qw) {
     size_t i = 0;
     const bool vif1 = n_ != 0;
-    u8* micro = vif1 ? mem_.vu1_micro : mem_.vu0_micro;
-    const u32 micro_words = (vif1 ? EeMemory::kVu1MicroSize : EeMemory::kVu0MicroSize) / 4u;
 
     auto wpos = [&]() { return (cmd_ & kWposMask) >> kWposShift; };
     auto set_wpos = [&](u32 w) { cmd_ = (cmd_ & ~kWposMask) | ((w & 3u) << kWposShift); };
@@ -190,12 +439,17 @@ size_t Vif::push(std::span<const u128> qw) {
     // A command finished (its VIFcode and all of its data): I bit, STOP.
     auto complete = [&]() {
         const bool ibit = (cmd_ & 0x80u) != 0;
+        const u32 c = cmd_ & 0x7Fu;
         cmd_ &= ~(kActive | kCmdByte);
         words_left_ = 0;
         subpos_ = 0;
+        if (is_unpack(c)) {
+            num_ = 0;
+            up_left_ = up_nbytes_ = 0;
+        }
         if (ibit && !(err_ & V::err::MII)) {
             stat_ |= V::stat::INT;
-            cmd_ |= kIPend;
+            if (c != C::MARK) cmd_ |= kIPend;  // MARK with I: interrupt, no stall (intstall)
             intc_.raise(vif1 ? ee::intc::VIF1 : ee::intc::VIF0);
             LOG(vif, "%s: I-bit interrupt (CODE %08x)", name(), code_);
         }
@@ -230,24 +484,40 @@ size_t Vif::push(std::span<const u128> qw) {
                 continue;
             }
             const u32 w = q.w[wpos()];
+            if (is_unpack(c)) {
+                if (up_nbytes_ + 4u > sizeof up_buf_) {  // cannot happen: < one vector is ever pending
+                    g_counters.bump(Cat::unmapped, V::base(n_) + V::NUM, "vif: UNPACK buffer overrun");
+                    up_nbytes_ = 0;
+                }
+                std::memcpy(up_buf_ + up_nbytes_, &w, 4);
+                up_nbytes_ += 4;
+                --words_left_;
+                next_word();
+                const bool done = unpack_drain();
+                if (words_left_ == 0) {
+                    if (!done) {  // cannot happen: the word count covers every data vector
+                        g_counters.bump(Cat::unmapped, V::base(n_) + V::NUM, "vif: UNPACK data short");
+                    }
+                    complete();
+                }
+                continue;
+            }
             switch (c) {
                 case C::STMASK: mask_ = w; break;
                 case C::STROW: row_[subpos_++ & 3u] = w; break;
                 case C::STCOL: col_[subpos_++ & 3u] = w; break;
                 case C::MPG: {
-                    const u32 idx = subpos_++ % micro_words;
+                    const u32 idx = subpos_++ % micro_words();
+                    u8* micro = micro_mem();
                     for (unsigned b = 0; b < 4; ++b) micro[idx * 4u + b] = static_cast<u8>(w >> (8u * b));
                     num_ = ((words_left_ - 1u) / 2u) & 0xFFu;
                     break;
                 }
-                default: break;  // UNPACK: data consumed (M5 decompresses it)
+                default: break;
             }
             --words_left_;
             next_word();
-            if (words_left_ == 0) {
-                if ((c & C::UNPACK_RANGE_MASK) == C::UNPACK_RANGE_MASK) num_ = 0;
-                complete();
-            }
+            if (words_left_ == 0) complete();
             continue;
         }
 
@@ -256,14 +526,22 @@ size_t Vif::push(std::span<const u128> qw) {
         const u32 c = (code >> 24) & 0x7Fu;
         if ((cmd_ & kIPend) && c != C::MARK) {
             stat_ |= V::stat::VIS;  // stall on this command until FBRST.STC
+            cmd_ = (cmd_ & ~kWait) | kHold;
             break;
         }
+        const bool valid = valid_cmd(c) && (vif1 || !vif1_only(c));
+        if (valid && !wait_clear(code)) {
+            code_ = code;  // CODE shows the command being waited on
+            cmd_ |= kHold | kWait;
+            break;
+        }
+        cmd_ &= ~(kHold | kWait);
         code_ = code;
         const u32 imm = code & 0xFFFFu;
         const u32 num = (code >> 16) & 0xFFu;
         next_word();
         cmd_ = (cmd_ & ~kCmdByte) | (code >> 24);
-        if (!valid_cmd(c) || (!vif1 && vif1_only(c))) {
+        if (!valid) {
             stat_ |= V::stat::ER1;
             g_counters.bump(Cat::unmapped, V::base(n_) + V::CODE, "vif: invalid VIFcode");
             LOG_ONCE(vif, "%s: invalid VIFcode %08x", name(), code);
@@ -291,18 +569,10 @@ size_t Vif::push(std::span<const u128> qw) {
                 break;
             case C::FLUSHE:
             case C::FLUSH:
-            case C::FLUSHA: break;  // no VU runs and the GIF is synchronous at M4
+            case C::FLUSHA: break;  // wait_clear() let it through
             case C::MSCAL:
             case C::MSCALF:
-            case C::MSCNT:
-                STUB("vif", "MSCAL/MSCALF/MSCNT: no VU microprogram runs (M5)");
-                itop_ = itops_;
-                if (vif1) {
-                    top_ = tops_;
-                    stat_ ^= V::stat::DBF;
-                    tops_ = (stat_ & V::stat::DBF) ? ((base_ + ofst_) & kRegMask10) : base_;
-                }
-                break;
+            case C::MSCNT: start_vu(c, imm); break;
             case C::STMASK: data = 1; break;
             case C::STROW:
             case C::STCOL: data = 4; break;
@@ -318,10 +588,13 @@ size_t Vif::push(std::span<const u128> qw) {
                 skip_to_qw();  // quadword alignment padding (TODO(verify))
                 break;
             default:  // UNPACK
-                STUB("vif", "UNPACK data consumed, not decompressed (M5)");
-                data = unpack_words(code, cycle_);
-                num_ = num;
-                break;
+                unpack_begin(code);
+                if (unpack_drain() && words_left_ == 0) {  // no input at all (CL 0 filling)
+                    complete();
+                    continue;
+                }
+                cmd_ |= kActive;
+                continue;
         }
         if (data == 0) {
             complete();
@@ -331,11 +604,39 @@ size_t Vif::push(std::span<const u128> qw) {
         subpos_ = (c == C::MPG) ? subpos_ : 0u;
         cmd_ |= kActive;
     }
-
-    stat_ = (stat_ & ~V::stat::VPS_MASK) | ((cmd_ & kActive) ? 1u : 0u);
-    stalled_ = is_stalled(stat_, err_);
     return i;
 }
+
+size_t Vif::absorb(std::span<const u128> qw) {
+    if (qw.empty() || !is_stalled(stat_, err_)) return 0;
+    const size_t n = std::min<size_t>(qw.size(), fifo_cap() - fifo_n_);
+    for (size_t k = 0; k < n; ++k) fifo_[fifo_n_++] = qw[k];
+    return n;
+}
+
+void Vif::drain_fifo() {
+    if (fifo_n_ == 0) return;
+    const size_t k = decode(std::span<const u128>(fifo_, fifo_n_));
+    for (size_t j = k; j < fifo_n_; ++j) fifo_[j - k] = fifo_[j];
+    fifo_n_ -= static_cast<u32>(k);
+}
+
+size_t Vif::push(std::span<const u128> qw) {
+    if (in_push_) {  // re-entered from a hook fired inside this VIF's own decode
+        g_counters.bump(Cat::unmapped, V::base(n_), "vif: re-entrant push refused");
+        return 0;
+    }
+    in_push_ = true;
+    drain_fifo();
+    size_t n = 0;
+    if (fifo_n_ == 0) n = decode(qw);
+    n += absorb(qw.subspan(n));
+    in_push_ = false;
+    update_vps();
+    return n;
+}
+
+// --- registers --------------------------------------------------------------------------
 
 u32 Vif::read32(u32 addr) {
     const u32 off = addr - V::base(n_);
@@ -383,8 +684,18 @@ void Vif::write32(u32 addr, u32 value) {
             if (value & V::fbrst::STC) {
                 stat_ &= ~(V::stat::VSS | V::stat::VFS | V::stat::VIS | V::stat::INT | V::stat::ER0 | V::stat::ER1);
                 cmd_ &= ~(kIPend | kStopPend);
+                if (!(cmd_ & kWait)) cmd_ &= ~kHold;
+                update_vps();
+                if (!in_push_) {
+                    in_push_ = true;
+                    drain_fifo();
+                    in_push_ = false;
+                }
+                update_vps();
+                if (dmac_) dmac_->kick(n_ ? ee::dmac::CH_VIF1 : ee::dmac::CH_VIF0);
+                return;
             }
-            stalled_ = is_stalled(stat_, err_);
+            update_vps();
             return;
         case V::ERR:
             err_ = value & 7u;
@@ -402,11 +713,11 @@ void Vif::write128(u32 addr, const u128& v) {
     const u32 fifo = n_ ? V::VIF1_FIFO : V::VIF0_FIFO;
     if ((addr & ~0xFu) == fifo) {
         if (push(std::span<const u128>(&v, 1)) == 0) {
-            // The VIF could not finish this quadword (stalled): the FIFO is
-            // not modelled, so what was not consumed is lost. Counted.
+            // The VIF waits (VU/GIF) and could not finish this quadword: the
+            // FIFO does not queue behind a wait, so the rest is lost. Counted.
             g_counters.bump(Cat::unmapped, fifo, "vif: FIFO write while stalled (dropped)");
             LOG_ONCE(vif, "%s: FIFO write while stalled: dropped", name());
-            cmd_ &= ~kWposMask;  // the next FIFO quadword starts at word 0
+            if (fifo_n_ == 0) cmd_ &= ~kWposMask;  // the next FIFO quadword starts at word 0
         }
         return;
     }
@@ -414,7 +725,7 @@ void Vif::write128(u32 addr, const u128& v) {
 }
 
 void Vif::serialize(Stream& s) {
-    if (!s.section_begin(n_ ? "VIF1" : "VIF0", 1)) return;
+    if (!s.section_begin(n_ ? "VIF1" : "VIF0", 2)) return;
     s.value(stat_);
     s.value(err_);
     s.value(mark_);
@@ -437,6 +748,19 @@ void Vif::serialize(Stream& s) {
     u8 st = stalled_ ? 1 : 0;
     s.value(st);
     if (s.loading()) stalled_ = st != 0;
+    // v2 (M5): UNPACK state and the FIFO.
+    s.value(up_addr_);
+    s.value(up_cyc_);
+    s.value(up_left_);
+    s.value(up_nbytes_);
+    s.array(up_buf_);
+    s.value(fifo_n_);
+    for (u128& q : fifo_) s.quad(q);
+    if (s.loading() && (up_nbytes_ > sizeof up_buf_ || fifo_n_ > fifo_cap())) {
+        s.fail("vif: bad UNPACK/FIFO state");
+        up_nbytes_ = 0;
+        fifo_n_ = 0;
+    }
     s.section_end();
 }
 

@@ -381,6 +381,7 @@ bool IopHle::call_intrman(u16 ordn, Site site) {
     const s32 irq = static_cast<s32>(a0);
     switch (ordn) {
         case o::RegisterIntrHandler: {
+            LOG(iop_kernel, "RegisterIntrHandler(%d, mode %u, fn %08x, arg %08x)", irq, a1, arg(2), arg(3));
             if (in_intr(*this)) return ret(ke::ILLEGAL_CONTEXT), true;
             const s32 idx = intr_index(irq);
             if (idx < 0) return ret(ke::ILLEGAL_INTRCODE), true;
@@ -408,6 +409,7 @@ bool IopHle::call_intrman(u16 ordn, Site site) {
         case o::EnableIntr: {
             const u32 i = a0 & 0xFFu;
             const u32 sel = (a0 >> 8) & 0xFFu;
+            LOG(iop_kernel, "EnableIntr(%u, sel %u)", i, sel);
             if (i < static_cast<u32>(IRQ_DMA_FIRST)) {
                 intc_->set_mask(intc_->mask() | (1u << i));
             } else if (i <= static_cast<u32>(IRQ_DMA_LAST1)) {
@@ -429,6 +431,7 @@ bool IopHle::call_intrman(u16 ordn, Site site) {
         }
         case o::DisableIntr: {
             const u32 i = a0 & 0xFFu;
+            LOG(iop_kernel, "DisableIntr(%u)", i);
             s32 res = ke::INTRDISABLE;
             s32 rc = ke::OK;
             if (i < static_cast<u32>(IRQ_DMA_FIRST)) {

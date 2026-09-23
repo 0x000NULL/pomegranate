@@ -22,9 +22,24 @@
 //   schedules the next step at now + accepted * kEeCyclesPerQw
 //   (TODO(verify) rate), or kDmaStallPoll later if the sink accepted fewer.
 //   Completion: STR clears, CIS sets (-> INT1 if CIM), CPCOND0 recomputes.
-//   Interleave mode, MFIFO (D_CTRL.MFD) and stall control (STS/STD) are
-//   counted STUBs; a channel with no sink keeps the M3 behaviour
-//   (completes at once, counted STUB).
+//   MFIFO (D_CTRL.MFD) and stall control drains (STD) are counted STUBs;
+//   interleave mode on a non-SPR channel is a counted STUB; a channel with
+//   no sink (other than 8/9) keeps the M3 behaviour (completes at once,
+//   counted STUB).
+// M5 (lane D):
+//   kick(ch): a channel whose last step stalled (the sink accepted fewer
+//     quadwords than offered) has its pending DmaStep moved to now + 1.
+//   Scratchpad channels 8 (fromSPR, SPR -> RAM) and 9 (toSPR, RAM -> SPR)
+//     need no sink: the SPR side is SADR (masked to 0x3FF0 on write,
+//     advancing 16 per quadword and wrapping inside the 16 KB SPR), the
+//     memory side is MADR (bit 31 is not stored: D8/D9 always address RAM).
+//     Normal mode; chain mode (ch9 = the source-chain walker above, tags
+//     from TADR in RAM; ch8 = destination chain, each tag read from the SPR
+//     stream at SADR: CNT/CNTS/END set MADR = ADDR and QWC, END or IRQ+TIE
+//     end after the data); interleave mode (D_SQWC: after every TQWC
+//     quadwords, MADR skips SQWC quadwords; SADR does not skip; both fields
+//     8 bits, TQWC 0 = 256). D_CTRL.STS = fromSPR: D_STADR follows ch8's
+//     MADR.
 // CPCOND0 (COP0 condition for BC0F/BC0T, ee_regs.h D_PCR) = ((~D_PCR.CPC |
 // D_STAT.CIS) & 0x3FF) == 0x3FF, pushed to the core on every change of
 // D_PCR or D_STAT (set_cpcond_line).
@@ -105,7 +120,7 @@ public:
     void write32(u32 addr, u32 value) override;
     const char* name() const override { return "ee.dmac"; }
 
-    void serialize(Stream& s);  ///< "DMAC" v3 (v2 + per-channel engine state)
+    void serialize(Stream& s);  ///< "DMAC" v4 (v3 + stalled flag, interleave position)
 
 private:
     static void on_step(void* self, u64 param, Cycles now);
@@ -124,6 +139,8 @@ private:
     void src_start(unsigned ch);
     void src_step(unsigned ch, Cycles now);
     void src_finish(unsigned ch);
+    /// An out-of-range guest address: counted, logged once, transfer ended.
+    void src_fail(unsigned ch, u32 addr, const char* what);
     void push_cpcond();
 
     Scheduler* sched_;
@@ -150,7 +167,15 @@ private:
         bool in_tag = false;     ///< chain: the current tag's data is being sent
         bool end_after = false;  ///< chain: the transfer ends after this tag's data
         bool tte_sent = false;   ///< chain: the tag quadword went to the sink
+        bool stalled = false;    ///< M5: the last step moved fewer quadwords than offered
+        u32 ilv_pos = 0;         ///< M5: interleave: quadwords moved in the current TQWC block
+        bool kick_seen = false;  ///< M5: kick() arrived during this channel's own step
     };
+    /// M5: the memory side of a transfer at `addr` (RAM only for ch8/9).
+    u8* mem_qw(unsigned ch, u32 addr);
+    /// M5: moves up to `budget` quadwords of the current tag's data; returns
+    /// false if the transfer failed (already finished).
+    bool move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled);
     Engine eng_[kChannels]{};
     DmaSink* sink_[kChannels]{};
     IrqLine cpcond_{};

@@ -386,6 +386,11 @@ void Spu2::reset() {
 IopDmaPort& Spu2::port(unsigned core) { return ports_[core & 1u]; }
 
 void Spu2::check_irq(unsigned core, u32 byte_addr, u32 len) {
+    // M5: gated by CORE_ATTR bit 6 (ps2sdk libsd-common.h SD_ENABLE_IRQ).
+    // Without the gate every DMA over IRQA 0 fired INTC SPU, and Fantavision's
+    // libspu called its (unset) IRQ callback through address 0.
+    const u32 idx_attr = (spu2::core::reg(core, spu2::core::ATTR) - mem::SPU2_BASE) >> 1;
+    if (!(regs_[idx_attr] & kAttrIrqEnable)) return;
     const u32 idx_hi = (spu2::core::reg(core, spu2::core::IRQA_HI) - mem::SPU2_BASE) >> 1;
     const u32 idx_lo = (spu2::core::reg(core, spu2::core::IRQA_LO) - mem::SPU2_BASE) >> 1;
     const u32 irqa = ((static_cast<u32>(regs_[idx_hi]) << 16) | regs_[idx_lo]) & (kRamBytes - 1u);
@@ -418,6 +423,15 @@ u32 Spu2::read(u32 addr, unsigned) {
             std::memcpy(&v, ram_ + a, 2);
             tsa_[c] += 2u;
             return v;
+        }
+        case spu2::core::STATX: {
+            // Transfers complete at once, so the status always reads idle:
+            // bit 10 (ps2sdk libsd-common.h SD_IO_IN_PROCESS) clear, bit 7
+            // set. Bit 7 is undocumented; Fantavision's libspu transfer-end
+            // handler (_spu_FiDMA) waits up to 16M polls for it to become 1
+            // after a DMA, so 1 = "ready" (TODO(verify)).
+            const u32 idx = ((addr - mem::SPU2_BASE) >> 1) & 0x3FFu;
+            return static_cast<u32>((regs_[idx] & ~0x480u) | 0x80u);
         }
         default: break;
     }

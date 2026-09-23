@@ -211,6 +211,23 @@ bool call_timrman(IopHle& h, u16 ordn) {
             h.ret(ke::NO_TIMER);
             return true;
         }
+        case o::ReferHardTimer: {
+            // ps2sdk timrman.c: (source, size, mode, modemask) -> the first
+            // allocated timer whose mode shadow is non-zero, supports `source`,
+            // has `size` and (mode & modemask) == mode; users++.
+            if (in_intr(h)) return h.ret(ke::ILLEGAL_CONTEXT), true;
+            const u32 mode = h.arg(2), modemask = h.arg(3);
+            LOG(iop_kernel, "ReferHardTimer(source %u, size %u, mode %04x, mask %04x)", a0, a1, mode, modemask);
+            for (u32 idx = 0; idx < 6; ++idx) {
+                const HwTimer& ht = kTimers[idx];
+                if (h.k.timer_users[idx] == 0 || h.k.timer_mode[idx] == 0) continue;
+                if (!(ht.sources & a0) || ht.size != a1 || (h.k.timer_mode[idx] & modemask) != mode) continue;
+                ++h.k.timer_users[idx];
+                return h.ret(static_cast<s32>(((idx + 1) << 28) | (ht.addr >> 4))), true;
+            }
+            h.ret(ke::NO_TIMER);
+            return true;
+        }
         case o::FreeHardTimer: {
             if (in_intr(h)) return h.ret(ke::ILLEGAL_CONTEXT), true;
             if (t < 0 || h.k.timer_users[t] == 0) return h.ret(ke::ILLEGAL_TIMERID), true;

@@ -224,14 +224,20 @@ void exec_special1(EeCore& c, u32 w) {
         case s1::VIAND: set_vi(r, opc::vid(w), static_cast<u32>(r.vi[opc::vis(w)] & r.vi[opc::vit(w)])); break;
         case s1::VIOR: set_vi(r, opc::vid(w), static_cast<u32>(r.vi[opc::vis(w)] | r.vi[opc::vit(w)])); break;
         case s1::VCALLMS:
-            if (c.cop2)
+            // Bring the (possibly idle, so unsynced) VUs to the EE clock
+            // first, so the program starts "now".
+            if (c.cop2) {
+                c.cop2->sync(c.s.cycles);
                 c.cop2->vu0_start((w >> 6) & 0x7FFFu);
+            }
             else
                 unimplemented(c, w, "VCALLMS");
             break;
         case s1::VCALLMSR:
-            if (c.cop2)
+            if (c.cop2) {
+                c.cop2->sync(c.s.cycles);
                 c.cop2->vu0_start(r.cmsar0 & 0xFFFFu);
+            }
             else
                 unimplemented(c, w, "VCALLMSR");
             break;
@@ -372,6 +378,7 @@ void exec_cop2(EeCore& c, u32 w) {
             const u32 v = gpr32(c, rt);
             ctrl_write(r, fs, v);
             if (c.cop2) {
+                c.cop2->sync(c.s.cycles);
                 if (fs == vu::ctrl::FBRST) c.cop2->write_fbrst(v);
                 if (fs == vu::ctrl::CMSAR1) c.cop2->vu1_start(v & 0xFFFFu);
             }

@@ -5,9 +5,14 @@
 # (compared after the gentest.py normalization). An optional
 # `xfail <reason>` suffix marks a row that must NOT pass yet:
 #   m2  wraps test_main in CreateThread/StartThread/WaitSema (thread scheduler)
-#   m5  additionally needs VU0 micro programs (VCALLMS)
-#       (M5 step 0: also every VU/VIF/DMAC/SPR/GS oracle row added below,
-#       flipped to passing as the M5 lanes land)
+#   m5  additionally needs VU0 micro programs (VCALLMS) - none left after M5
+#   efu-approx  vu/lower/efu: 195 of 208 EFU results bit-exact; ESIN, EATAN,
+#               EEXP and ERLENG miss 13 rows by a few ulps (the hardware's
+#               series/rounding widths are not documented; DECISIONS.md M5)
+#   adder-width vu/games/triace: 53.1 + -1.05e-7 (exponent gap 29) keeps
+#               53.1 on hardware; ps2float's 64-guard-bit aligner truncates one
+#               ulp down. The true alignment width is unknown and the adder is
+#               shared with COP1 (DECISIONS.md M5)
 #   fpu-approx  rows depend on the hardware's approximate divide/sqrt/
 #               multiply units (DIV 1/(2-eps) = 0.5 + ulp, SQRT MAX rounds
 #               up, MAX * 1.0 = 0x7FFFFFFE); ps2float is exact truncation
@@ -39,7 +44,7 @@ cpu/ee_simd/logic
 cpu/ee_simd/muldiv
 cpu/ee_simd/shuffle
 cpu/vu0_macro/integer
-cpu/vu0_macro/transfer xfail m5
+cpu/vu0_macro/transfer
 kernel/ee/interrupt/dmac_order
 kernel/ee/interrupt/intc_order
 kernel/ee/thread/delete
@@ -51,23 +56,23 @@ kernel/ee/thread/suspend
 kernel/ee/thread/terminate
 kernel/ee/thread/wakeup
 memory/ee/default
-dma/dmac/cpcond xfail m5
-dma/dmac/tagintr xfail m5
-dma/spr/chain xfail m5
-dma/spr/interleave xfail m5
-dma/spr/normal xfail m5
-dma/vif/basic xfail m5
-dma/vif/intstall xfail m5
+dma/dmac/cpcond
+dma/dmac/tagintr
+dma/spr/chain
+dma/spr/interleave
+dma/spr/normal
+dma/vif/basic
+dma/vif/intstall
 dma/vif/mskpath3
-dma/vif/stcycl xfail m5
-dma/vif/stmod xfail m5
-dma/vif/unpack xfail m5
+dma/vif/stcycl
+dma/vif/stmod
+dma/vif/unpack
 gs/label
 gs/signal
-vu/games/triace xfail m5
-vu/lower/branch xfail m5
-vu/lower/efu xfail m5
-vu/lower/fdivdelay xfail m5
-vu/lower/integer xfail m5
-vu/lower/random xfail m5
-vu/upper/clip xfail m5
+vu/games/triace xfail adder-width
+vu/lower/branch
+vu/lower/efu xfail efu-approx
+vu/lower/fdivdelay
+vu/lower/integer
+vu/lower/random
+vu/upper/clip

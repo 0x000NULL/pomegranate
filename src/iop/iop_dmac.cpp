@@ -121,7 +121,7 @@ void IopDmac::complete_channel(unsigned ch) {
         if (dicr2_ & dma::dicr2::mask_bit(ch)) dicr2_ |= dma::dicr2::flag_bit(ch);
     }
     if (ports_[ch]) ports_[ch]->dma_done();
-    LOG(iop_dma, "iop dmac ch%u complete", ch);
+    LOG(iop_dma, "iop dmac ch%u complete (dicr %08x dicr2 %08x)", ch, dicr_, dicr2_);
     recompute();
 }
 

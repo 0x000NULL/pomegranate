@@ -429,10 +429,17 @@ TEST_CASE("IOP devices: SPU2 DMA port (ch4/ch7) stores into SPU RAM at TSA") {
     CHECK(f.spu2.read(spu2::core::reg(1, spu2::core::DATA), 2) == 0x6655u);
 }
 
-TEST_CASE("IOP devices: SPU2 IRQA hit raises INTC line SPU (9)") {
+TEST_CASE("IOP devices: SPU2 IRQA hit raises INTC line SPU (9) only with ATTR IRQ enable") {
     Fix f;
     f.spu2.write(spu2::core::reg(0, spu2::core::IRQA_HI), 2, 0);
     f.spu2.write(spu2::core::reg(0, spu2::core::IRQA_LO), 2, 0x300);
+    // ATTR bit 6 clear: a hit is ignored.
+    f.spu2.write(spu2::core::reg(0, spu2::core::TSA_LO), 2, 0x300);
+    f.spu2.write(spu2::core::reg(0, spu2::core::DATA), 2, 0x1111u);
+    CHECK((f.intc.stat() & (1u << intc::SPU)) == 0);
+    CHECK(f.rec.rises == 0);
+    // SD_ENABLE_IRQ (bit 6): the same hit raises line 9.
+    f.spu2.write(spu2::core::reg(0, spu2::core::ATTR), 2, 0x40);
     f.spu2.write(spu2::core::reg(0, spu2::core::TSA_LO), 2, 0x300);
     f.spu2.write(spu2::core::reg(0, spu2::core::DATA), 2, 0x1111u);
     CHECK((f.intc.stat() & (1u << intc::SPU)) != 0);

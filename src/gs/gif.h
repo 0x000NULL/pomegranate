@@ -31,6 +31,15 @@
 // another path returns 0 accepted (a stall the DMAC/VIF retries). PATH3 is
 // also refused while masked by GIF_MODE.M3R or VIF1 MSKPATH3.
 //
+// M5 (lane D): a refused path is told when it may retry (set_path_free_hook)
+// - at the EOP that releases the GIF, when a path is held at a packet
+// boundary for a higher-priority waiter, when CTRL.PSE clears, CTRL.RST,
+// GIF_MODE.M3R or MSKPATH3 lifts. Notifications are queued and delivered
+// PATH1 first after the outermost push() / register write returns, never
+// from inside push() (the hook may push again). PATH3 masking applies at a
+// PATH3 packet boundary only (ps2tek: "once GIF DMA ends its transfer";
+// TODO(verify) packet vs DMA-transfer granularity).
+//
 // Registers (0x10003000 block, ee_regs.h ee::gif): CTRL (RST resets the GIF
 // state and every path's packet; PSE pauses: every push returns 0), MODE
 // (M3R, IMT stored), STAT (M3R, M3P, IMT, PSE, P3Q/P2Q/P1Q = that path is
@@ -93,7 +102,7 @@ public:
     void write128(u32 addr, const u128& v) override;
     const char* name() const override { return "gif"; }
 
-    void serialize(Stream& s);  ///< "GIF " v1
+    void serialize(Stream& s);  ///< "GIF " v2 (v1 + pending notifications)
 
 private:
     class Path3Sink final : public DmaSink {
@@ -127,6 +136,16 @@ private:
     // M5.
     size_t push_packets(unsigned path, std::span<const u128> qw);
     void notify_free(unsigned path);
+    bool path3_masked() const;
+    /// Marks every waiting (and servable) path except `except` for a
+    /// deferred notify_free.
+    void queue_waiters(unsigned except = 0);
+    /// Delivers the queued notifications (PATH1 first) unless a push() is
+    /// in progress or a delivery is already running further up the stack.
+    void flush_notify();
+    u8 notify_mask_ = 0;        ///< bit n: path n gets notify_free (saved)
+    unsigned push_depth_ = 0;   ///< push() nesting (0 between pushes)
+    bool flushing_ = false;     ///< flush_notify is running
     void* free_self_ = nullptr;
     void (*free_fn_)(void*, unsigned) = nullptr;
     u64 prims_path_[4]{};

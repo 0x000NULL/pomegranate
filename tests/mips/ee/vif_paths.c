@@ -19,7 +19,7 @@
  * inside the edges; top row red, green, yellow squares; bottom row a 64x64
  * gradient square (red rising left->right, green rising top->bottom, blue
  * 128: dark blue-violet top-left, pink top-right, light green-cyan
- * bottom-left, near white bottom-right) and a blue square. Nothing is
+ * bottom-left, pale yellow bottom-right) and a blue square. Nothing is
  * missing (every path got its turn) and the textured square is fully
  * uploaded (FLUSHA waited for PATH3).
  */

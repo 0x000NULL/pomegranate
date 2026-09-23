@@ -11,15 +11,15 @@
  *              continues at TPC, which branches back to the start)
  *   FLUSH      waits for VU1 and PATH1
  *
- * Expected picture (256x224): dark grey background; a cube of side 100
- * centred on screen, rotated 35 degrees about Y and 25 about X (the viewer
- * looks slightly down onto it and at its left side), perspective with the
- * eye 300 units away. Three faces are visible: the top face (+y corners,
- * yellow/white/green tints), the front face (+z, blue-ish) and the left
- * face (-x, darker); every vertex colour is (x>0 ? 255 : 40, y>0 ? 255 : 40,
- * z>0 ? 255 : 60), Gouraud-interpolated, so each face shows a gradient
- * between its corners' colours. Z (1/W) hides the back faces. Batch A draws
- * the -z, +z and -x faces, batch B the +x, -y and +y faces.
+ * Expected picture (256x224): dark grey background; a Gouraud cube of side
+ * 100 near the centre, rotated 35 degrees about Y and 25 about X, with the
+ * eye 300 units away (W = z' + 300, z' = -0.574x + 0.346y + 0.742z). The
+ * corner nearest the eye is (+x,-y,-z), coloured red, in the middle of the
+ * silhouette; the visible faces are -z (green corner at the top left), -y
+ * (blue corner at the bottom) and +x (magenta corner at the right). Every
+ * vertex colour is (x>0 ? 255 : 40, y>0 ? 255 : 40, z>0 ? 255 : 60),
+ * Gouraud-interpolated; Z (Q = 1/W) hides the back faces. Batch A draws the
+ * -z, +z and -x faces, batch B the +x, -y and +y faces.
  */
 #include "vu_test.h"
 

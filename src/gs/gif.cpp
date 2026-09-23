@@ -43,24 +43,61 @@ void Gif::reset() {
     owner_ = 0;
     ctrl_ = mode_ = 0;
     vif_m3p_ = false;
+    notify_mask_ = 0;
 }
 
 size_t Gif::push(unsigned path, std::span<const u128> qw) {
     const u64 before = gs_.prims_drawn();
+    ++push_depth_;
     const size_t n = push_packets(path, qw);
+    --push_depth_;
     if (path < 4) prims_path_[path] += gs_.prims_drawn() - before;
+    flush_notify();
     return n;
 }
 
-// M5 step 0: interface only (lane D calls notify_free where a waiting path
-// becomes servable, and implements path_busy / path3_image_active).
+// --- M5: deferred "path free" notifications -----------------------------------
+//
+// A notification only says "you may retry now": the hook's push() can still
+// be refused (another path took the GIF first), which sets `waiting` again
+// and the path is notified at the next release. Delivery loops until no
+// notification is queued; every further round needs a release, i.e. a
+// consumed GIFtag or a register write, so it is bounded by the data pushed.
+
 void Gif::notify_free(unsigned path) {
     if (free_fn_) free_fn_(free_self_, path);
 }
 
-bool Gif::path_busy(unsigned path) const { return owner_ == path; }
+bool Gif::path3_masked() const { return (mode_ & GI::mode::M3R) != 0 || vif_m3p_; }
 
-bool Gif::path3_image_active() const { return false; }
+void Gif::queue_waiters(unsigned except) {
+    for (unsigned q = 1; q <= 3; ++q) {
+        if (q == except || !path_[q].waiting) continue;
+        if (q == 3 && !path_[3].in_packet && path3_masked()) continue;  // would be refused again
+        notify_mask_ = static_cast<u8>(notify_mask_ | (1u << q));
+    }
+}
+
+void Gif::flush_notify() {
+    if (push_depth_ != 0 || flushing_) return;
+    flushing_ = true;
+    while (notify_mask_ & 0xEu) {
+        unsigned q = 1;
+        while (!(notify_mask_ & (1u << q))) ++q;  // PATH1 > PATH2 > PATH3
+        notify_mask_ = static_cast<u8>(notify_mask_ & ~(1u << q));
+        notify_free(q);
+    }
+    notify_mask_ = 0;
+    flushing_ = false;
+}
+
+bool Gif::path_busy(unsigned path) const { return path >= 1 && path <= 3 && (owner_ == path || path_[path].in_packet); }
+
+bool Gif::path3_image_active() const {
+    const PathState& p = path_[3];
+    const u32 flg = tag_flg(p.tag_lo);
+    return p.in_packet && !p.tag_pending && p.nloop != 0 && (flg == GT::FLG_IMAGE || flg == GT::FLG_IMAGE2);
+}
 
 size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
     if (path < 1 || path > 3) {
@@ -70,7 +107,6 @@ size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
     if (qw.empty()) return 0;
     PathState& p = path_[path];
 
-    auto path3_masked = [&] { return (mode_ & GI::mode::M3R) != 0 || vif_m3p_; };
     // A path that may not start a new packet right now (masking, or a
     // higher-priority path waiting at a packet boundary).
     auto may_start = [&](bool mid_push) {
@@ -187,15 +223,27 @@ size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
             if (p.tag_lo & GT::EOP) {
                 p.in_packet = false;
                 owner_ = 0;
+                queue_waiters(path);  // the GIF is free: refused paths may retry
             }
         }
     }
     path_[0] = p;
     p.waiting = held;
+    // Held at a boundary for a higher-priority waiter: retry once it is done
+    // (or at once, if it does not take the GIF after all).
+    // A PATH3 held by its mask waits for the lift instead.
+    if (held && !(path == 3 && path3_masked())) notify_mask_ = static_cast<u8>(notify_mask_ | (1u << path));
     return i;
 }
 
-void Gif::set_path3_vif_mask(bool masked) { vif_m3p_ = masked; }
+void Gif::set_path3_vif_mask(bool masked) {
+    const bool was = path3_masked();
+    vif_m3p_ = masked;
+    if (was && !path3_masked()) {
+        queue_waiters();
+        flush_notify();
+    }
+}
 
 bool Gif::idle() const { return owner_ == 0 && !path_[1].waiting && !path_[2].waiting && !path_[3].waiting; }
 
@@ -233,14 +281,32 @@ u32 Gif::read32(u32 addr) {
 
 void Gif::write32(u32 addr, u32 value) {
     switch (addr & ~0xFu) {
-        case GI::CTRL:
+        case GI::CTRL: {
+            const bool was_paused = (ctrl_ & GI::ctrl::PSE) != 0;
+            u8 wake = 0;
             if (value & GI::ctrl::RST) {
+                // Every refused path is told the GIF is fresh (its waiting
+                // flag goes with the reset state).
+                for (unsigned q = 1; q <= 3; ++q)
+                    if (path_[q].waiting) wake = static_cast<u8>(wake | (1u << q));
                 for (PathState& p : path_) p = PathState{};
                 owner_ = 0;
             }
             ctrl_ = value & GI::ctrl::PSE;
+            if (was_paused && !(ctrl_ & GI::ctrl::PSE)) queue_waiters();
+            // TODO(verify): RST with PSE set still wakes the refused paths
+            // (their retry is refused again by the pause).
+            notify_mask_ = static_cast<u8>(notify_mask_ | wake);
+            flush_notify();
             return;
-        case GI::MODE: mode_ = value & (GI::mode::M3R | GI::mode::IMT); return;
+        }
+        case GI::MODE: {
+            const bool was = path3_masked();
+            mode_ = value & (GI::mode::M3R | GI::mode::IMT);
+            if (was && !path3_masked()) queue_waiters();
+            flush_notify();
+            return;
+        }
         case GI::STAT:
         case GI::TAG0:
         case GI::TAG1:
@@ -266,7 +332,7 @@ void Gif::write128(u32 addr, const u128& v) {
 }
 
 void Gif::serialize(Stream& s) {
-    if (!s.section_begin("GIF ", 1)) return;
+    if (!s.section_begin("GIF ", 2)) return;
     for (PathState& p : path_) {
         u8 f = static_cast<u8>((p.in_packet ? 1 : 0) | (p.tag_pending ? 2 : 0) | (p.reglist_half ? 4 : 0) |
                                (p.waiting ? 8 : 0));
@@ -289,7 +355,9 @@ void Gif::serialize(Stream& s) {
     s.value(mode_);
     u8 m = vif_m3p_ ? 1 : 0;
     s.value(m);
+    s.value(notify_mask_);  // empty between pushes; saved so a load can never lose a wakeup
     if (s.loading()) {
+        notify_mask_ &= 0xEu;
         vif_m3p_ = m != 0;
         if (owner_ > 3) owner_ = 0;
     }

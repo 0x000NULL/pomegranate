@@ -29,8 +29,13 @@
 // every other line of a full-height picture. We produce the full-height
 // frame anyway: source picture row r is replaced by row (r & ~1) | odd_field
 // (clamped to the circuit's last row), i.e. the current field's lines are
-// line-doubled, so the frame size does not change between fields. FRAME
-// mode (FFMD=1) and non-interlaced output read every row.
+// line-doubled, so the frame size does not change between fields.
+// Interlaced FRAME mode (INT=1, FFMD=1): every field scans the same
+// consecutive framebuffer rows, so the (DH + 1)-line picture comes from
+// (DH + 1) / 2 buffer rows, each shown on two lines (M5: Fantavision's
+// 640x224 double buffers with DH 447 and SMODE2 3; reading 448 rows showed
+// the other buffer below the first. TODO(verify)). Non-interlaced output
+// reads every row.
 //
 // Pixel formats (DISPFB.PSM, 5 bits): CT32 (alpha = bits 31..24), CT24
 // (alpha taken as 0x80 = 1.0, TODO(verify)), CT16/CT16S (5:5:5:1 expanded
@@ -164,6 +169,7 @@ void Crtc::readback(const GsPriv& priv, const GsMemory& mem, bool odd_field, Fra
     if (height > kMaxDim) height = kMaxDim;
 
     const bool field_mode = (priv.smode2 & R::smode2::INT) && !(priv.smode2 & R::smode2::FFMD);
+    const bool frame_il = (priv.smode2 & R::smode2::INT) && (priv.smode2 & R::smode2::FFMD);
     const u32 odd = odd_field ? 1u : 0u;
     const bool slbg = (priv.pmode & R::pmode::SLBG) != 0;
     const bool mmod = (priv.pmode & R::pmode::MMOD) != 0;
@@ -185,6 +191,8 @@ void Crtc::readback(const GsPriv& priv, const GsMemory& mem, bool odd_field, Fra
             if (field_mode) {
                 r = (r & ~1u) | odd;
                 if (r >= k.h) r = k.h - 1;
+            } else if (frame_il) {
+                r >>= 1;
             }
             row_on[i] = true;
             row[i] = r;

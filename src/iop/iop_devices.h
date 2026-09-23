@@ -158,10 +158,11 @@ private:
     static u32 core_offset(u32 addr);
     u32 dma_write(unsigned core, const u8* src, u32 bytes);
     u32 dma_read(unsigned core, u8* dst, u32 bytes);
-    /// IRQA hit test ("trivially checkable": a plain address-range compare,
-    /// no ATTR enable bit - ps2tek/ps2sdk do not document that bit's
-    /// position, iop_regs.h TODO(verify)). Raises INTC line SPU (9).
+    /// IRQA hit test: a plain address-range compare, only while CORE_ATTR
+    /// bit 6 (IRQ enable, ps2sdk libsd-common.h SD_ENABLE_IRQ) is set.
+    /// Raises INTC line SPU (9).
     void check_irq(unsigned core, u32 byte_addr, u32 len);
+    static constexpr u16 kAttrIrqEnable = 1u << 6;
 
     IopIntc& intc_;
     u16 regs_[0x400]{};  ///< 0x800 bytes of 16-bit registers

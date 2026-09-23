@@ -26,6 +26,7 @@
 #include "common/log.h"
 #include "common/savestate.h"
 #include "iop/hle/iop_hle_kpriv.h"
+#include "iop/iop_dmac.h"
 #include "iop/iop_intc.h"
 #include "iop/iop_regs.h"
 
@@ -156,6 +157,21 @@ void IopHle::boot() {
     mem_boot(*this);
     k.system_status_evf = static_cast<u32>(evf_create_internal(*this, 2 /*EA_MULTI*/, 0));
     intr_boot(*this);
+    // dmacman's module start (ps2sdk iop/system/dmacman _start): every
+    // channel priority 7 with no channel enabled, then DMACEN = 1. Without it
+    // a driver that enables its channel through DPCR alone (Fantavision's
+    // FANSOUND SPU2 DMA) never sees the transfer start.
+    if (dmac_) {
+        dmac_->write(dma::DPCR, 4, 0x07777777u);
+        dmac_->write(dma::DPCR2, 4, 0x07777777u);
+        dmac_->write(dma::DMACEN, 4, 1u);
+        // DMACINTEN bit 0 (channel interrupts on): neither ps2sdk's intrman
+        // nor its dmacman writes 0x1F80157C, yet intrman's DMA dispatcher
+        // depends on channel interrupts reaching INTC line 3, so the
+        // post-BIOS state must have it set. TODO(verify) (Fantavision's SPU2
+        // transfer-end handler, IOP interrupt 40, hangs without it).
+        dmac_->write(dma::DMACINTEN, 4, dma::dmacinten::CHANNEL_IRQ_ENABLE);
+    }
     modules_boot(*this);
     k.booted = 1;
     if (core_) {

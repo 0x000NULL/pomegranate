@@ -322,6 +322,7 @@ void Gs::write(u32 phys, unsigned bytes, u64 value) {
     const u64 lane = bytes >= 8 ? ~u64{0} : ((u64{1} << (bytes * 8u)) - 1u) << shift;
     const u64 val = (value << shift) & lane;
     auto merge = [&](u64& r) { r = (r & ~lane) | val; };
+    if (reg != G::CSR) LOG(gs, "privileged write %08x <- %016llx (%u bytes)", a, static_cast<unsigned long long>(value), bytes);
     switch (reg) {
         case G::PMODE: merge(priv_.pmode); return;
         case G::SMODE1: merge(priv_.smode1); return;

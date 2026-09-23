@@ -1,6 +1,8 @@
 // GIF parser / arbitration / register tests (lane G). Hand-built GIFtags
 // and quadwords (ps2tek "GIF") against a real Gs + GsMemory + Intc and a
-// recording rasterizer.
+// recording rasterizer. M5 (lane D): deferred path-free notifications,
+// PATH1 > PATH2 > PATH3 at packet boundaries, PATH3 masking at packet
+// boundaries, path_busy / path3_image_active, per-path primitive counters.
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
 #include <doctest.h>
 
@@ -398,4 +400,238 @@ TEST_CASE("GIF: save state round trip mid-packet") {
     CHECK(g.push(3, last) == 1);
     CHECK(g.gs.regs().r[R::TEXA] == 2);
     CHECK(g.stat() == 0);
+}
+
+// --- M5 (lane D): path-free notifications, arbitration, image-active, masking -------
+
+namespace {
+
+/// Records every notify_free delivery; `retry[path]` is pushed on that path
+/// from inside the hook (what Machine's VU1 / VIF1 / DMAC do), once.
+struct HookFix : Fix {
+    std::vector<unsigned> calls;
+    std::vector<u128> retry[4];
+    size_t accepted[4]{};
+    HookFix() { gif.set_path_free_hook(this, &HookFix::on_free); }
+    static void on_free(void* self, unsigned path) {
+        auto* h = static_cast<HookFix*>(self);
+        h->calls.push_back(path);
+        if (path < 4 && !h->retry[path].empty()) {
+            std::vector<u128> v;
+            v.swap(h->retry[path]);
+            const size_t n = h->gif.push(path, std::span<const u128>(v));
+            h->accepted[path] += n;
+            if (n < v.size()) h->retry[path].assign(v.begin() + static_cast<std::ptrdiff_t>(n), v.end());
+        }
+    }
+};
+
+std::vector<u128> texa_packet(u32 v, bool eop = true) { return {tag(1, eop, GT::FLG_PACKED, 1, 0xE), qd(v, R::TEXA)}; }
+
+}  // namespace
+
+TEST_CASE("GIF: a refused path is notified after the owner's EOP, outside push, and may push from the hook") {
+    HookFix f;
+    CHECK(f.push(3, {tag(1, true, GT::FLG_PACKED, 1, 0xE)}) == 1);  // PATH3 mid-packet
+    CHECK(f.push(2, texa_packet(7)) == 0);
+    CHECK(f.calls.empty());
+    f.retry[2] = texa_packet(7);
+    // PATH3's last quadword releases the GIF; the hook runs after push(3)
+    // has returned its own count and its nested push(2) is accepted.
+    CHECK(f.push(3, {qd(1, R::TEXA)}) == 1);
+    REQUIRE(f.calls.size() == 1);
+    CHECK(f.calls[0] == 2);
+    CHECK(f.accepted[2] == 2);
+    CHECK(f.gs.regs().r[R::TEXA] == 7);
+    CHECK(f.stat() == 0);
+    // No refusal, no notification.
+    CHECK(f.push(3, texa_packet(8)) == 2);
+    CHECK(f.calls.size() == 1);
+}
+
+TEST_CASE("GIF: notifications go PATH1 first; a path refused again is notified at the next release") {
+    HookFix f;
+    CHECK(f.push(3, {tag(1, true, GT::FLG_PACKED, 1, 0xE)}) == 1);
+    CHECK(f.push(2, texa_packet(2)) == 0);
+    CHECK(f.push(1, texa_packet(1)) == 0);
+    CHECK((f.stat() & (GI::stat::P1Q | GI::stat::P2Q)) == (GI::stat::P1Q | GI::stat::P2Q));
+    // PATH1's hook sends only the tag of its packet: it keeps the GIF, so
+    // PATH2's retry (notified second) is refused again.
+    f.retry[1] = {tag(1, true, GT::FLG_PACKED, 1, 0xE)};
+    f.retry[2] = texa_packet(2);
+    CHECK(f.push(3, {qd(3, R::TEXA)}) == 1);
+    REQUIRE(f.calls.size() == 2);
+    CHECK(f.calls[0] == 1);
+    CHECK(f.calls[1] == 2);
+    CHECK(f.accepted[2] == 0);
+    CHECK((f.stat() & GI::stat::APATH_MASK) == (1u << GI::stat::APATH_SHIFT));
+    CHECK((f.stat() & GI::stat::P2Q) != 0);
+    // PATH1 finishes: PATH2 is told again and gets through.
+    CHECK(f.push(1, {qd(1, R::TEXA)}) == 1);
+    REQUIRE(f.calls.size() == 3);
+    CHECK(f.calls[2] == 2);
+    CHECK(f.accepted[2] == 2);
+    CHECK(f.gs.regs().r[R::TEXA] == 2);
+    CHECK(f.gif.idle());
+}
+
+TEST_CASE("GIF: a path held at a packet boundary for a higher-priority waiter is notified after it") {
+    HookFix f;
+    CHECK(f.push(3, {tag(1, true, GT::FLG_PACKED, 1, 0xE)}) == 1);
+    CHECK(f.push(1, texa_packet(1)) == 0);
+    f.retry[1] = texa_packet(1);
+    // PATH3 finishes its packet and would chain another: held; PATH1 is
+    // served from the hook, then PATH3 is told to retry.
+    std::vector<u128> p3 = {qd(3, R::TEXA), tag(1, true, GT::FLG_PACKED, 1, 0xE), qd(4, R::TEXA)};
+    CHECK(f.push(3, p3) == 1);
+    REQUIRE(f.calls.size() == 2);
+    CHECK(f.calls[0] == 1);
+    CHECK(f.calls[1] == 3);
+    CHECK(f.accepted[1] == 2);
+    CHECK(f.gs.regs().r[R::TEXA] == 1);
+    CHECK(f.push(3, std::vector<u128>(p3.begin() + 1, p3.end())) == 2);
+    CHECK(f.gs.regs().r[R::TEXA] == 4);
+    CHECK(f.gif.idle());
+}
+
+TEST_CASE("GIF: PSE clear, RST, M3R lift and MSKPATH3 lift notify the refused paths") {
+    HookFix f;
+    f.gif.write32(GI::CTRL, GI::ctrl::PSE);
+    CHECK(f.push(2, texa_packet(1)) == 0);
+    CHECK(f.push(3, texa_packet(1)) == 0);
+    f.retry[2] = texa_packet(2);
+    f.retry[3] = texa_packet(3);
+    f.gif.write32(GI::CTRL, 0);
+    REQUIRE(f.calls.size() == 2);
+    CHECK(f.calls[0] == 2);
+    CHECK(f.calls[1] == 3);
+    CHECK(f.accepted[2] == 2);
+    CHECK(f.accepted[3] == 2);
+    CHECK(f.gs.regs().r[R::TEXA] == 3);
+
+    // RST: the refused path is woken even though its waiting flag is reset.
+    f.calls.clear();
+    CHECK(f.push(3, {tag(2, true, GT::FLG_PACKED, 1, 0xE)}) == 1);
+    CHECK(f.push(1, texa_packet(1)) == 0);
+    f.gif.write32(GI::CTRL, GI::ctrl::RST);
+    REQUIRE(f.calls.size() == 1);
+    CHECK(f.calls[0] == 1);
+    CHECK(f.stat() == 0);
+
+    // M3R: PATH3 refused while set, notified when it clears.
+    f.calls.clear();
+    f.gif.write32(GI::MODE, GI::mode::M3R);
+    CHECK(f.push(3, texa_packet(5)) == 0);
+    f.gif.write32(GI::MODE, GI::mode::IMT);  // still refused paths only get told on the lift
+    REQUIRE(f.calls.size() == 1);
+    CHECK(f.calls[0] == 3);
+    // MSKPATH3: the same, but not while GIF_MODE.M3R still masks it.
+    f.calls.clear();
+    f.gif.set_path3_vif_mask(true);
+    CHECK(f.push(3, texa_packet(5)) == 0);
+    f.gif.write32(GI::MODE, GI::mode::M3R);
+    f.gif.set_path3_vif_mask(false);
+    CHECK(f.calls.empty());
+    f.gif.write32(GI::MODE, 0);
+    REQUIRE(f.calls.size() == 1);
+    CHECK(f.calls[0] == 3);
+    // A PATH3 refused because of the mask is not woken at another path's EOP.
+    f.calls.clear();
+    f.gif.set_path3_vif_mask(true);
+    CHECK(f.push(3, texa_packet(6)) == 0);
+    CHECK(f.push(2, texa_packet(6)) == 2);
+    CHECK(f.calls.empty());
+    f.gif.set_path3_vif_mask(false);
+    REQUIRE(f.calls.size() == 1);
+    CHECK(f.calls[0] == 3);
+}
+
+TEST_CASE("GIF: MSKPATH3 only stops PATH3 at a packet boundary; a mid-packet PATH3 keeps its packet") {
+    HookFix f;
+    CHECK(f.push(3, {tag(2, false, GT::FLG_PACKED, 1, 0xE), qd(1, R::TEXA)}) == 2);
+    f.gif.set_path3_vif_mask(true);
+    CHECK(f.gif.path_busy(3));
+    // The rest of this tag and the EOP tag of the same packet still go
+    // through; the next packet does not.
+    std::vector<u128> rest = {qd(2, R::TEXA), tag(1, true, GT::FLG_PACKED, 1, 0xE), qd(3, R::TEXA),
+                              tag(1, true, GT::FLG_PACKED, 1, 0xE), qd(4, R::TEXA)};
+    CHECK(f.push(3, rest) == 3);
+    CHECK(f.gs.regs().r[R::TEXA] == 3);
+    CHECK(!f.gif.path_busy(3));
+    CHECK((f.stat() & (GI::stat::P3Q | GI::stat::M3P)) == (GI::stat::P3Q | GI::stat::M3P));
+    CHECK(f.calls.empty());
+    f.gif.set_path3_vif_mask(false);
+    REQUIRE(f.calls.size() == 1);
+    CHECK(f.push(3, std::vector<u128>(rest.begin() + 3, rest.end())) == 2);
+    CHECK(f.gs.regs().r[R::TEXA] == 4);
+}
+
+TEST_CASE("GIF: path_busy and path3_image_active follow the packet state") {
+    Fix f;
+    CHECK(!f.gif.path_busy(1));
+    CHECK(!f.gif.path_busy(3));
+    CHECK(!f.gif.path_busy(0));
+    CHECK(!f.gif.path_busy(7));
+    CHECK(!f.gif.path3_image_active());
+    // PACKED on PATH3 mid-packet: busy, not IMAGE.
+    CHECK(f.push(3, {tag(1, false, GT::FLG_PACKED, 1, 0xE)}) == 1);
+    CHECK(f.gif.path_busy(3));
+    CHECK(!f.gif.path_busy(2));
+    CHECK(!f.gif.path3_image_active());
+    CHECK(f.push(3, {qd(1, R::TEXA)}) == 1);  // tag done, packet (no EOP) goes on
+    CHECK(f.gif.path_busy(3));
+    CHECK(!f.gif.path3_image_active());
+    // An IMAGE tag of 2 quadwords (data dropped: no transfer active).
+    FILE* old = g_log.sink();
+    g_log.set_sink(nullptr);
+    CHECK(f.push(3, {tag(2, true, GT::FLG_IMAGE, 0, 0)}) == 1);
+    CHECK(f.gif.path3_image_active());
+    CHECK(f.push(3, {qw(1, 2, 3, 4)}) == 1);
+    CHECK(f.gif.path3_image_active());
+    CHECK(f.push(3, {qw(5, 6, 7, 8)}) == 1);
+    g_log.set_sink(old);
+    CHECK(!f.gif.path3_image_active());
+    CHECK(!f.gif.path_busy(3));
+    // IMAGE2 (FLG 3) counts too; IMAGE on another path does not.
+    CHECK(f.push(3, {tag(1, true, GT::FLG_IMAGE2, 0, 0)}) == 1);
+    CHECK(f.gif.path3_image_active());
+    g_log.set_sink(nullptr);
+    CHECK(f.push(3, {qw(0, 0, 0, 0)}) == 1);
+    CHECK(f.push(2, {tag(1, true, GT::FLG_IMAGE, 0, 0)}) == 1);
+    CHECK(!f.gif.path3_image_active());
+    CHECK(f.gif.path_busy(2));
+    CHECK(f.push(2, {qw(0, 0, 0, 0)}) == 1);
+    g_log.set_sink(old);
+    CHECK(!f.gif.path_busy(2));
+}
+
+TEST_CASE("GIF: per-path primitive counters") {
+    Fix f;
+    const u64 regs = 0x0 | 0x5 << 4;  // PRIM, XYZ2
+    std::vector<u128> pts = {tag(2, true, GT::FLG_PACKED, 2, regs), qw(prim_type::POINT, 0, 0, 0), qw(0, 0, 0, 0),
+                             qw(prim_type::POINT, 0, 0, 0), qw(0x10, 0x10, 0, 0)};
+    CHECK(f.push(2, pts) == pts.size());
+    CHECK(f.gif.prims_by_path(2) == 2);
+    CHECK(f.push(3, pts) == pts.size());
+    CHECK(f.gif.prims_by_path(3) == 2);
+    CHECK(f.gif.prims_by_path(1) == 0);
+    CHECK(f.gif.prims_by_path(9) == 0);
+}
+
+TEST_CASE("GIF: save state v2 round trip keeps waiting paths notifiable") {
+    Fix f;
+    CHECK(f.push(3, {tag(1, true, GT::FLG_PACKED, 1, 0xE)}) == 1);
+    CHECK(f.push(2, texa_packet(9)) == 0);
+    MemoryStream out;
+    f.gif.serialize(out);
+    REQUIRE(out.ok());
+    HookFix g;
+    MemoryStream in(out.data());
+    g.gif.serialize(in);
+    REQUIRE(in.ok());
+    g.retry[2] = texa_packet(9);
+    CHECK(g.push(3, {qd(1, R::TEXA)}) == 1);
+    REQUIRE(g.calls.size() == 1);
+    CHECK(g.calls[0] == 2);
+    CHECK(g.gs.regs().r[R::TEXA] == 9);
 }

@@ -9,5 +9,5 @@ ee_gs_clut.elf
 ee_gs_blend.elf
 ee_gs_fmt.elf
 # M5: VU1 geometry over PATH1 (VIF1 MPG/UNPACK/MSCAL/MSCNT, XGKICK), path arbitration
-ee_vu1_cube.elf xfail m5
-ee_vif_paths.elf xfail m5
+ee_vu1_cube.elf
+ee_vif_paths.elf

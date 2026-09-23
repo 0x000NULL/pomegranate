@@ -9,13 +9,20 @@
 //   0x1F808200-0x1F8082FF  SIO2           0x1F900000-0x1F9007FF  SPU2
 //   0x1D000000-0x1D00006F  SIF            0x1F80FFF0-0x1F80FFF3  debug exit port
 //   0x1F402000-0x1F402FFF  CDVD (no device at M3: cdvdman is HLE)
+//   0x1F801000-0x1F80101F, 0x1F801400-0x1F80141F  SSBUS config (stored, M5)
 //
 // Widths: 1/2/4 pass through to the device (IopDevice sees the width);
 // an 8-byte access never happens on the IOP (MIPS I).
 #pragma once
+#include <cstring>
+
 #include "common/bus.h"
 #include "common/types.h"
 #include "iop/iop_device.h"
+
+namespace ps2 {
+class Stream;
+}
 
 namespace ps2::iop {
 
@@ -46,8 +53,16 @@ public:
     void write(u32 phys, unsigned bytes, u64 v) override;
     const char* name() const override { return "iop.io"; }
 
+    /// SSBUS configuration registers (ps2tek "IOP memory map": 0x1F801000..
+    /// 0x1F80101F expansion base/delay, 0x1F801400..0x1F80141F SPU2/DEV9/...
+    /// base and delay): plain read/write storage, no bus effect modelled
+    /// (M5: Fantavision's sound driver programs the SPU2 ones).
+    void reset() { std::memset(ssbus_, 0, sizeof ssbus_); }
+    void serialize(Stream& s);  ///< "SSBS" v1
+
 private:
     IopDevices devs_;
+    u32 ssbus_[16]{};  ///< [0..7] 0x1F801000.., [8..15] 0x1F801400..
 };
 
 }  // namespace ps2::iop

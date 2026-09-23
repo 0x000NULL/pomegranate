@@ -52,7 +52,11 @@
 //   - Integer (VI) writes land at the end of the pair (no stall);
 //     a branch reads the VI values the previous pair left.
 // At program end the pipeline drains, so the EE (CFC2) always sees the
-// final values.
+// final values. The exact cycle rules derived from the oracles (Q lands on
+// the absolute clock at issue + 7 / 13 regardless of stalls, the WAITQ pair's
+// upper already sees the new Q, EFU stalls end one cycle before P lands,
+// TPC after an E bit on a branch pair, XGKICK retry points) are written at
+// the top of vu.cpp.
 //
 // XGKICK (VU1): `vi*16` (wrapping at 16 KB) is the start of a GIF packet
 // chain in VU1 data memory. The core walks tags until EOP and pushes the
@@ -206,6 +210,14 @@ private:
     void drain_pipeline();
     void xgkick_start(u32 qaddr);
     void xgkick_continue();
+    // Lane V helpers.
+    u32 pc_mask() const { return micro_size() / 8u - 1u; }
+    /// Land a pending Q (and P when ready or `force_p`); true if status changed.
+    bool land_pending(bool force_p);
+    /// Push the current MAC/status/clip to the flag ring, visible at `ready`.
+    void push_flags(Cycles ready);
+    /// Reset the flag ring to one visible entry holding the register values.
+    void seed_flags();
 
     unsigned n_;
     VuRegs& r_;
@@ -257,6 +269,7 @@ public:
     bool kick_stall_ = false;  ///< a second XGKICK waits for kick_
     u32 kick_stall_qaddr_ = 0;
     u32 vif_top_ = 0, vif_itop_ = 0;
+    bool in_kick_ = false;     ///< re-entrancy guard for xgkick_continue (transient: false between calls, not saved)
 
     u64 pairs_ = 0;
     u64 xgkicks_ = 0;
