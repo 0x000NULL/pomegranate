@@ -65,8 +65,6 @@ void HleKernel::reset() {
     for (auto& h : dmac_handlers_) h = Handler{};
     for (auto& h : intc_chain_head_) h = kNoLink;
     for (auto& h : dmac_chain_head_) h = kNoLink;
-    std::memset(kernel_intc_override_, 0, sizeof kernel_intc_override_);
-    std::memset(syscall_table_, 0, sizeof syscall_table_);
     for (auto& a : alarms_) a = Alarm{};
     for (auto& f : frames_) f = Frame{};
     frame_depth_ = 0;
@@ -87,10 +85,11 @@ void HleKernel::reset() {
     fio_hook_pc_ = 0;
     syscalls_seen_ = 0;
     if (core_) core_->s.hook_pc = 0;
+    install_syscall_table();
 }
 
 void HleKernel::serialize(Stream& st) {
-    if (!st.section_begin("HLEK", 2)) return;
+    if (!st.section_begin("HLEK", 3)) return;
     serialize_threads(st);
     serialize_calls(st);
     serialize_misc(st);

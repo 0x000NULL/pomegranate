@@ -230,14 +230,14 @@ void HleKernel::enter_handler(EeCore& core, const Handler& h, u32 cause, Site si
 
 bool HleKernel::start_intc_chain(EeCore& core, unsigned cause, Site site) {
     if (cause >= kIntcCauses) return false;
-    if (kernel_intc_override_[cause] != 0) {
+    if (const u32 kfn = kernel_intc_override(cause); kfn != 0) {
         Frame* f = push_frame(core, FrameKind::KernelHandler, site);
         if (!f) return true;
         f->cause = static_cast<u8>(cause);
         interp::set_gpr32(core, mips::kRa, slot::addr(slot::kHandlerReturn));
-        redirect(core.s, kernel_intc_override_[cause], site);
+        redirect(core.s, kfn, site);
         g_counters.bump(Cat::progress, fnv1a32("kernel intc handler"), "kernel INTC handler override call");
-        LOG(ee_kernel, "intc %u -> kernel handler override %08x", cause, kernel_intc_override_[cause]);
+        LOG(ee_kernel, "intc %u -> kernel handler override %08x", cause, kfn);
         return true;
     }
     const u16 first = next_enabled(intc_handlers_, intc_chain_head_[cause], kNoLink);
@@ -499,14 +499,52 @@ void HleKernel::fire_alarm(u32 id, Cycles now) {
     LOG(ee_kernel, "alarm %u fired -> callback %08x (target %u)", id, callback, target16);
 }
 
+// --- the guest-visible syscall table ----------------------------------------------------------
+
+u32 HleKernel::table_default(unsigned idx) { return idx < slot::kSyscallSlots ? slot::addr(idx) : 0u; }
+
+u32 HleKernel::table_entry(unsigned idx) const {
+    if (!bus_ || idx >= kSyscallTableEntries) return 0;
+    return bus_->read<u32>(kSyscallTableAddr + idx * 4u);
+}
+
+void HleKernel::set_table_entry(unsigned idx, u32 v) {
+    if (!bus_ || idx >= kSyscallTableEntries) return;
+    // SetSyscall(n, 0) restores the HLE implementation.
+    bus_->write<u32>(kSyscallTableAddr + idx * 4u, v == 0 ? table_default(idx) : v);
+}
+
+u32 HleKernel::syscall_override(unsigned n) const {
+    if (n >= kSyscallSlots) return 0;
+    const u32 v = table_entry(n);
+    return (v == table_default(n) || v == 0) ? 0u : v;
+}
+
+u32 HleKernel::kernel_intc_override(unsigned cause) const {
+    if (cause >= kIntcCauses) return 0;
+    return table_entry(kKernelIntcBase + cause);
+}
+
+void HleKernel::install_syscall_table() {
+    if (!bus_) return;
+    for (unsigned i = 0; i < kSyscallTableEntries; ++i) bus_->write<u32>(kSyscallTableAddr + i * 4u, table_default(i));
+    // ps2sdk ee/kernel/src/kernel.S (__syscall, kernel mode): the table
+    // address is rebuilt from the halfword immediates at 0x800002F0 (lhu,
+    // upper) and 0x800002F8 (lh, lower) of the kernel's syscall handler.
+    // Encode them as `lui k0, hi` / `addiu k0, k0, lo`.
+    const u32 hi = (kSyscallTableAddr + 0x8000u) >> 16;
+    const u32 lo = kSyscallTableAddr & 0xFFFFu;
+    bus_->write<u32>(0x800002F0u, 0x3C1A0000u | hi);
+    bus_->write<u32>(0x800002F8u, 0x275A0000u | lo);
+}
+
 // --- syscalls ------------------------------------------------------------------------------------
 
 bool HleKernel::dispatch_calls(EeCore& core, s32 number, Site site) {
     // SetSyscall overrides win over every HLE implementation: the guest
     // routine runs in the caller's context and returns through slot 0xF2.
     const u32 mag = magnitude(number);
-    if (mag < kSyscallSlots && syscall_table_[mag] != 0) {
-        const u32 fn = syscall_table_[mag];
+    if (const u32 fn = mag < kSyscallSlots ? syscall_override(mag) : 0; fn != 0) {
         Frame* f = push_frame(core, FrameKind::SyscallOverride, site);
         if (!f) return true;
         interp::set_gpr32(core, mips::kRa, slot::addr(slot::kSyscallReturn));
@@ -627,12 +665,14 @@ bool HleKernel::dispatch_calls(EeCore& core, s32 number, Site site) {
             ret(core, release_alarm(a0));
             return true;
         case nr::kGetEntryAddress: {
+            // The real kernel returns table[n]; by default that is the
+            // "call syscall n" trampoline slot.
             const s32 n = static_cast<s32>(a0);
             u32 addr = 0;
-            if (n >= 0 && n < static_cast<s32>(slot::kSyscallSlots)) {
-                addr = slot::addr(static_cast<u32>(n));
+            if (n >= 0 && n < static_cast<s32>(kSyscallTableEntries)) {
+                addr = table_entry(static_cast<u32>(n));
             } else {
-                LOG_ONCE(ee_kernel, "GetEntryAddress(%d): outside the slot table, returning 0", n);
+                LOG_ONCE(ee_kernel, "GetEntryAddress(%d): outside the syscall table, returning 0", n);
             }
             ret(core, static_cast<s32>(addr));
             return true;
@@ -645,11 +685,11 @@ bool HleKernel::dispatch_calls(EeCore& core, s32 number, Site site) {
             const s32 n = static_cast<s32>(a0);
             const u32 m = magnitude(n);
             if (m < kSyscallSlots) {
-                syscall_table_[m] = a1;
+                set_table_entry(m, a1);
                 LOG(ee_kernel, "SetSyscall(%d, %08x): syscall %u overridden", n, a1, m);
             } else if (n >= kKernelIntcBase && n < kKernelIntcBase + static_cast<s32>(kIntcCauses)) {
                 const u32 cause = static_cast<u32>(n - kKernelIntcBase);
-                kernel_intc_override_[cause] = a1;
+                set_table_entry(static_cast<u32>(n), a1);
                 LOG(ee_kernel, "SetSyscall(0x%x, %08x): kernel INTC %u handler overridden", n, a1, cause);
                 // The kernel reserves T3 / INTC 12 for alarms and keeps the
                 // line unmasked; a patch that takes the handler over expects
@@ -693,8 +733,6 @@ void HleKernel::serialize_calls(Stream& st) {
     handlers(dmac_handlers_, kMaxHandlers);
     st.array(intc_chain_head_);
     st.array(dmac_chain_head_);
-    st.array(kernel_intc_override_);
-    st.array(syscall_table_);
     if (st.loading()) {
         for (u16 h : intc_chain_head_)
             if (h != kNoLink && h >= kMaxHandlers) st.fail("HLEK: intc chain head out of range");

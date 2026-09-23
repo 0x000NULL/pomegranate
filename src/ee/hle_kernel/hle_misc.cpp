@@ -225,7 +225,7 @@ void HleKernel::reset_misc() {
     std::memset(vector_handlers_, 0, sizeof vector_handlers_);
 }
 
-bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
+bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site site) {
     const u32 a0 = arg(core, 0), a1 = arg(core, 1), a2 = arg(core, 2), a3 = arg(core, 3);
     const u32 t0 = core.s.gpr[mips::kT0].w[0];
     u32* cop0r = core.s.cop0.r;
@@ -583,17 +583,25 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
         case -nr::kSifSetDChain:
         case nr::kSifSetReg:
         case nr::kSifGetReg: {
-            // Counted as unimplemented (the IOP side is M3) and flagged as
-            // the SIF boundary for `ps2emu run`. Protocol-honest results:
-            // no transfer is ever in flight (SifDmaStat -1 = complete),
-            // SifSetDma hands out no id (0), registers read as 0.
-            unimplemented_syscall(number);
+            // The SIF boundary (the IOP side is M3). Under stop_at_sif the
+            // first one is not executed: the core is rewound onto the
+            // SYSCALL (onto its branch when it sits in a delay slot) and
+            // stopped, so nothing past the boundary runs or is counted.
+            // Otherwise it is counted as unimplemented with protocol-honest
+            // results: no transfer is ever in flight (SifDmaStat -1 =
+            // complete), SifSetDma hands out no id (0), registers read 0.
             if (!sif_boundary_hit_) {
                 sif_boundary_hit_ = true;
                 const u32 mag = number < 0 ? static_cast<u32>(-number) : static_cast<u32>(number);
                 first_sif_syscall_ = mag | (number < 0 ? 0x80000000u : 0u);
                 LOG(ee_kernel, "SIF boundary: first Sif* syscall %d (a0=%08x a1=%08x)", number, a0, a1);
+                if (stop_at_sif_ && site == Site::InInstruction) {
+                    core.s.next_pc = core.s.in_delay_slot ? core.s.pc - 4u : core.s.pc;
+                    core.request_stop(StopReason::SliceDone, 0);
+                    return true;
+                }
             }
+            unimplemented_syscall(number);
             ret(core, (number == nr::kSifDmaStat || number == -nr::kSifDmaStat) ? -1 : 0);
             return true;
         }

@@ -102,6 +102,7 @@ Machine::Machine(const MachineConfig& cfg)
       hub_(timers_, intc_, sio_, sif_, exit_) {
     core_.attach(ee_bus_, kernel_);
     kernel_.attach(core_, intc_, ee_bus_, sio_, timers_);
+    kernel_.set_stop_at_sif(cfg_.stop_at_sif);
     reset();
 }
 

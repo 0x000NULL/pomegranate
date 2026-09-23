@@ -331,7 +331,10 @@ TEST_CASE("HLE kernel: serialize round trip keeps semaphores, handlers, heap and
     CHECK(g.k().intc_has_handler(ee::intc::TIMER1));
     CHECK(g.k().heap_end() == 0x01FE0000u);
     CHECK(g.k().root_func() == 0x00100254u);
-    CHECK(g.k().syscall_override(0x80) == 0x00100400u);
+    // The syscall table lives in guest kernel RAM (DECISIONS #37): it travels
+    // with the memory image, not with the HLEK section.
+    CHECK(g.k().syscall_override(0x80) == 0);
+    CHECK(f.k().syscall_override(0x80) == 0x00100400u);
     CHECK(g.k().fio_hook() == 0x00100100u);
     CHECK(g.core().s.hook_pc == 0x00100100u);
     // reset() forgets everything, including the core's hook_pc.

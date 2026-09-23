@@ -408,3 +408,41 @@ TEST_CASE("Machine: run after reset() starts over") {
     CHECK(m.frames() == 0);
     CHECK(m.elf_sha256_hex().empty());
 }
+
+TEST_CASE("Machine: the first Sif* syscall is the boundary under stop_at_sif and is not executed") {
+    // addiu v1, zero, 0x79 (SifSetReg); syscall; then an infinite loop.
+    const std::vector<u32> prog = {as::addiu(mips::kV1, 0, 0x79), as::syscall(), as::beq(0, 0, -1), as::nop()};
+    FILE* old = g_log.sink();
+    g_log.set_sink(nullptr);
+    {
+        MachineConfig cfg = quiet_cfg();
+        cfg.stop_at_sif = true;
+        Machine m(cfg);
+        std::string err;
+        REQUIRE(m.load_elf(make_elf(prog), "sifsys.elf", &err));
+        g_counters.clear();
+        RunBudget b;
+        b.cycles = 100'000;
+        RunResult r = m.run(b);
+        CHECK(r.reason == StopReason::SifBoundary);
+        CHECK(r.first_sif_kind == SifKind::Syscall);
+        CHECK(r.first_sif == 0x79u);
+        // Rewound onto the SYSCALL: nothing past the boundary ran or was counted.
+        CHECK(m.core().s.pc == kBase + 4);
+        CHECK(r.first_sif_pc == kBase + 4);
+        CHECK(g_counters.total(Cat::syscall) == 0);
+    }
+    {
+        // Without stop_at_sif the call is an ordinary unimplemented syscall.
+        Machine m(quiet_cfg());
+        std::string err;
+        REQUIRE(m.load_elf(make_elf(prog), "sifsys.elf", &err));
+        g_counters.clear();
+        RunBudget b;
+        b.cycles = 1'000;
+        RunResult r = m.run(b);
+        CHECK(r.reason == StopReason::BudgetCycles);
+        CHECK(g_counters.get(Cat::syscall, 0x79u) == 1);
+    }
+    g_log.set_sink(old);
+}

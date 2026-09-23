@@ -74,6 +74,15 @@ public:
     static constexpr unsigned kIntcCauses = 16;        // lines 0..14 valid (VALID_MASK)
     static constexpr unsigned kDmacCauses = 16;
     static constexpr unsigned kSyscallSlots = 256;
+    /// The guest-visible syscall table (DECISIONS.md #37): u32 handler
+    /// addresses in kernel RAM, entries 0x00..0xFF = syscalls, 0x120 +
+    /// cause = the kernel's INTC handler for that cause. SetSyscall writes
+    /// it, GetEntryAddress reads it, and an entry that differs from its
+    /// default is a guest override. Sony's libkernel locates the table by
+    /// searching kernel RAM for handler addresses it just installed, so it
+    /// has to exist in guest memory, not only in C++.
+    static constexpr u32 kSyscallTableAddr = 0x80002000u;
+    static constexpr unsigned kSyscallTableEntries = 0x140;
     static constexpr u16 kNoLink = 0xFFFF;
 
     // --- addresses --------------------------------------------------------------
@@ -250,14 +259,30 @@ public:
     u16 intc_chain_head(unsigned cause) const { return intc_chain_head_[cause & (kIntcCauses - 1)]; }
     u16 dmac_chain_head(unsigned ch) const { return dmac_chain_head_[ch & (kDmacCauses - 1)]; }
     bool intc_has_handler(unsigned cause) const;
-    u32 syscall_override(unsigned n) const { return syscall_table_[n & (kSyscallSlots - 1)]; }
-    u32 kernel_intc_override(unsigned cause) const { return kernel_intc_override_[cause & (kIntcCauses - 1)]; }
+    /// The guest override for syscall |n| (0 = the HLE implementation runs).
+    u32 syscall_override(unsigned n) const;
+    /// The guest override for the kernel's INTC handler of `cause` (0 = none).
+    u32 kernel_intc_override(unsigned cause) const;
+    /// Default (HLE) value of table entry `idx`: the "call syscall n"
+    /// trampoline slot for idx < 0xF0, else 0.
+    static u32 table_default(unsigned idx);
+    u32 table_entry(unsigned idx) const;
+    void set_table_entry(unsigned idx, u32 v);
+    /// Writes the default table and the syscall-handler immediates at
+    /// 0x800002F0/0x800002F8 that ps2sdk's kernel-mode stub reads.
+    void install_syscall_table();
     u64 gs_imr() const { return gs_imr_; }
     /// Syscalls dispatched through on_syscall (implemented or not).
     u64 syscalls_seen() const { return syscalls_seen_; }
     u64 thread_switches() const { return thread_switches_; }
     u32 threads_created() const { return threads_created_; }
     bool sif_boundary_hit() const { return sif_boundary_hit_; }
+    /// Machine::run with MachineConfig::stop_at_sif: the first Sif* syscall
+    /// is not executed - the core is rewound onto it and stopped, so the
+    /// syscall histogram shows only what ran before the boundary and a
+    /// state saved there re-executes it on resume (M3). Construction-time
+    /// configuration, not saved.
+    void set_stop_at_sif(bool on) { stop_at_sif_ = on; }
     u32 first_sif_syscall() const { return first_sif_syscall_; }
 
     // --- lane P ---
@@ -352,8 +377,6 @@ private:
     Handler dmac_handlers_[kMaxHandlers]{};
     u16 intc_chain_head_[kIntcCauses]{};
     u16 dmac_chain_head_[kDmacCauses]{};
-    u32 kernel_intc_override_[kIntcCauses]{};
-    u32 syscall_table_[kSyscallSlots]{};
     Alarm alarms_[kMaxAlarms]{};
     Frame frames_[kMaxFrames]{};
     unsigned frame_depth_ = 0;
@@ -368,6 +391,7 @@ private:
     u32 osd_config2_ = 0x00010200u;  // Config2Param: format 0, version 2, language 1 (English)
     bool sif_boundary_hit_ = false;
     u32 first_sif_syscall_ = 0;
+    bool stop_at_sif_ = false;
     // --- lane P ---
     u32 gs_hparam_[4]{};          // SetGsHParam(a, b, c, d) / GetGsHParam(int*, int*, int*, int*)
     u32 gs_vparam_ = 0;           // SetGsVParam / GetGsVParam
