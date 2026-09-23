@@ -1,11 +1,30 @@
-// IPU (lane I, M5): registers, FIFOs, bit reader, every command's bitstream
-// consumption and output size; output data is zero (black) until M6.
+// IPU (lane I): registers, FIFOs, bit reader, every command's bitstream
+// consumption (M5) and its output data (M6: dequantisation, IDCT, colour
+// conversion, PACK/VQ - the arithmetic lives in ipu_decode.cpp).
 //
-// Sources: ps2tek "Image Processing Unit (IPU)"; the MPEG-2 video syntax
-// (ISO/IEC 13818-2 6.2.5 slice/macroblock/block, annex B VLC tables) from
-// general knowledge. No emulator source was read.
+// Sources: ps2tek "Image Processing Unit (IPU)"; ITU-T H.262 | ISO/IEC
+// 13818-2 (2000) 6.2.5-6.2.6, 7.2 (intra DC predictors and their reset
+// points, escape coding, table selection), annex B (every VLC table below
+// was compared entry by entry with the 2000 edition); ps2sdk ee/mpeg
+// (libmpeg_core.c / libmpeg.c / libmpeg_op.s) for how real software drives
+// the IPU. No emulator source was read.
 //
-// Choices ps2tek does not document (all TODO(verify)):
+// Output layouts (ps2sdk libmpeg):
+//   * BDEC: 384 s16 = 48 quadwords in the RAW8 macroblock layout widened to
+//     16 bits: Y 16x16 raster, then Cb 8x8, then Cr 8x8 (_MPEG_put_block_fr
+//     clamps and packs it 1:1 into a _MPEGMacroBlock8). With DT = 1 (field
+//     DCT; libmpeg passes dct_type there and still uses the frame put for
+//     intra blocks) luma blocks 0/1 fill the even rows and 2/3 the odd rows,
+//     so the output is always in frame order. Intra samples are the IDCT
+//     output (the DC predictor carries the +128 offset); non-intra samples
+//     are the residual libmpeg adds to its prediction.
+//   * IDEC / CSC: 16x16 raster of RGBA32 (1 KB per macroblock, libmpeg's
+//     RGBA32_BLOCK_SIZE) or RGB16. CSC input = RAW8 (384 bytes = 24 qw).
+//   * VDEC macroblock_address_increment: escape returns 0x23 and MPEG-1
+//     stuffing 0x22 (libmpeg _MPEG_GetMBAI adds 0x21 for 0x23 and skips
+//     0x22).
+//
+// Choices none of the sources document (all TODO(verify)):
 //   * Bit order: the bitstream is the FIFO's bytes in address order, each
 //     byte MSB first (MPEG byte order); IPU_BP.BP counts bits from the start
 //     of the first internal-buffer quadword. The internal buffer (FP, <= 2
@@ -14,8 +33,8 @@
 //     advance past them (the next command's FB skips the field).
 //   * VDEC: skips FB bits, decodes one code of table TBL (MBT picks I/P/B/D
 //     by CTRL.PCT; PCT 0 or > 4 = ECD) and advances past it. Result =
-//     (code length << 16) | (value & 0xFFFF): MBAI 1..33, escape 0x22,
-//     MPEG-1 stuffing 0x23; MBT = flags quant 0x10, forward 0x08, backward
+//     (code length << 16) | (value & 0xFFFF): MBAI 1..33 (escape/stuffing
+//     above); MBT = flags quant 0x10, forward 0x08, backward
 //     0x04, pattern 0x02, intra 0x01; motion code -16..16 and DMV -1..1
 //     sign-extended to 16 bits. When the next 23 bits are all zero (a start
 //     code follows) VDEC sets SCD, returns 0 and consumes nothing. No code
@@ -28,6 +47,23 @@
 //     run + 12-bit level (MPEG-2) or 8/16-bit level (MPEG-1, CTRL.MP1).
 //     Output: 6 x 64 RAW16 samples = 48 quadwords per macroblock, always.
 //     SCD is set afterwards if the next 23 bits are zero (and available).
+//     QSC (option bits 16-20) is the quantiser_scale_code; DCR resets the
+//     three DC predictors before the macroblock; nothing else resets them
+//     (libmpeg sets DCR at slice starts, after skipped macroblocks and after
+//     non-intra macroblocks - H.262 7.2.1's reset points).
+//   * Dequantisation uses the SETIQ intra matrix for intra macroblocks and
+//     the non-intra one otherwise (both sent in zigzag order, H.262 7.3.1),
+//     quantiser_scale per CTRL.QST (linear when MP1), intra_dc_mult per
+//     CTRL.IDP (8 when MP1), scan per CTRL.AS (zigzag when MP1).
+//   * IDEC resets the DC predictors at its start (a slice) and whenever
+//     macroblock_address_increment > 1 or an escape occurs; its QSC option
+//     is the slice's quantiser_scale_code until a macroblock carries one.
+//     Pixels are the IDCT output clamped to 0..255, converted with
+//     ycbcr_to_rgb; SGN subtracts 128 from R, G and B (8-bit wrap) after the
+//     alpha thresholds; DTE dithers RGB16.
+//   * PACK: RGB32 -> RGB16 (DTE dither, A bit = alpha != 0) or INDX4 via the
+//     SETVQ CLUT (16 little-endian RGB16 entries), pixel 2i in the low
+//     nibble of byte i.
 //   * IDEC: after FB, repeats { macroblock_address_increment (escapes
 //     looped), macroblock_type (I table: quant flag), 5-bit
 //     quantiser_scale_code if quant, 1-bit dct_type if option DTD, 6 intra
@@ -54,8 +90,8 @@
 //   * CTRL: IDP/AS/IVF/QST/MP1/PCT are writable; CBP/ECD/SCD read only.
 //   * A malformed bitstream (no VLC matches, a run past coefficient 63) sets
 //     ECD and ends the command; the current macroblock's output is still
-//     produced so a waiting fromIPU transfer completes. Counted under
-//     Cat::progress "ipu: bitstream error (ECD)".
+//     produced (from what was parsed) so a waiting fromIPU transfer
+//     completes. Counted under Cat::progress "ipu: bitstream error (ECD)".
 #include "ipu/ipu.h"
 
 #include <cstring>
@@ -67,6 +103,7 @@
 #include "ee/ee_dmac.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
+#include "ipu/ipu_decode.h"
 
 namespace ps2::ipu {
 
@@ -74,11 +111,11 @@ namespace c = ::ps2::ee::ipu::ctrl;
 
 // --- VLC tables -------------------------------------------------------------------
 //
-// TODO(verify): every table below was typed from general knowledge of
-// ISO/IEC 13818-2 annex B. The unit tests check that each is a prefix code
-// and that B.1-B.4, B.9-B.14 are complete (Kraft sum = 1 less the codes the
-// standard leaves unused); a wrong value with a right length would not change
-// the bits consumed.
+// Compared entry by entry with ITU-T H.262 (2000) annex B tables B.1-B.4 and
+// B.9-B.15 (M6, lane I). Not in H.262 and still TODO(verify): the MPEG-1
+// macroblock_stuffing code in kMbAddrInc and the D-picture kMbTypeD (both
+// ISO/IEC 11172-2 only). The unit tests also check that each is a prefix
+// code with the expected Kraft sum.
 namespace vlc {
 namespace {
 
@@ -454,7 +491,11 @@ constexpr u32 kNewBlock = 0xFFu;  ///< pos_ before a block's first element
 
 constexpr u32 kBdecOutQw = 48;  ///< 6 blocks x 64 RAW16 samples
 
-u32 idec_out_qw(u32 opt) { return (opt >> 27) & 1u ? 32u : 64u; }  // RGB16 : RGB32
+bool ofm16(u32 opt) { return ((opt >> 27) & 1u) != 0; }  // IDEC/CSC/PACK OFM
+bool dte(u32 opt) { return ((opt >> 26) & 1u) != 0; }    // IDEC/CSC/PACK DTE
+
+/// Colour component of block 0..5 (H.262 table 7-1, 4:2:0).
+u32 cc_of(u32 block) { return block < 4 ? 0u : block - 3u; }
 
 }  // namespace
 
@@ -472,9 +513,14 @@ void Ipu::reset() {
     bp_ = 0;
     out_ = {};
     out_head_ = out_n_ = 0;
-    out_pending_ = 0;
+    obuf_ = {};
+    obuf_pos_ = obuf_n_ = 0;
     code_ = opt_ = phase_ = count_ = mbc_ = block_ = cbp_ = pos_ = 0;
-    intra_ = first_ = false;
+    intra_ = first_ = dct_type_ = false;
+    qsc_ = 0;
+    coef_.fill(0);
+    dc_pred_.fill(dec::dc_reset_value(0));  // TODO(verify): predictor state after reset
+    stage_ = {};
     for (auto& m : iq_) m.fill(0);
     vq_.fill(0);
     th0_ = th1_ = 0;
@@ -547,7 +593,7 @@ Ipu::Step Ipu::vlc(vlc::Id t, int& value, unsigned& len, bool& err) const {
 void Ipu::start(u32 cmd) {
     if (busy_) {
         STUB("ipu", "command written while BUSY: running command aborted");
-        out_pending_ = 0;
+        obuf_pos_ = obuf_n_ = 0;
     }
     code_ = cmd >> 28;
     opt_ = cmd & 0x0FFFFFFFu;
@@ -601,17 +647,126 @@ void Ipu::error(const char* what) {
     LOG_ONCE(ipu, "ipu: bitstream error (first: %s, cmd %x)", what, code_);
     g_counters.bump(Cat::progress, fnv1a32("ipu: bitstream error (ECD)"), "ipu: bitstream error (ECD)");
     ctrl_ |= c::ECD;
-    if (code_ == code::BDEC && phase_ == kBlock) out_pending_ += kBdecOutQw;
-    if (code_ == code::IDEC && phase_ == kBlock) out_pending_ += idec_out_qw(opt_);
+    if ((code_ == code::BDEC || code_ == code::IDEC) && phase_ == kBlock) emit_macroblock();
     phase_ = kEnd;
 }
 
 void Ipu::flush_output() {
-    while (out_pending_ > 0 && out_n_ < kFifoQw) {
-        out_[(out_head_ + out_n_) % kFifoQw] = u128{};
+    while (obuf_pos_ < obuf_n_ && out_n_ < kFifoQw) {
+        out_[(out_head_ + out_n_) % kFifoQw] = obuf_[obuf_pos_++];
         ++out_n_;
-        --out_pending_;
     }
+    if (obuf_pos_ >= obuf_n_) obuf_pos_ = obuf_n_ = 0;
+}
+
+void Ipu::emit_macroblock() {
+    const bool mp1 = (ctrl_ & c::MP1) != 0;
+    // SETIQ matrices arrive in zigzag order (H.262 7.3.1): W[scan0[n]] = W'[n].
+    std::array<u8, 64> w{};
+    const auto& raw = iq_[intra_ ? 0 : 1];
+    for (unsigned n = 0; n < 64; ++n) w[dec::kZigzag[n]] = raw[n];
+    dec::QuantParams qp;
+    qp.matrix = w.data();
+    qp.quantiser_scale = dec::quantiser_scale(qsc_, !mp1 && (ctrl_ & c::QST) != 0);
+    qp.intra_dc_precision = mp1 ? 0u : (ctrl_ & c::IDP_MASK) >> c::IDP_SHIFT;
+    qp.intra = intra_;
+    qp.mpeg1 = mp1;
+
+    // Reconstructed samples in the RAW8 layout (Y 16x16, Cb 8x8, Cr 8x8).
+    std::array<s16, 384> pix{};
+    for (u32 b = 0; b < 6; ++b) {
+        if (!(cbp_ & (0x20u >> b))) continue;  // not coded: all zero (H.262 7.5.1)
+        dec::Block blk;
+        std::memcpy(blk.data(), &coef_[b * 64], sizeof(blk));
+        dec::dequantise(blk, qp);
+        dec::idct(blk);
+        for (u32 r = 0; r < 8; ++r) {
+            s16* dst;
+            if (b < 4) {
+                const u32 row = dct_type_ ? (b >> 1) + 2 * r : (b >> 1) * 8 + r;
+                dst = &pix[row * 16 + (b & 1u) * 8];
+            } else {
+                dst = &pix[256 + (b - 4) * 64 + r * 8];
+            }
+            std::memcpy(dst, &blk[r * 8], 8 * sizeof(s16));
+        }
+    }
+    ++mbs_;
+
+    if (code_ == code::BDEC) {
+        std::memcpy(obuf_.data(), pix.data(), sizeof(pix));
+        obuf_pos_ = 0;
+        obuf_n_ = kBdecOutQw;
+        return;
+    }
+
+    // IDEC: saturate to 8 bits (H.262 7.6.8), colour-convert.
+    dec::Macroblock8 mb;
+    for (u32 i = 0; i < 384; ++i) {
+        const s16 v = pix[i];
+        const u8 p = static_cast<u8>(v < 0 ? 0 : (v > 255 ? 255 : v));
+        if (i < 256)
+            mb.y[i] = p;
+        else if (i < 320)
+            mb.cb[i - 256] = p;
+        else
+            mb.cr[i - 320] = p;
+    }
+    std::array<u32, 256> rgba{};
+    dec::csc_rgb32(mb, th0_, th1_, rgba.data());
+    if ((opt_ >> 25) & 1u) {  // SGN: R, G, B minus 128, wrapping
+        for (u32& p : rgba) p = (p & 0xFF000000u) | ((p ^ 0x00808080u) & 0x00FFFFFFu);
+    }
+    if (ofm16(opt_)) {
+        std::array<u16, 256> o{};
+        for (u32 i = 0; i < 256; ++i) o[i] = dec::rgb32_to_rgb16(rgba[i], dte(opt_), i & 15u, i >> 4);
+        std::memcpy(obuf_.data(), o.data(), sizeof(o));
+        obuf_n_ = 32;
+    } else {
+        std::memcpy(obuf_.data(), rgba.data(), sizeof(rgba));
+        obuf_n_ = 64;
+    }
+    obuf_pos_ = 0;
+}
+
+void Ipu::emit_converted() {
+    const bool ofm = ofm16(opt_);
+    if (code_ == code::CSC) {
+        dec::Macroblock8 mb;
+        const u8* in = stage_[0].b;
+        std::memcpy(mb.y.data(), in, 256);
+        std::memcpy(mb.cb.data(), in + 256, 64);
+        std::memcpy(mb.cr.data(), in + 320, 64);
+        if (ofm) {
+            std::array<u16, 256> o{};
+            dec::csc_rgb16(mb, th0_, th1_, dte(opt_), o.data());
+            std::memcpy(obuf_.data(), o.data(), sizeof(o));
+            obuf_n_ = 32;
+        } else {
+            std::array<u32, 256> o{};
+            dec::csc_rgb32(mb, th0_, th1_, o.data());
+            std::memcpy(obuf_.data(), o.data(), sizeof(o));
+            obuf_n_ = 64;
+        }
+    } else {  // PACK: 256 RGBA32 pixels in
+        std::array<u32, 256> px{};
+        std::memcpy(px.data(), stage_.data(), sizeof(px));
+        if (ofm) {
+            std::array<u16, 256> o{};
+            for (u32 i = 0; i < 256; ++i) o[i] = dec::rgb32_to_rgb16(px[i], dte(opt_), i & 15u, i >> 4);
+            std::memcpy(obuf_.data(), o.data(), sizeof(o));
+            obuf_n_ = 32;
+        } else {
+            std::array<u16, 16> clut{};
+            for (u32 i = 0; i < 16; ++i) clut[i] = static_cast<u16>(vq_[2 * i] | (vq_[2 * i + 1] << 8));
+            std::array<u8, 128> o{};
+            for (u32 i = 0; i < 256; ++i)
+                o[i >> 1] = static_cast<u8>(o[i >> 1] | (dec::vq_index(px[i], clut.data()) << ((i & 1u) * 4)));
+            std::memcpy(obuf_.data(), o.data(), sizeof(o));
+            obuf_n_ = 8;
+        }
+    }
+    obuf_pos_ = 0;
 }
 
 void Ipu::run() {
@@ -630,7 +785,7 @@ void Ipu::run() {
 }
 
 Ipu::Step Ipu::step() {
-    if (out_pending_ > 0) return Step::Wait;  // a macroblock's output must drain first
+    if (obuf_n_ > 0) return Step::Wait;  // a macroblock's output must drain first
     if (phase_ == kEnd) {
         if ((code_ == code::BDEC) && next_is_start_code()) ctrl_ |= c::SCD;
         return Step::Done;
@@ -642,6 +797,13 @@ Ipu::Step Ipu::step() {
         switch (code_) {
             case code::BDEC:
                 intra_ = ((opt_ >> 27) & 1u) != 0;
+                qsc_ = (opt_ >> 16) & 0x1Fu;
+                dct_type_ = ((opt_ >> 25) & 1u) != 0;
+                if ((opt_ >> 26) & 1u) {  // DCR
+                    const s32 r = dec::dc_reset_value((ctrl_ & c::MP1) ? 0u : (ctrl_ & c::IDP_MASK) >> c::IDP_SHIFT);
+                    dc_pred_.fill(r);
+                }
+                coef_.fill(0);
                 if (intra_) {
                     cbp_ = 0x3F;
                     ctrl_ = (ctrl_ & ~c::CBP_MASK) | (cbp_ << c::CBP_SHIFT);
@@ -652,10 +814,14 @@ Ipu::Step Ipu::step() {
                     phase_ = kCbp;
                 }
                 break;
-            case code::IDEC:
+            case code::IDEC: {
                 intra_ = true;
+                qsc_ = (opt_ >> 16) & 0x1Fu;
+                const s32 r = dec::dc_reset_value((ctrl_ & c::MP1) ? 0u : (ctrl_ & c::IDP_MASK) >> c::IDP_SHIFT);
+                dc_pred_.fill(r);  // start of a slice
                 phase_ = kMbAddr;
                 break;
+            }
             default: phase_ = kMain; break;
         }
         return Step::Progress;
@@ -703,8 +869,8 @@ Ipu::Step Ipu::step() {
                 return Step::Done;
             }
             consume(len);
-            if (value == vlc::kEscape) value = 0x22;
-            else if (value == vlc::kStuffing) value = 0x23;
+            if (value == vlc::kEscape) value = 0x23;
+            else if (value == vlc::kStuffing) value = 0x22;
             result_ = (static_cast<u32>(len) << 16) | static_cast<u16>(value);
             return Step::Done;
         }
@@ -729,15 +895,14 @@ Ipu::Step Ipu::step() {
             const bool csc = code_ == code::CSC;
             const u32 in_qw = csc ? 24u : 64u;
             if (avail_bits() < 128) return Step::Wait;
-            consume(128);
+            u128& q = stage_[count_];
+            for (u32 i = 0; i < 16; ++i) {
+                q.b[i] = static_cast<u8>(peek(8));
+                consume(8);
+            }
             if (++count_ < in_qw) return Step::Progress;
             count_ = 0;
-            const bool ofm = ((opt_ >> 27) & 1u) != 0;
-            out_pending_ += csc ? (ofm ? 32u : 64u) : (ofm ? 32u : 8u);
-            if (csc)
-                STUB("ipu", "CSC output is black (colour conversion is M6)");
-            else
-                STUB("ipu", "PACK output is black (M6)");
+            emit_converted();
             if (--mbc_ == 0) phase_ = kEnd;
             return Step::Progress;
         }
@@ -762,9 +927,7 @@ Ipu::Step Ipu::step() {
                 const Step s = step_block();
                 if (s != Step::Progress || phase_ != kBlock) return s;
                 if (block_ >= 6) {
-                    out_pending_ += kBdecOutQw;
-                    ++mbs_;
-                    STUB("ipu", "BDEC output is zero (dequantisation/IDCT is M6)");
+                    emit_macroblock();
                     phase_ = kEnd;
                 }
                 return Step::Progress;
@@ -785,7 +948,13 @@ Ipu::Step Ipu::step() {
                         return Step::Progress;
                     }
                     consume(len);
-                    if (value != vlc::kEscape && value != vlc::kStuffing) phase_ = kMbType;
+                    if (value == vlc::kStuffing) return Step::Progress;
+                    if (value != 1) {  // escape or increment > 1: skipped macroblocks (H.262 7.2.1)
+                        const s32 r =
+                            dec::dc_reset_value((ctrl_ & c::MP1) ? 0u : (ctrl_ & c::IDP_MASK) >> c::IDP_SHIFT);
+                        dc_pred_.fill(r);
+                    }
+                    if (value != vlc::kEscape) phase_ = kMbType;
                     return Step::Progress;
                 }
                 case kMbType: {
@@ -804,16 +973,20 @@ Ipu::Step Ipu::step() {
                 }
                 case kQsc:
                     if (avail_bits() < 5) return Step::Wait;
+                    qsc_ = peek(5);
                     consume(5);
                     phase_ = kDct;
                     return Step::Progress;
                 case kDct:
-                    if ((opt_ >> 24) & 1u) {
+                    dct_type_ = false;
+                    if ((opt_ >> 24) & 1u) {  // DTD
                         if (avail_bits() < 1) return Step::Wait;
+                        dct_type_ = peek(1) != 0;
                         consume(1);
                     }
                     cbp_ = 0x3F;
                     ctrl_ = (ctrl_ & ~c::CBP_MASK) | (cbp_ << c::CBP_SHIFT);
+                    coef_.fill(0);
                     block_ = 0;
                     pos_ = kNewBlock;
                     phase_ = kBlock;
@@ -822,9 +995,7 @@ Ipu::Step Ipu::step() {
                     const Step s = step_block();
                     if (s != Step::Progress || phase_ != kBlock) return s;
                     if (block_ >= 6) {
-                        out_pending_ += idec_out_qw(opt_);
-                        ++mbs_;
-                        STUB("ipu", "IDEC output is black (IDCT/colour conversion is M6)");
+                        emit_macroblock();
                         phase_ = kMbAddr;
                     }
                     return Step::Progress;
@@ -833,6 +1004,14 @@ Ipu::Step Ipu::step() {
 
         default: return Step::Done;
     }
+}
+
+// Stores one coefficient (natural order via the scan in force) and advances.
+void Ipu::put_level(s32 level, u32 run) {
+    const bool alt = (ctrl_ & c::AS) != 0 && (ctrl_ & c::MP1) == 0;
+    const u32 n = pos_ + run;
+    coef_[block_ * 64 + (alt ? dec::kAlternate[n] : dec::kZigzag[n])] = static_cast<s16>(level);
+    pos_ = n + 1;
 }
 
 // One element of the current block: the DC term, one AC coefficient, or the
@@ -855,9 +1034,20 @@ Ipu::Step Ipu::step_block() {
                 error("dct_dc_size: no code matches");
                 return Step::Progress;
             }
-            const u32 total = len + static_cast<u32>(value);  // size bits of dc_differential
+            const u32 size = static_cast<u32>(value);
+            const u32 total = len + size;  // + dct_dc_differential
             if (avail_bits() < total) return Step::Wait;
+            // H.262 7.2.1: differential -> dct_diff, added to the predictor.
+            s32 diff = 0;
+            if (size > 0) {
+                const s32 d = static_cast<s32>(peek(total) & ((1u << size) - 1u));
+                const s32 half = 1 << (size - 1);
+                diff = d >= half ? d : d + 1 - 2 * half;
+            }
             consume(total);
+            s32& pred = dc_pred_[cc_of(block_)];
+            pred += diff;
+            coef_[block_ * 64] = static_cast<s16>(pred);
             pos_ = 1;
             first_ = false;
         } else {
@@ -868,9 +1058,11 @@ Ipu::Step Ipu::step_block() {
     }
 
     u32 run = 0;
+    s32 level = 0;
     if (first_ && avail_bits() >= 1 && peek(1) == 1) {
         // Non-intra first coefficient: "1s" = run 0, level +-1.
         if (avail_bits() < 2) return Step::Wait;
+        level = (peek(2) & 1u) ? -1 : 1;
         consume(2);
     } else {
         if (first_ && avail_bits() < 1) return Step::Wait;
@@ -890,23 +1082,37 @@ Ipu::Step Ipu::step_block() {
         if (value == vlc::kEscape) {
             u32 total = 0;
             if (mp1) {
-                total = len + 14u;  // 6-bit run + 8-bit level
+                // ISO/IEC 11172-2 escape (TODO(verify), not an allowed
+                // source): 6-bit run, 8-bit level; 0x00 / 0x80 announce a
+                // second byte (+128..+255 / -256..-129).
+                total = len + 14u;
                 if (avail_bits() < total) return Step::Wait;
                 const u32 bits = peek(total);
                 const u32 lev8 = bits & 0xFFu;
                 run = (bits >> 8) & 0x3Fu;
-                if (lev8 == 0 || lev8 == 0x80) total += 8;  // 16-bit level form
-                if (avail_bits() < total) return Step::Wait;
+                if (lev8 == 0 || lev8 == 0x80) {
+                    total += 8;
+                    if (avail_bits() < total) return Step::Wait;
+                    const s32 next = static_cast<s32>(peek(total) & 0xFFu);
+                    level = lev8 == 0 ? next : next - 256;
+                } else {
+                    level = static_cast<s8>(static_cast<u8>(lev8));
+                }
             } else {
-                total = len + 18u;  // 6-bit run + 12-bit level
+                total = len + 18u;  // 6-bit run + 12-bit signed_level (B.16)
                 if (avail_bits() < total) return Step::Wait;
-                run = (peek(total) >> 12) & 0x3Fu;
+                const u32 bits = peek(total);
+                run = (bits >> 12) & 0x3Fu;
+                const u32 l12 = bits & 0xFFFu;
+                level = static_cast<s32>(l12 & 0x800u ? l12 | 0xFFFFF000u : l12);
             }
             consume(total);
         } else {
             run = static_cast<u32>(value) & 0xFFu;
             const u32 total = len + 1u;  // + sign
             if (avail_bits() < total) return Step::Wait;
+            const s32 mag = (value >> 8) & 0xFF;
+            level = (peek(total) & 1u) ? -mag : mag;
             consume(total);
         }
     }
@@ -915,7 +1121,7 @@ Ipu::Step Ipu::step_block() {
         error("DCT run past coefficient 63");
         return Step::Progress;
     }
-    pos_ += run + 1;
+    put_level(level, run);
     return Step::Progress;
 }
 
@@ -1072,10 +1278,11 @@ void Ipu::write128(u32 addr, const u128& v) {
 // --- save state -------------------------------------------------------------------------
 
 void Ipu::serialize(Stream& s) {
-    if (!s.section_begin("IPU ", 1)) return;
+    if (!s.section_begin("IPU ", 2)) return;
     s.value(ctrl_);
     s.value(result_);
-    u8 f = static_cast<u8>((busy_ ? 1 : 0) | (cmd_seen_ ? 2 : 0) | (intra_ ? 4 : 0) | (first_ ? 8 : 0));
+    u8 f = static_cast<u8>((busy_ ? 1 : 0) | (cmd_seen_ ? 2 : 0) | (intra_ ? 4 : 0) | (first_ ? 8 : 0) |
+                           (dct_type_ ? 16 : 0));
     s.value(f);
     for (u128& q : in_) s.quad(q);
     s.value(in_head_);
@@ -1086,7 +1293,9 @@ void Ipu::serialize(Stream& s) {
     for (u128& q : out_) s.quad(q);
     s.value(out_head_);
     s.value(out_n_);
-    s.value(out_pending_);
+    for (u128& q : obuf_) s.quad(q);
+    s.value(obuf_pos_);
+    s.value(obuf_n_);
     s.value(code_);
     s.value(opt_);
     s.value(phase_);
@@ -1095,6 +1304,10 @@ void Ipu::serialize(Stream& s) {
     s.value(block_);
     s.value(cbp_);
     s.value(pos_);
+    s.value(qsc_);
+    for (s16& v : coef_) s.value(v);
+    for (s32& v : dc_pred_) s.value(v);
+    for (u128& q : stage_) s.quad(q);
     for (auto& m : iq_) s.bytes(m.data(), m.size());
     s.bytes(vq_.data(), vq_.size());
     s.value(th0_);
@@ -1107,6 +1320,7 @@ void Ipu::serialize(Stream& s) {
         cmd_seen_ = (f & 2) != 0;
         intra_ = (f & 4) != 0;
         first_ = (f & 8) != 0;
+        dct_type_ = (f & 16) != 0;
         // Corrupt values never index out of range.
         in_head_ %= kFifoQw;
         out_head_ %= kFifoQw;
@@ -1116,7 +1330,11 @@ void Ipu::serialize(Stream& s) {
         if (bp_ > 255) bp_ = 0;
         code_ &= 0xFu;
         if (block_ > 6) block_ = 6;
-        if (count_ > 64) count_ = 0;
+        if (count_ >= 64) count_ = 0;
+        if (obuf_n_ > obuf_.size()) obuf_n_ = 0;
+        if (obuf_pos_ > obuf_n_) obuf_pos_ = obuf_n_;
+        if (pos_ > 63 && pos_ != kNewBlock) pos_ = kNewBlock;
+        qsc_ &= 0x1Fu;
         in_run_ = false;
     }
 }

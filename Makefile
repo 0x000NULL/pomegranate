@@ -10,8 +10,10 @@
 #   make regress  replay tests/regress/* and diff frame hashes
 #   make mips     rebuild tests/mips/bin/* in the ps2dev container
 #   make image    (re)build the ps2emu-build docker image
+#   make win      Windows ps2emu.exe (mingw-w64 + SDL2 window) in the `win`
+#                 container -> runs/win/ (exe + SDL2.dll + libwinpthread-1.dll)
 
-.PHONY: all configure build check test info run1 run2 regress mips image clean shell
+.PHONY: all configure build check test info run1 run2 regress mips image clean shell win
 
 ifeq ($(PS2EMU_IN_CONTAINER),)
 # ---------------------------------------------------------------- host side
@@ -24,6 +26,8 @@ image:
 	$(COMPOSE) build build
 shell:
 	$(COMPOSE) run --rm build bash
+win:
+	$(COMPOSE) run --rm win make win
 else
 # ----------------------------------------------------------- container side
 BUILD_DIR ?= build
@@ -77,4 +81,17 @@ regress: build
 
 clean:
 	rm -rf $(REL) $(CHK)
+
+# Only in the `win` container (docker/win.Dockerfile): cross-build the SDL
+# frontend and stage everything the exe needs to run on the host.
+WIN := $(BUILD_DIR)/win
+MINGW_SYSROOT := /usr/x86_64-w64-mingw32
+win:
+	cmake --preset win -B $(WIN)
+	ninja -C $(WIN) ps2emu
+	mkdir -p runs/win
+	cp $(WIN)/ps2emu.exe /opt/sdl2/bin/SDL2.dll runs/win/
+	cp "$$(x86_64-w64-mingw32-g++-posix -print-file-name=libwinpthread-1.dll)" runs/win/ 2>/dev/null || \
+	  cp $(MINGW_SYSROOT)/lib/libwinpthread-1.dll runs/win/
+	x86_64-w64-mingw32-objdump -p runs/win/ps2emu.exe | grep "DLL Name"
 endif

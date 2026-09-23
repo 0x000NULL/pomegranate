@@ -1,8 +1,9 @@
-// IPU (lane I, M5): registers, the bit reader (FDEC/BP/TOP across FIFO
-// refills), BCLR, VDEC per table, SETIQ, CSC/PACK/BDEC/IDEC output sizes and
-// exact bit consumption on hand-assembled MPEG-2 macroblocks, the VLC tables'
-// prefix-code properties, DMA ch4 -> IPU -> ch3 through a real EeDmac, and a
-// save/load round trip mid-command.
+// IPU (lane I, M5/M6): registers, the bit reader (FDEC/BP/TOP across FIFO
+// refills), BCLR, VDEC per table, SETIQ, CSC/PACK/BDEC/IDEC output sizes,
+// exact bit consumption and reconstructed output (RAW16 / RGB32 / RGB16 /
+// INDX4, hand-computed) on hand-assembled MPEG-2 macroblocks, the VLC
+// tables' prefix-code properties, DMA ch4 -> IPU -> ch3 through a real
+// EeDmac, and a save/load round trip mid-command.
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
 #include <doctest.h>
 
@@ -63,16 +64,25 @@ struct Fix {
     void feed(const std::vector<u128>& q) {
         for (const u128& v : q) ipu.write128(regs::IN_FIFO, v);
     }
-    /// Drains the output FIFO through 0x10007000; returns quadwords read.
+    /// Drains the output FIFO through 0x10007000; returns quadwords read
+    /// (appended to `got`).
+    std::vector<u128> got;
     size_t drain() {
         size_t n = 0;
         while (ipu.out_count() > 0) {
             u128 v;
             ipu.read128(regs::OUT_FIFO, v);
+            got.push_back(v);
             ++n;
         }
         return n;
     }
+    s16 raw16(size_t i) const {
+        s16 v;
+        std::memcpy(&v, reinterpret_cast<const u8*>(got.data()) + i * 2, 2);
+        return v;
+    }
+    u32 word(size_t i) const { return got[i / 4].w[i % 4]; }
     /// Feeds `q` through the DmaSink as space allows, draining output as it
     /// appears; returns the output quadwords.
     size_t pump(const std::vector<u128>& q) {
@@ -228,7 +238,7 @@ TEST_CASE("IPU: VDEC decodes each table and returns (length << 16) | value") {
         return f.ipu.read32(regs::CMD);
     };
     CHECK(vdec(0) == ((11u << 16) | 33u));
-    CHECK(vdec(0) == ((11u << 16) | 0x22u));
+    CHECK(vdec(0) == ((11u << 16) | 0x23u));  // escape (libmpeg: 0x23 adds 33)
     CHECK(vdec(1) == ((3u << 16) | 0x08u));
     CHECK(vdec(2) == ((11u << 16) | 0xFFF5u));  // -11
     CHECK(vdec(3, 5) == ((2u << 16) | 0xFFFFu));  // FB skips "01001"
@@ -289,7 +299,7 @@ TEST_CASE("IPU: CSC and PACK consume and emit whole macroblocks") {
     CHECK(f.ipu.avail_bits() == 0);
 }
 
-TEST_CASE("IPU: BDEC intra consumes a hand-assembled macroblock exactly and emits 48 zero quadwords") {
+TEST_CASE("IPU: BDEC intra consumes a hand-assembled macroblock exactly and emits its RAW16 samples") {
     Fix f;
     Bits b;
     b.put("101");  // skipped by FB = 3
@@ -302,16 +312,18 @@ TEST_CASE("IPU: BDEC intra consumes a hand-assembled macroblock exactly and emit
     CHECK(((f.ipu.read32(regs::CTRL) & regs::ctrl::CBP_MASK) >> regs::ctrl::CBP_SHIFT) == 0x3Fu);
     CHECK(f.top() == 0xDEADBEEFu);  // parse already done
     CHECK((f.ipu.read32(regs::BP) & 0x7Fu) == 3u + kIntraMbBits);
-    size_t out = 0;
-    bool zero = true;
-    while (f.ipu.out_count() > 0) {
-        u128 v;
-        f.ipu.read128(regs::OUT_FIFO, v);
-        zero = zero && v.d[0] == 0 && v.d[1] == 0;
-        ++out;
-    }
-    CHECK(out == 48u);
-    CHECK(zero);
+    CHECK(f.drain() == 48u);
+    // Predictors start at 128 (IDP 0); luma diffs +3 accumulate across the
+    // four Y blocks, chroma +1 each. The IQ matrices are still zero, so the
+    // AC terms dequantise to 0: flat blocks of DC/8 (mismatch control's
+    // F[7][7] = 1 moves no sample by 0.5).
+    for (unsigned y = 0; y < 16; ++y)
+        for (unsigned x = 0; x < 16; ++x) {
+            const s16 want = static_cast<s16>(131 + 3 * ((y >= 8 ? 2 : 0) + (x >= 8 ? 1 : 0)));
+            INFO("Y " << x << "," << y);
+            CHECK(f.raw16(y * 16 + x) == want);
+        }
+    for (unsigned i = 256; i < 384; ++i) CHECK(f.raw16(i) == 129);
     CHECK(!f.ipu.busy());
     CHECK(f.intc.pending(ee::intc::IPU));
     CHECK((f.ipu.read32(regs::CTRL) & regs::ctrl::ECD) == 0);
@@ -452,9 +464,11 @@ TEST_CASE("IPU: toIPU (ch4) feeds BDEC, fromIPU (ch3) drains its output to RAM")
     CHECK(!f.str(ee::dmac::CH_FROM_IPU));
     CHECK((f.dmac.stat() & (ee::dmac::stat::CIS_TO_IPU | ee::dmac::stat::CIS_FROM_IPU)) ==
           (ee::dmac::stat::CIS_TO_IPU | ee::dmac::stat::CIS_FROM_IPU));
-    bool zero = true;
-    for (u32 i = 0; i < 48 * 16; ++i) zero = zero && f.ee.ram[0x4000 + i] == 0;
-    CHECK(zero);
+    s16 first, last;
+    std::memcpy(&first, f.ee.ram + 0x4000, 2);
+    std::memcpy(&last, f.ee.ram + 0x4000 + 48 * 16 - 2, 2);
+    CHECK(first == 131);
+    CHECK(last == 129);
     CHECK(f.ee.ram[0x4000 + 48 * 16] == 0xFF);  // nothing past QWC
     CHECK(f.dmac.read32(ee::dmac::FROM_IPU_BASE + ee::dmac::MADR) == 0x4000u + 48 * 16);
     CHECK(!f.ipu.busy());
@@ -509,4 +523,151 @@ TEST_CASE("IPU: save/load round trip mid-command") {
     CHECK(a.top() == 0x55AA55AAu);
     CHECK(b.top() == 0x55AA55AAu);
     CHECK(!b.ipu.busy());
+}
+
+// --- M6: reconstructed output ----------------------------------------------------------
+
+namespace {
+
+/// One intra macroblock with DC only: Y 81, Cb 90, Cr 240 (BT.601 red) from
+/// predictors at 128. Y0 size 6 "11110" + "010000" (16 -> -47), Y1-Y3 size 0,
+/// Cb size 6 "111110" + "011001" (25 -> -38), Cr size 7 "1111110" +
+/// "1110000" (+112); every block ends with EOB "10" (B.14).
+void red_mb_blocks(Bits& b) {
+    b.put("11110 010000 10");
+    for (int i = 0; i < 3; ++i) b.put("100 10");
+    b.put("111110 011001 10");
+    b.put("1111110 1110000 10");
+}
+
+void start_code(Bits& b) {
+    while (b.n & 7u) b.put("0");
+    b.put(0x000001B3u, 32);
+}
+
+}  // namespace
+
+TEST_CASE("IPU: IDEC of a flat-colour macroblock gives the expected RGB32 / RGB16 / SGN colour") {
+    struct Case {
+        u32 opt;
+        u32 qw;
+        u32 word;  // expected 32-bit output word
+    };
+    const Case cases[] = {
+        {0u, 64u, 0x800000FEu},                           // RGB32: (254, 0, 0), alpha 0x80
+        {1u << 27, 32u, 0x801F801Fu},                     // RGB16: 31 | A
+        {(1u << 27) | (1u << 26), 32u, 0x801F801Fu},      // RGB16 dithered: 254-4 >> 3 = 31, 0+3 >> 3 = 0
+        {1u << 25, 64u, 0x8080807Eu},                     // SGN: 254-128, 0-128 wrapping
+    };
+    for (const Case& k : cases) {
+        Fix f;
+        Bits b;
+        b.put("1 1");  // MBAI 1, intra
+        red_mb_blocks(b);
+        start_code(b);
+        f.feed(b.qws());
+        f.cmd(ps2::ipu::code::IDEC, k.opt | (1u << 16));
+        f.drain();
+        INFO("opt " << k.opt);
+        REQUIRE(f.got.size() == k.qw);
+        bool all = true;
+        for (size_t i = 0; i < k.qw * 4; ++i) all = all && f.word(i) == k.word;
+        CHECK(all);
+        CHECK(!f.ipu.busy());
+        CHECK((f.ipu.read32(regs::CTRL) & regs::ctrl::SCD) != 0);
+    }
+}
+
+TEST_CASE("IPU: BDEC field DCT (DT) interleaves luma rows; DC predictors carry until DCR") {
+    Fix f;
+    Bits b;
+    intra_mb_b14(b);
+    intra_mb_b14(b);
+    intra_mb_b14(b);
+    b.put(0x12345678u, 32);
+    f.feed(b.qws());
+    f.cmd(ps2::ipu::code::BDEC, (1u << 27) | (1u << 25) | (1u << 26));  // MBI, DT, DCR
+    f.drain();
+    REQUIRE(f.got.size() == 48u);
+    // Even rows: blocks 0/1 (131 / 134); odd rows: blocks 2/3 (137 / 140).
+    for (unsigned y = 0; y < 16; ++y)
+        for (unsigned x = 0; x < 16; ++x) {
+            const s16 want = static_cast<s16>(131 + 3 * ((y & 1u) ? 2 : 0) + 3 * (x >= 8 ? 1 : 0));
+            INFO(x << "," << y);
+            CHECK(f.raw16(y * 16 + x) == want);
+        }
+    // No DCR: the predictors continue (Y 140 + 3, Cb/Cr 129 + 1).
+    f.got.clear();
+    f.cmd(ps2::ipu::code::BDEC, 1u << 27);
+    f.drain();
+    REQUIRE(f.got.size() == 48u);
+    CHECK(f.raw16(0) == 143);
+    CHECK(f.raw16(255) == 152);
+    CHECK(f.raw16(256) == 130);
+    // DCR: back to 128 + 3.
+    f.got.clear();
+    f.cmd(ps2::ipu::code::BDEC, (1u << 27) | (1u << 26));
+    f.drain();
+    REQUIRE(f.got.size() == 48u);
+    CHECK(f.raw16(0) == 131);
+    CHECK(f.top() == 0x12345678u);
+}
+
+TEST_CASE("IPU: BDEC non-intra dequantises with the non-intra matrix and QSC") {
+    Fix f;
+    std::vector<u128> iq(4);
+    for (auto& q : iq)
+        for (u8& x : q.b) x = 16;
+    f.feed(iq);
+    f.cmd(ps2::ipu::code::SETIQ, 1u << 27);
+    REQUIRE(!f.ipu.busy());
+    Bits b;
+    b.put("1010");  // CBP 32: block 0 only
+    b.put("1 0");   // first coefficient: run 0, level +1
+    b.put("10");    // EOB
+    b.put(0xCAFEBABEu, 32);
+    f.feed(b.qws());
+    f.cmd(ps2::ipu::code::BDEC, 2u << 16);  // non-intra, QSC 2 (linear: 4)
+    f.drain();
+    REQUIRE(f.got.size() == 48u);
+    // F[0][0] = ((2 + 1) * 16 * 4) / 32 = 6, mismatch control F[7][7] = 1:
+    // 0.75 +- 0.24 everywhere in block 0 -> 1; every other sample 0.
+    for (unsigned i = 0; i < 384; ++i) {
+        const bool in_y0 = i < 256 && (i % 16) < 8 && (i / 16) < 8;
+        INFO(i);
+        CHECK(f.raw16(i) == (in_y0 ? 1 : 0));
+    }
+    CHECK(f.top() == 0xCAFEBABEu);
+}
+
+TEST_CASE("IPU: CSC converts RAW8 input; PACK converts RGB32 to INDX4 through the SETVQ CLUT") {
+    Fix f;
+    std::vector<u128> raw(24);
+    u8* p = raw[0].b;
+    std::memset(p, 81, 256);
+    std::memset(p + 256, 90, 64);
+    std::memset(p + 320, 240, 64);
+    f.cmd(ps2::ipu::code::CSC, 1);
+    f.pump(raw);
+    REQUIRE(f.got.size() == 64u);
+    bool all = true;
+    for (size_t i = 0; i < 256; ++i) all = all && f.word(i) == 0x800000FEu;
+    CHECK(all);
+
+    // SETVQ: entry 1 = red (0x001F), the rest black.
+    std::vector<u128> vq(2);
+    vq[0].b[2] = 0x1F;
+    f.feed(vq);
+    f.cmd(ps2::ipu::code::SETVQ, 0);
+    REQUIRE(!f.ipu.busy());
+    std::vector<u128> px(64);
+    for (u32 i = 0; i < 256; ++i) px[i / 4].w[i % 4] = (i & 1u) ? 0x80000000u : 0x800000FFu;
+    f.got.clear();
+    f.cmd(ps2::ipu::code::PACK, 1);  // INDX4
+    f.pump(px);
+    REQUIRE(f.got.size() == 8u);
+    all = true;
+    for (const u128& q : f.got)
+        for (u8 x : q.b) all = all && x == 0x01;  // even pixel red -> 1 (low nibble), odd black -> 0
+    CHECK(all);
 }

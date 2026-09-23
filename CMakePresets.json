@@ -33,10 +33,26 @@
         "CMAKE_C_COMPILER_LAUNCHER": "ccache",
         "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"
       }
+    },
+    {
+      "name": "win",
+      "displayName": "Windows x64 (mingw-w64 cross, -O2, SDL2 window)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/win",
+      "toolchainFile": "${sourceDir}/cmake/mingw-w64.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_FLAGS_RELEASE": "-O2 -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG",
+        "CMAKE_C_COMPILER_LAUNCHER": "ccache",
+        "CMAKE_CXX_COMPILER_LAUNCHER": "ccache",
+        "PS2EMU_SDL": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "release", "configurePreset": "release" },
-    { "name": "check", "configurePreset": "check" }
+    { "name": "check", "configurePreset": "check" },
+    { "name": "win", "configurePreset": "win" }
   ]
 }

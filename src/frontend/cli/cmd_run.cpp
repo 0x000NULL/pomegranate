@@ -108,54 +108,6 @@ int host_error(const char* what, const std::string& detail) {
     return kHostError;
 }
 
-/// What the disc tells us before the ELF runs.
-struct Boot {
-    std::string boot2;    // "cdrom0:\SLUS_206.66;1" (argv[0])
-    std::string boot_id;  // "SLUS-20666"
-    std::string vmode;    // "NTSC" / "PAL" / ""
-    std::vector<u8> elf;
-};
-
-/// image -> ISO9660 -> SYSTEM.CNF -> boot ELF. `boot.elf` is left alone
-/// when `want_elf` is false (a --boot-elf override supplies it).
-bool boot_from_image(const std::string& path, bool want_elf, Boot& boot, std::string* err) {
-    auto dev = disc::open_image(path, err);
-    if (!dev) return false;
-    disc::Iso9660 iso;
-    if (!iso.open(*dev, err)) return false;
-    const disc::DirEntry* cnf = iso.find("SYSTEM.CNF");
-    if (!cnf) {
-        *err = "no SYSTEM.CNF on the disc";
-        return false;
-    }
-    std::vector<u8> cnf_bytes;
-    if (!iso.read_file(*cnf, cnf_bytes)) {
-        *err = "SYSTEM.CNF unreadable";
-        return false;
-    }
-    disc::SystemCnf sc;
-    if (!disc::SystemCnf::parse(std::string_view(reinterpret_cast<const char*>(cnf_bytes.data()), cnf_bytes.size()),
-                                sc)) {
-        *err = "SYSTEM.CNF has no BOOT2 line";
-        return false;
-    }
-    boot.boot2 = sc.boot2;
-    boot.boot_id = sc.boot_id();
-    boot.vmode = sc.vmode;
-    if (!want_elf) return true;
-    const disc::DirEntry* e = iso.find(sc.boot_path());
-    if (!e) e = iso.find(sc.boot2);
-    if (!e) {
-        *err = "boot ELF not found on the disc: " + sc.boot2;
-        return false;
-    }
-    if (!iso.read_file(*e, boot.elf)) {
-        *err = "boot ELF unreadable: " + sc.boot2;
-        return false;
-    }
-    return true;
-}
-
 /// Sum of the Cat::iop_import entries whose name contains `tag`.
 u64 import_count(const char* tag) {
     u64 n = 0;
@@ -173,12 +125,6 @@ void print_indented(FILE* f, const std::string& text) {
         std::fprintf(f, "  %.*s\n", static_cast<int>(nl - pos), text.c_str() + pos);
         pos = nl + 1;
     }
-}
-
-bool is_pal(const std::string& vmode) {
-    if (vmode.size() != 3) return false;
-    return (vmode[0] == 'P' || vmode[0] == 'p') && (vmode[1] == 'A' || vmode[1] == 'a') &&
-           (vmode[2] == 'L' || vmode[2] == 'l');
 }
 
 }  // namespace
@@ -236,10 +182,10 @@ int cmd_run(int argc, char** argv) {
     }
 
     // --- boot -----------------------------------------------------------------
-    Boot boot;
+    cli::Boot boot;
     std::string err;
     if (!opt.image.empty()) {
-        if (!boot_from_image(opt.image, opt.boot_elf.empty(), boot, &err)) return host_error(opt.image.c_str(), err);
+        if (!cli::boot_from_image(opt.image, opt.boot_elf.empty(), boot, &err)) return host_error(opt.image.c_str(), err);
     }
     if (!opt.boot_elf.empty()) {
         if (!cli::read_whole_file(opt.boot_elf, boot.elf)) return host_error("cannot read", opt.boot_elf);
@@ -247,7 +193,7 @@ int cmd_run(int argc, char** argv) {
     }
 
     MachineConfig cfg;
-    cfg.region = is_pal(boot.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
+    cfg.region = cli::is_pal(boot.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
     cfg.stop_on_unimpl = opt.stop_on_unimpl;
     cfg.libc_fio_hook = false;
     Machine m(cfg);

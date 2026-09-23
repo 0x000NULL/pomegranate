@@ -1,0 +1,8 @@
+-- TEST BEGIN
+sio2man: loaded, result 0
+mcman: loaded, result 0
+mcserv: loaded, result 0
+mcInit ok
+slot 0: call 0, result -11, type 0, free 0, formatted 0 (no card)
+slot 1: call 0, result -11, type 0, free 0, formatted 0 (no card)
+-- TEST END

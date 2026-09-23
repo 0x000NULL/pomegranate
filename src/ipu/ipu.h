@@ -1,17 +1,23 @@
-// IPU - the EE's MPEG-1/MPEG-2 macroblock decoder (lane I, M5).
+// IPU - the EE's MPEG-1/MPEG-2 macroblock decoder (lane I, M5 protocol, M6
+// pixels).
 //
-// Source: ps2tek "Image Processing Unit (IPU)" (registers IPU_CMD/CTRL/BP/
-// TOP, commands BCLR/IDEC/BDEC/VDEC/FDEC/SETIQ/SETVQ/CSC/PACK/SETTH) plus
-// general knowledge of the public MPEG-2 video syntax (ISO/IEC 13818-2 annex
-// B VLC tables) for the bits the IPU must consume. Everything ps2tek does not
-// state is a TODO(verify) choice, listed in ipu.cpp's file comment.
+// Sources: ps2tek "Image Processing Unit (IPU)" (registers IPU_CMD/CTRL/BP/
+// TOP, commands BCLR/IDEC/BDEC/VDEC/FDEC/SETIQ/SETVQ/CSC/PACK/SETTH and their
+// option bits), ITU-T H.262 | ISO/IEC 13818-2 (allowed from M6, DECISIONS
+// #57: 6.2.5-6.2.6 macroblock/block syntax, 7.2-7.5 VLD, inverse scan,
+// inverse quantisation, IDCT, annex B VLC tables - every table checked
+// against the 2000 edition), and ps2sdk ee/mpeg (libmpeg) for the data
+// layouts real software relies on. Everything else is a TODO(verify) choice,
+// listed in ipu.cpp's file comment and ipu_decode.h.
 //
-// M5 scope (PS2EMU_PROMPT.md 4.8): protocol-honest. Every command consumes
-// exactly the bits the MPEG syntax says it does (so IPU_BP/IPU_TOP and the
-// next command see the right bit position), produces correctly sized output
-// in the output FIFO, sets BUSY while it runs and raises INTC IPU when it
-// ends. Pixel reconstruction (dequantisation, IDCT, colour conversion) is M6:
-// every output quadword is zero (black), counted as STUB("ipu", ...).
+// Every command consumes exactly the bits the MPEG syntax says it does (so
+// IPU_BP/IPU_TOP and the next command see the right bit position), sets BUSY
+// while it runs and raises INTC IPU when it ends. IDEC/BDEC keep the parsed
+// coefficients of the current macroblock (6 x 64, natural order) and the
+// three intra DC predictors; at the macroblock's end they dequantise, IDCT
+// and emit RAW16 (BDEC) or colour-converted RGB32/RGB16 (IDEC) into an
+// output buffer that drains through the 8-quadword output FIFO. CSC and PACK
+// stage one macroblock of input and convert it (ipu_decode.h).
 //
 // Data paths:
 //   input  = 8-quadword FIFO fed by toIPU DMA (channel 4, this is its
@@ -20,7 +26,8 @@
 //            behind it a 2-quadword internal buffer (IPU_BP.FP) that the bit
 //            reader works on (IPU_BP.BP = bit position in its first quadword).
 //   output = 8-quadword FIFO drained by fromIPU DMA (channel 3, this is its
-//            DmaSource) and by 128-bit loads from 0x10007000.
+//            DmaSource) and by 128-bit loads from 0x10007000; behind it the
+//            current macroblock's output buffer (<= 64 quadwords).
 // Commands run synchronously whenever they can make progress (a command
 // write, input arriving, output drained); a command waiting for input bits
 // or output space stays BUSY, deterministically, until the data moves.
@@ -58,8 +65,9 @@ inline constexpr u32 SETTH = 9;
 }  // namespace code
 
 /// The MPEG VLC tables the IPU decodes (exposed for the unit tests'
-/// prefix-code checks). Every table is TODO(verify) (typed from general
-/// knowledge of ISO/IEC 13818-2 annex B, no reference implementation read).
+/// prefix-code checks). Checked entry by entry against ITU-T H.262 (2000)
+/// annex B; only the MPEG-1 entries (macroblock stuffing, D-picture type)
+/// stay TODO(verify).
 namespace vlc {
 struct Code {
     const char* bits;  ///< '0'/'1', spaces ignored; DCT tables exclude the sign bit
@@ -127,7 +135,7 @@ public:
     u64 commands(unsigned c) const { return c < 16 ? cmds_[c] : 0; }
     u64 macroblocks() const { return mbs_; }
 
-    void serialize(Stream& s);  ///< "IPU " v1
+    void serialize(Stream& s);  ///< "IPU " v2
 
 private:
     enum class Step : u8 { Wait, Progress, Done };
@@ -149,6 +157,12 @@ private:
     void finish();
     void error(const char* what);
     void flush_output();
+    /// Dequantise + IDCT the current macroblock and queue its output (BDEC
+    /// RAW16, IDEC RGB32/RGB16) in obuf_.
+    void emit_macroblock();
+    /// CSC/PACK: convert the staged input macroblock into obuf_.
+    void emit_converted();
+    void put_level(s32 level, u32 run);
     void kick_dmac(bool in_space_before);
 
     ee::Intc& intc_;
@@ -167,10 +181,11 @@ private:
     u32 fp_ = 0;
     u32 bp_ = 0;
 
-    // Output side: FIFO + zero quadwords the current command still owes.
+    // Output side: FIFO + the current macroblock's output not yet in it.
     std::array<u128, kFifoQw> out_{};
     u32 out_head_ = 0, out_n_ = 0;
-    u32 out_pending_ = 0;
+    std::array<u128, 64> obuf_{};
+    u32 obuf_pos_ = 0, obuf_n_ = 0;
 
     // Command in progress.
     u32 code_ = 0, opt_ = 0;
@@ -182,8 +197,17 @@ private:
     u32 pos_ = 0;     ///< coefficient index inside the block
     bool intra_ = false;
     bool first_ = false;  ///< non-intra: the next coefficient is the block's first
+    bool dct_type_ = false;  ///< field DCT (BDEC DT, IDEC dct_type)
+    u32 qsc_ = 0;            ///< quantiser_scale_code in force
 
-    // Tables (M6 uses them; stored now so the state is complete).
+    // IDEC/BDEC macroblock: QF per block in natural order, DC predictors
+    // per colour component (Y, Cb, Cr).
+    std::array<s16, 6 * 64> coef_{};
+    std::array<s32, 3> dc_pred_{};
+    // CSC/PACK: the input quadwords of the current macroblock.
+    std::array<u128, 64> stage_{};
+
+    // Tables: IQ matrices as sent (zigzag order), VQ CLUT bytes, thresholds.
     std::array<std::array<u8, 64>, 2> iq_{};
     std::array<u8, 32> vq_{};
     u32 th0_ = 0, th1_ = 0;

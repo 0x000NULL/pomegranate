@@ -29,3 +29,7 @@ ee_handlers.elf
 ee_sif_rpc.elf
 # M5: VU0 micro mode (VCALLMS/VCALLMSR, interlock, FBRST, VU1 register window)
 ee_vu0_micro.elf
+# M6: pad / memory card through ps2sdk sio2man+padman / mcman+mcserv (lane P), IPU IDEC/BDEC/CSC (lane I)
+ee_pad_read.elf input=ee_pad_read.input
+ee_mc_nocard.elf
+ee_ipu_idec.elf

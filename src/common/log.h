@@ -64,7 +64,13 @@ public:
     /// The clock source for timestamps; set once by the machine.
     void set_clock(const Cycles* now) { now_ = now; }
 
+#ifdef __MINGW32__
+    // mingw's `printf` archetype is msvcrt's (no %zu/%llu); the Windows build
+    // uses the C99 stdio (__USE_MINGW_ANSI_STDIO), which is gnu_printf.
+    __attribute__((format(gnu_printf, 3, 4))) void printf(LogCh ch, const char* fmt, ...);
+#else
     __attribute__((format(printf, 3, 4))) void printf(LogCh ch, const char* fmt, ...);
+#endif
     void vprintf(LogCh ch, const char* fmt, va_list ap);
 
 private:

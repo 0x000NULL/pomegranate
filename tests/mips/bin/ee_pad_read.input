@@ -1,0 +1,14 @@
+# Pad script for ee_pad_read.elf (common/input.h grammar: <frame> <port> <state>).
+# Frames 0-299: both pads released, sticks centred (setup + analog switch).
+# Frame 300: SELECT on port 0 is the program's sync marker (its line f0);
+# then one new state per frame, printed as f1..f7.
+300 0 select
+301 0 cross
+302 0 cross+up+lx=0
+302 1 square
+303 0 circle+lx=255+ly=0
+304 0 square+rx=17+ry=34
+305 0 triangle+l1+r1
+305 1 none
+306 0 start+l2+r2+lx=64+ly=192
+307 0 none

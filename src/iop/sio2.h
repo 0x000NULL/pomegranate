@@ -3,17 +3,32 @@
 // (out), INTC line SIO2 (17).
 //
 // Transfer model: the driver (sio2man, LLE from the game disc) queues up to
-// 16 command descriptors in SEND3 (port, TX/RX byte counts), pushes the
-// command bytes through FIFO_IN or ch11, then writes CTRL.START. The
-// controller walks the queue: for each descriptor it takes TX bytes of
-// input, hands them to the peripheral on that port (ports 0/1 = controller
-// ports, 2/3 = memory card slots, ps2sdk sio2man's convention), and appends
-// the reply to the output FIFO, which FIFO_OUT / ch12 drain. RECV1..3 report
-// presence per the last command (iop_regs.h sio2::recv1).
+// 16 command descriptors in SEND3 (port, TX/RX byte counts, DMA flags; a
+// zero word ends the queue), pushes the command bytes through FIFO_IN or
+// ch11, then writes CTRL.START. The controller walks the queue: for each
+// descriptor it takes TX bytes of input, hands them to the peripheral on
+// that port (ports 0/1 = controller ports, 2/3 = memory card slots, ps2sdk
+// sio2man's convention), and appends RX bytes of reply to the output FIFO,
+// which FIFO_OUT drains, or - for RX_DMA descriptors - to the ch12 buffer.
+// RECV1 reports per queued command whether anything answered
+// (iop_regs.h sio2::recv1).
+//
+// DMA: ps2sdk sio2man starts ch11/ch12 (slice mode, one block per queued
+// command: mcman uses 0x90-byte blocks) before CTRL.START, and the IOP DMAC
+// moves the data later. A transfer whose descriptors need ch11 input waits
+// for it; one with RX_DMA descriptors completes when ch12 has drained the
+// replies, block k holding the k-th RX_DMA descriptor's reply. Our IOP DMAC
+// is not paced by device requests, so ch12 can run before CTRL.START when
+// the driver thread is delayed between sceStartDMA and START; the SIO2 then
+// runs the queue for that ch12 request (its input is already there) and
+// completes the transfer at START. TODO(verify): hardware holds ch12 until
+// the queue produces data; the bytes delivered are the same.
+// TODO(verify): the per-block layout is inferred from ps2sdk mcman's reply
+// offsets (p[0x94 + k * 0x90]); ps2tek does not describe SIO2 DMA.
 //
 // Peripherals are pure byte-exchange state machines (Sio2Peripheral); they
-// never see time. The transfer completes at once (TODO(verify): real SIO2
-// timing, baud from SEND1/2), sets ISTAT.TR_COMP and raises INTC 17 when
+// never see time. The queue runs at once (TODO(verify): real SIO2 timing,
+// baud from SEND1/2); completion sets ISTAT.TR_COMP and raises INTC 17 when
 // CTRL.TR_COMP_INTR_EN is set.
 #pragma once
 #include <span>
@@ -43,7 +58,7 @@ public:
     u32 read(u32 addr, unsigned bytes) override;
     void write(u32 addr, unsigned bytes, u32 value) override;
     const char* name() const override { return "iop.sio2"; }
-    void serialize(Stream& s);  ///< "SIO2" v2 (+ the pads' and cards' own sections)
+    void serialize(Stream& s);  ///< "SIO2" v3 (+ the pads' and cards' own sections)
 
     /// Controller ports 0/1 and memory card slots 0/1.
     Ds2Pad& pad(unsigned n) { return pads_[n & 1u]; }
@@ -75,15 +90,41 @@ private:
         Sio2& owner_;
     };
 
+    /// Transfer phase: idle, started but waiting for ch11 input, queue run
+    /// but waiting for ch12 to drain the DMA replies, replies already
+    /// drained by an early ch12 and waiting for CTRL.START.
+    enum : u8 { kIdle = 0, kWaitInput = 1, kWaitOutDma = 2, kPreRun = 3 };
+    static constexpr u32 kBufBytes = 2048;
+    static constexpr unsigned kSlots = 16;
+
+    unsigned queue_len() const;
+    bool input_ready() const;
+    void try_run();
+    void run_queue();
     void complete_transfer();
+    void reset_fifos();
+    u32 dma_in(const u8* src, u32 bytes);
+    u32 dma_out(u8* dst, u32 bytes);
 
     IopIntc& intc_;
-    u32 send3_[16]{}, send1_[4]{}, send2_[4]{};
+    u32 send3_[kSlots]{}, send1_[4]{}, send2_[4]{};
     u32 ctrl_ = 0, recv1_ = 0, recv2_ = 0, recv3_ = 0, istat_ = 0;
-    u8 fifo_in_[256]{};
-    u8 fifo_out_[256]{};
-    u32 in_len_ = 0;
-    u32 out_len_ = 0, out_pos_ = 0, in_count_ = 0;
+    u8 phase_ = kIdle;
+    /// Command bytes written to FIFO_IN (descriptors without TX_DMA).
+    u8 in_fifo_[kBufBytes]{};
+    u32 in_fifo_len_ = 0;
+    /// Command bytes delivered by ch11 (descriptors with TX_DMA), raw.
+    u8 in_dma_[kBufBytes]{};
+    u32 in_dma_len_ = 0;
+    u8 in_dma_seen_ = 0;
+    /// Replies of descriptors without RX_DMA, drained through FIFO_OUT.
+    u8 out_fifo_[kBufBytes]{};
+    u32 out_fifo_len_ = 0, out_fifo_pos_ = 0;
+    /// Replies of descriptors with RX_DMA, back to back, with each
+    /// descriptor's length (0 for FIFO descriptors); ch12 lays them out
+    /// one per block.
+    u8 out_dma_[kBufBytes]{};
+    u32 out_dma_len_[kSlots]{};
     u64 pad_cmds_ = 0, card_cmds_ = 0;
     Ds2Pad pads_[2];
     MemCardPort cards_[2];

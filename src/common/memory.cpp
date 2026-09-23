@@ -1,6 +1,9 @@
 #include "common/memory.h"
 
 #include <cstdlib>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 #include <cstring>
 #include <utility>
 
@@ -19,11 +22,25 @@ constexpr size_t kPageAlign = 4096;
 u8* alloc_pages(size_t bytes) {
     size_t rounded = (bytes + (kPageAlign - 1)) & ~(kPageAlign - 1);
     if (rounded == 0) rounded = kPageAlign;
+#ifdef _WIN32
+    // The Windows CRT has no aligned_alloc (its free() cannot release an
+    // over-aligned block); _aligned_malloc pairs with _aligned_free.
+    void* p = _aligned_malloc(rounded, kPageAlign);
+#else
     void* p = std::aligned_alloc(kPageAlign, rounded);
+#endif
     PS2_ASSERT(p != nullptr);
     if (!p) return nullptr;
     std::memset(p, 0, rounded);
     return static_cast<u8*>(p);
+}
+
+void free_pages(void* p) {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
 }
 
 }  // namespace
@@ -38,13 +55,13 @@ EeMemory::EeMemory()
       bios(alloc_pages(kBiosSize)) {}
 
 EeMemory::~EeMemory() {
-    std::free(ram);
-    std::free(spr);
-    std::free(vu0_micro);
-    std::free(vu0_data);
-    std::free(vu1_micro);
-    std::free(vu1_data);
-    std::free(bios);
+    free_pages(ram);
+    free_pages(spr);
+    free_pages(vu0_micro);
+    free_pages(vu0_data);
+    free_pages(vu1_micro);
+    free_pages(vu1_data);
+    free_pages(bios);
 }
 
 EeMemory::EeMemory(EeMemory&& o) noexcept
@@ -58,13 +75,13 @@ EeMemory::EeMemory(EeMemory&& o) noexcept
 
 EeMemory& EeMemory::operator=(EeMemory&& o) noexcept {
     if (this == &o) return *this;
-    std::free(ram);
-    std::free(spr);
-    std::free(vu0_micro);
-    std::free(vu0_data);
-    std::free(vu1_micro);
-    std::free(vu1_data);
-    std::free(bios);
+    free_pages(ram);
+    free_pages(spr);
+    free_pages(vu0_micro);
+    free_pages(vu0_data);
+    free_pages(vu1_micro);
+    free_pages(vu1_data);
+    free_pages(bios);
     ram = std::exchange(o.ram, nullptr);
     spr = std::exchange(o.spr, nullptr);
     vu0_micro = std::exchange(o.vu0_micro, nullptr);
@@ -90,16 +107,16 @@ void EeMemory::serialize(Stream& s) {
 IopMemory::IopMemory() : ram(alloc_pages(kRamSize)), spr(alloc_pages(kSprSize)) {}
 
 IopMemory::~IopMemory() {
-    std::free(ram);
-    std::free(spr);
+    free_pages(ram);
+    free_pages(spr);
 }
 
 IopMemory::IopMemory(IopMemory&& o) noexcept : ram(std::exchange(o.ram, nullptr)), spr(std::exchange(o.spr, nullptr)) {}
 
 IopMemory& IopMemory::operator=(IopMemory&& o) noexcept {
     if (this == &o) return *this;
-    std::free(ram);
-    std::free(spr);
+    free_pages(ram);
+    free_pages(spr);
     ram = std::exchange(o.ram, nullptr);
     spr = std::exchange(o.spr, nullptr);
     return *this;

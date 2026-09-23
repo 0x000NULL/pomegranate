@@ -1,4 +1,5 @@
-// ps2emu command line: info | run | elf | regress. Headless by design.
+// ps2emu command line: info | run | elf | regress, plus `play` (the SDL2
+// window) when built with PS2EMU_SDL=ON. Headless by design otherwise.
 #include <cstdio>
 #include <cstring>
 
@@ -12,7 +13,12 @@ static int usage() {
         "                          [--trace ch,ch] [--save-state F] [--load-state F] [--stop-on-unimpl]\n"
         "                          [--summary F|-] [--quiet] [--boot-elf FILE]\n"
         "  ps2emu elf  <file.elf>  [same flags] [--expect F]\n"
-        "  ps2emu regress <dir>    [--roms-dir DIR]\n",
+        "  ps2emu regress <dir>    [--roms-dir DIR]\n"
+#ifdef PS2EMU_HAVE_SDL
+        "  ps2emu play <image>     [--input F] [--record-input F] [--frames N] [--scale N]\n"
+        "                          [--mute] [--wav F] [--boot-elf FILE] [--quiet]\n"
+#endif
+        ,
         stderr);
     return 2;
 }
@@ -26,5 +32,8 @@ int main(int argc, char** argv) {
     if (!std::strcmp(cmd, "run")) return cmd_run(rest, rest_argv);
     if (!std::strcmp(cmd, "elf")) return cmd_elf(rest, rest_argv);
     if (!std::strcmp(cmd, "regress")) return cmd_regress(rest, rest_argv);
+#ifdef PS2EMU_HAVE_SDL
+    if (!std::strcmp(cmd, "play")) return cmd_play(rest, rest_argv);
+#endif
     return usage();
 }

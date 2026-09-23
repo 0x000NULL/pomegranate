@@ -22,6 +22,22 @@ services:
     working_dir: /work
     volumes:
       - .:/work
+  # Windows cross build (mingw-w64 + SDL2, DECISIONS #57d): `make win` ->
+  # runs/win/. Its own build volume, so no Linux tree under build/ is ever
+  # mixed with mingw objects.
+  win:
+    build:
+      context: docker
+      dockerfile: win.Dockerfile
+    image: ps2emu-win
+    working_dir: /work
+    volumes:
+      - .:/work
+      - ps2emu-win-build:/work/build
+      - ps2emu-ccache:/root/.cache/ccache
+    environment:
+      - PS2EMU_IN_CONTAINER=1
 volumes:
   ps2emu-build:
+  ps2emu-win-build:
   ps2emu-ccache:

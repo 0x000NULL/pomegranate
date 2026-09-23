@@ -1,0 +1,24 @@
+setiq bp 00000000
+idec ctrl 0000bf00
+mb 0 f1c0cdc5 px0 802728c7
+mb 1 ce7c47d3 px0 802729c5
+mb 2 4cb92b17 px0 8038be29
+mb 3 a98507c5 px0 803cbe27
+mb 4 31b709c1 px0 802927c7
+mb 5 acaacffc px0 802929cb
+mb 6 26fbdb33 px0 80ebecea
+mb 7 3abce4ea px0 803cbb2e
+mb 8 f84a7439 px0 80cb3b29
+mb 9 3cb3e982 px0 80edebeb
+mb 10 85074edb px0 80efeaed
+mb 11 03ada3c5 px0 80ececec
+mb 12 61c059c5 px0 80c73c28
+mb 13 05c78389 px0 80c53d28
+mb 14 2fd93273 px0 80eaedec
+mb 15 888ddacd px0 8011140d
+mb0 flat 802728c7 00000001
+bdec ctrl 0000bf00
+bdec raw16 exact 00000001
+bdec fnv 1dfafdc5
+csc flat 802728c7 00000001
+ipu_idec: done

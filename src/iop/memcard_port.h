@@ -12,6 +12,7 @@ public:
     bool exchange(std::span<const u8> in, std::span<u8> out) override;
     void reset() override;
     void serialize(Stream& s) override;  ///< "MCRD" v1
+    /// Commands that reached this (empty) slot.
     u64 probes() const { return probes_; }
 
 private:

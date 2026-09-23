@@ -707,7 +707,19 @@ inline constexpr u32 MEMCARD_PRESENT_VALUE = 0x1000;
 inline constexpr u32 PAD_ABSENT_BIT = 0x2000;
 inline constexpr u32 VALUE_CONNECTED = 0x1100;
 inline constexpr u32 VALUE_DISCONNECTED = 0x1D100;
+/// ps2sdk padman (padData.c readSio2OutBuffer) treats bit 13 or bit
+/// (16 + queue index) as "no answer" for that queued command; mcman checks
+/// (RECV1 & 0xF000) == 0x1000 after every card transfer.
+constexpr u32 slot_error(unsigned index) { return 0x10000u << index; }
+/// Set with the per-slot error bits when any command went unanswered (the
+/// 0xC000 of the observed 0x1D100). TODO(verify): which of bits 14/15
+/// hardware sets for a missing ACK; bit 13 must stay clear or padman drops
+/// the other port's reply of the same transfer.
+inline constexpr u32 ERROR_BITS = 0xC000;
 }  // namespace recv1
+/// RECV2 value: ps2tek "always 0xF?". ps2sdk padman reads bits 4/5 (SAS0/1)
+/// as the per-port "stat70bit" that selects its alternate port timing; 0 here.
+inline constexpr u32 RECV2_VALUE = 0xF;
 namespace istat {
 inline constexpr u32 TR_COMP = 1u << 0;
 inline constexpr u32 TR_ERR = 1u << 1;
@@ -730,18 +742,27 @@ inline constexpr u8 REPLY_FF = 0xFF;
 inline constexpr u8 REPLY_ACK = 0x5A;
 inline constexpr u8 REPLY_CONFIG_MODE = 0xF3;
 
+/// Config-mode commands are 9-byte packets (ps2sdk padman sio2Cmds.c
+/// "Config" table: 01 cmd 00 + 6 argument bytes); padman accepts a reply
+/// only when byte 1 is F3.
+inline constexpr u8 CMD_SET_VREF_PARAM = 0x40;     ///< ps2sdk sio2CmdSetSetVrefParam: byte 3 index, byte 4 value
 inline constexpr u8 CMD_QUERY_MASKED_MODE = 0x41;  ///< config mode only; reply 3 mask bytes, 00, 00, 5A
 inline constexpr u8 CMD_READ_DATA = 0x42;          ///< poll buttons / sticks / pressures
 inline constexpr u8 CMD_CONFIG_MODE = 0x43;        ///< byte 3: 1 = enter, 0 = exit
+/// Set main mode (ps2sdk padman sio2Cmds.c ConfigSetMainMode: 01 44 00 mode
+/// lock 00 00 00 00): byte 3 = 0 digital / 1 analog, byte 4 = lock (libpad
+/// PAD_MMODE_LOCK = 3 locks the analog button). Config mode only.
+inline constexpr u8 CMD_SET_MAIN_MODE = 0x44;
+inline constexpr u8 MAIN_MODE_LOCK = 3;
 inline constexpr u8 CMD_QUERY_MODEL = 0x45;        ///< reply: model, 02, analog, 02, 01, 00
 inline constexpr u8 CMD_QUERY_ACT = 0x46;          ///< index 0: 00 00 01 02 00 0A; index 1: 00 00 01 01 01 14
 inline constexpr u8 CMD_QUERY_COMB = 0x47;         ///< reply: 00 00 02 00 01 00
 inline constexpr u8 CMD_QUERY_MODE = 0x4C;         ///< index 0 -> 4, index 1 -> 7 in byte 6
 inline constexpr u8 CMD_VIBRATION_TOGGLE = 0x4D;   ///< 6 bytes configure rumble; reset value FFh each
-inline constexpr u8 CMD_SET_BUTTON_INFO = 0x4F;    ///< TODO(verify): ps2tek only says 41h reports what "command 0x4F" configured; packet layout undocumented
-// TODO(verify): ps2tek does not document the DS2 "set main mode" (analog
-// lock) command that games send after 43h; ps2sdk padman names it
-// sio2CmdSetSetMainMode but its number is not in the allowed sources.
+/// Set button info / pressure mask. ps2sdk padman SetButtonInfo sends its
+/// 4 buttonInfo bytes in bytes 3..6. TODO(verify): the pad switching to
+/// mode 79h once a non-zero mask is set is assumed, not documented.
+inline constexpr u8 CMD_SET_BUTTON_INFO = 0x4F;
 
 /// Mode byte (byte 1 of the reply to 42h/43h): high nibble = mode
 /// (4 digital, 7 analog, F config), low nibble = 16-bit words after the header.

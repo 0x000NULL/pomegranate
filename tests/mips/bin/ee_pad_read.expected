@@ -1,0 +1,17 @@
+-- TEST BEGIN
+sio2man: loaded, result 0
+padman: loaded, result 0
+padInit ok
+port 0: id 4, modes 2: 4 7
+port 1: id 4, modes 2: 4 7
+set main mode: req state 0
+port 0: id 7, modes 2: 4 7
+f0 p0 mode 73 btns fffe rx 80 ry 80 lx 80 ly 80 p1 mode 41 btns ffff
+f1 p0 mode 73 btns bfff rx 80 ry 80 lx 80 ly 80 p1 mode 41 btns ffff
+f2 p0 mode 73 btns bfef rx 80 ry 80 lx 00 ly 80 p1 mode 41 btns 7fff
+f3 p0 mode 73 btns dfff rx 80 ry 80 lx ff ly 00 p1 mode 41 btns 7fff
+f4 p0 mode 73 btns 7fff rx 11 ry 22 lx 80 ly 80 p1 mode 41 btns 7fff
+f5 p0 mode 73 btns e3ff rx 80 ry 80 lx 80 ly 80 p1 mode 41 btns ffff
+f6 p0 mode 73 btns fcf7 rx 80 ry 80 lx 40 ly c0 p1 mode 41 btns ffff
+f7 p0 mode 73 btns ffff rx 80 ry 80 lx 80 ly 80 p1 mode 41 btns ffff
+-- TEST END

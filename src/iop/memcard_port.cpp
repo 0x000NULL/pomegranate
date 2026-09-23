@@ -2,16 +2,26 @@
 
 #include <cstring>
 
+#include "common/log.h"
 #include "common/savestate.h"
 
 namespace ps2::iop {
 
-// M6 step 0: stub - an empty slot that answers nothing (lane P: the
-// protocol-level "no card" reply per ps2sdk mcman).
+// An empty slot: nothing drives the line, so every command - mcman's PS2
+// probe (81 11 / 81 28), its auth reset (81 F3), the PS1 probe (81 52) and
+// the PDA probe (81 58) - goes unanswered. The SIO2 then reports the queued
+// command as missing in RECV1 ((RECV1 & 0xF000) != 0x1000, ps2sdk mcman
+// mcsio2.c) and the reply bytes read as FF. mcman retries each probe 5 times
+// and McDetectCard resolves to a "no card" error (< -9; ps2sdk
+// libmc-common.h sceMcResFailResetAuth -11 / sceMcResFailDetect -12,
+// depending on the mcman version), which libmc returns from mcGetInfo with
+// type sceMcTypeNoCard.
 
-bool MemCardPort::exchange(std::span<const u8>, std::span<u8> out) {
+bool MemCardPort::exchange(std::span<const u8> in, std::span<u8> out) {
     ++probes_;
     std::memset(out.data(), 0xFF, out.size());
+    LOG(sio2, "memcard slot empty: cmd %02x %02x (%zu bytes) unanswered", in.empty() ? 0 : in[0],
+        in.size() > 1 ? in[1] : 0, in.size());
     return false;
 }
 

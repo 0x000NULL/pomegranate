@@ -14,6 +14,12 @@ option(PS2EMU_CHD "Build CHD image support (vendored libchdr)" ON)
 
 include(cmake/strict.cmake)
 
+# The SDL2 window (`ps2emu play`, src/frontend/sdl) is only built with
+# PS2EMU_SDL=ON - the `win` preset; the headless Linux presets stay the gate.
+if(PS2EMU_SDL)
+  find_package(SDL2 2.26 REQUIRED CONFIG)
+endif()
+
 add_subdirectory(third_party)
 add_subdirectory(src)
 

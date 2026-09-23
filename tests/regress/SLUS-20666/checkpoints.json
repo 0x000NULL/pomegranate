@@ -1,7 +1,7 @@
 {
   "image": "Disgaea - Hour of Darkness (USA).iso",
   "checkpoints": [
-    { "frame": 480, "crc": "4ee65637", "note": "first non-black frame: memory card not found dialog (Yes/No, cursor on No)" },
+    { "frame": 490, "crc": "4ee65637", "note": "memory card not found dialog (Yes/No, cursor on No); first shown at 483 since M6 (padman talks to a real pad; was 480)" },
     { "frame": 600, "crc": "4ee65637", "note": "same dialog, waiting for pad input (M6)" }
   ]
 }
