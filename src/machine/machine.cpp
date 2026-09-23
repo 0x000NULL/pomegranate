@@ -87,7 +87,7 @@ Machine::Machine(const MachineConfig& cfg)
       iop_dmac_(sched_, iop_intc_, iop_mem_),
       iop_timers_(sched_, iop_intc_, iop_core_.clock()),
       sio2_(iop_intc_),
-      spu2_(iop_intc_),
+      spu2_(iop_intc_, iop_core_.clock()),
       iop_exit_(iop::IopStopSink{this, &Machine::iop_stop_sink}),
       iop_hub_(iop::IopDevices{&iop_intc_, &iop_dmac_, &iop_timers_, &usb_, &sio2_, &spu2_, &sif_hw_.iop_view(),
                                &iop_exit_, nullptr}) {
@@ -101,6 +101,7 @@ Machine::Machine(const MachineConfig& cfg)
     iop_dmac_.attach_port(iop::dma::CH_SPU2_CORE1, &spu2_.port(1));
     iop_dmac_.attach_port(iop::dma::CH_SIO2_IN, &sio2_.in_port());
     iop_dmac_.attach_port(iop::dma::CH_SIO2_OUT, &sio2_.out_port());
+    spu2_.set_dmac(&iop_dmac_);
     kernel_.attach(core_, intc_, ee_bus_, sio_, timers_, dmac_, sif_hw_);
     // M4: graphics wiring.
     kernel_.set_gs(&gs_);
@@ -153,6 +154,11 @@ void Machine::cpcond_sink(void* self, bool level) { static_cast<Machine*>(self)-
 
 void Machine::vblank_start_hook(void* self, u64 field) {
     Machine* m = static_cast<Machine*>(self);
+    // M6: sample the pads for the frame that starts now (frames() already
+    // counts it), so input replay depends only on the frame index.
+    if (m->input_) {
+        for (unsigned p = 0; p < input::kPorts; ++p) m->sio2_.pad(p).set_state(m->input_->at(m->vblank_.frames(), p));
+    }
     m->gs_.on_vblank_start(field);
     m->crtc_.readback(m->gs_.priv(), m->gs_mem_, (field & 1u) != 0, m->frame_);
     m->frame_index_ = m->vblank_.frames();
@@ -215,6 +221,7 @@ void Machine::reset() {
     kernel_.bind(sched_);
     iop_dmac_.bind(sched_);
     iop_timers_.bind(sched_);
+    spu2_.bind(sched_);
     sif_hw_.bind(sched_);
     dmac_.bind(sched_);
     iop_hle_.bind(sched_);
@@ -408,6 +415,7 @@ RunResult Machine::run(const RunBudget& budget) {
             core_.s.cycles = target;
             run_iop_to(target);
             vu_host_.sync(target);
+            spu2_.run_to(target);
             sched_.advance_to(target);
             if (core_.s.idle && core_.interrupt_deliverable()) core_.s.idle = false;
             if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
@@ -420,6 +428,7 @@ RunResult Machine::run(const RunBudget& budget) {
         const ee::StopReason sr = core_.run_to(target);
         run_iop_to(core_.s.cycles);
         vu_host_.sync(core_.s.cycles);
+        spu2_.run_to(core_.s.cycles);
         sched_.advance_to(core_.s.cycles);
         if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
         if (iop_core_.s.halted) {
@@ -484,7 +493,7 @@ void Machine::run_iop_to(Cycles t) {
 // --- save state -------------------------------------------------------------------------
 
 void Machine::serialize(Stream& st) {
-    if (st.section_begin("MACH", 8)) {
+    if (st.section_begin("MACH", 9)) {
         u8 region = static_cast<u8>(cfg_.region);
         u64 frames = vblank_.frames();
         s32 code = exit_code_;
@@ -553,7 +562,7 @@ void Machine::serialize(Stream& st) {
 
 u64 Machine::config_hash() const {
     u64 h = 0xCBF29CE484222325ull;
-    h = fnv1a64_bytes("ps2emu-m5", 9, h);
+    h = fnv1a64_bytes("ps2emu-m6", 9, h);
     const u8 region = static_cast<u8>(cfg_.region);
     h = fnv1a64_bytes(&region, 1, h);
     h = fnv1a64_bytes(elf_sha_, sizeof elf_sha_, h);

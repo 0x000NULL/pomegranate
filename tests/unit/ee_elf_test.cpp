@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "common/counters.h"
+#include "common/input.h"
 #include "common/log.h"
 #include "machine/machine.h"
 #include "support/mips_bin.h"
@@ -65,18 +66,27 @@ struct ElfRun {
     std::string err;
 };
 
-ElfRun run_elf(const std::filesystem::path& elf_path, bool fio_hook) {
+ElfRun run_elf(const std::filesystem::path& elf_path, bool fio_hook, const std::filesystem::path& input = {}) {
     ElfRun out;
     std::vector<u8> bytes;
     if (!read_file_bytes(elf_path, bytes)) {
         out.err = "cannot read " + elf_path.string();
         return out;
     }
+    input::InputScript script;
+    if (!input.empty()) {
+        std::string text;
+        if (!read_file_text(input, text) || !script.parse(text, &out.err)) {
+            if (out.err.empty()) out.err = "cannot read " + input.string();
+            return out;
+        }
+    }
     MachineConfig cfg;
     cfg.libc_fio_hook = fio_hook;
     Machine m(cfg);
     g_counters.clear();
     if (!m.load_elf(bytes, elf_path.filename().string(), &out.err)) return out;
+    if (!input.empty()) m.set_input(&script);
     out.loaded = true;
     RunBudget b;
     b.cycles = kBudgetCycles;
@@ -110,7 +120,7 @@ TEST_CASE("EE elf: own test programs") {
         std::string expected;
         REQUIRE_MESSAGE(read_file_text(exp_path, expected), "missing " << exp_path.string());
 
-        ElfRun r = run_elf(elf_path, /*fio_hook=*/false);
+        ElfRun r = run_elf(elf_path, /*fio_hook=*/false, row.input.empty() ? std::filesystem::path{} : bin / row.input);
         REQUIRE_MESSAGE(r.loaded, r.err);
         if (row.xfail) {
             // M5: own programs may be listed xfail until their feature lands.

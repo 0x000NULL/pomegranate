@@ -1,4 +1,5 @@
-// IOP INTC, DMAC, Timers, SIO2, SPU2 and USB OHCI: register rules and
+// IOP INTC, DMAC, Timers and USB OHCI (SIO2: sio2_test.cpp, SPU2:
+// spu2_test.cpp since M6): register rules and
 // serialization of every device (lane I; IopIoHub/IopDebugExit are earlier
 // lanes' work and already have their own coverage).
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
@@ -62,7 +63,7 @@ struct Fix {
     Spu2 spu2;
     UsbOhci usb;
 
-    Fix() : intc(CoreLine{&rec, &irq_fn}), dmac(sched, intc, mem), timers(sched, intc, &clock), sio2(intc), spu2(intc) {
+    Fix() : intc(CoreLine{&rec, &irq_fn}), dmac(sched, intc, mem), timers(sched, intc, &clock), sio2(intc), spu2(intc, &clock) {
         intc.reset();
         // I_MASK gates whether a raised line ever reaches the CoreLine (real
         // hardware semantics - see "IOP devices: INTC ..." below); tests in
@@ -343,122 +344,6 @@ TEST_CASE("IOP devices: timers serialize round trip") {
     g.timers.serialize(load);
     REQUIRE(load.ok());
     CHECK(t_mode(g, 0) == (CMPE | IRQEN));  // a MODE write always re-arms IRQEN
-}
-
-// --- Sio2 -------------------------------------------------------------------------------
-
-TEST_CASE("IOP devices: SIO2 RECV1 reports 'no device' and FIFO_OUT always yields 0xFF") {
-    Fix f;
-    CHECK(f.sio2.read(sio2::RECV1, 4) == sio2::recv1::VALUE_DISCONNECTED);
-    for (int i = 0; i < 8; ++i) CHECK(f.sio2.read(sio2::FIFO_OUT, 1) == 0xFFu);
-}
-
-TEST_CASE("IOP devices: SIO2 CTRL.START completes at once and raises INTC SIO2 (17)") {
-    Fix f;
-    f.sio2.write(sio2::SEND3 + 0, 4, 5u << sio2::send3::RX_SIZE_SHIFT);
-    f.sio2.write(sio2::CTRL, 4, sio2::CTRL_RESET_VALUE | sio2::ctrl::START);
-    CHECK((f.sio2.read(sio2::CTRL, 4) & sio2::ctrl::START) == 0);  // momentary trigger, self-clears
-    CHECK((f.sio2.read(sio2::ISTAT, 4) & sio2::istat::TR_COMP) != 0);
-    CHECK(f.rec.rises == 1);
-    CHECK((f.intc.stat() & (1u << intc::SIO2)) != 0);
-}
-
-TEST_CASE("IOP devices: SIO2 ISTAT write acknowledges (write value back to clear)") {
-    Fix f;
-    f.sio2.write(sio2::CTRL, 4, sio2::CTRL_RESET_VALUE | sio2::ctrl::START);
-    REQUIRE((f.sio2.read(sio2::ISTAT, 4) & sio2::istat::TR_COMP) != 0);
-    f.sio2.write(sio2::ISTAT, 4, sio2::istat::TR_COMP);
-    CHECK((f.sio2.read(sio2::ISTAT, 4) & sio2::istat::TR_COMP) == 0);
-}
-
-TEST_CASE("IOP devices: SIO2 DMA ports (ch11 in / ch12 out)") {
-    Fix f;
-    IopDmaPort& in = f.sio2.in_port();
-    IopDmaPort& out = f.sio2.out_port();
-    const u8 src[4] = {1, 2, 3, 4};
-    CHECK(in.dma_to_device(src, 4) == 4u);
-    u8 dst[4] = {};
-    CHECK(out.dma_from_device(dst, 4) == 4u);
-    for (u8 b : dst) CHECK(b == 0xFFu);
-}
-
-TEST_CASE("IOP devices: SIO2 serialize round trip") {
-    Fix f;
-    f.sio2.write(sio2::send1(2), 4, 0xABCDu);
-    MemoryStream save;
-    f.sio2.serialize(save);
-    REQUIRE(save.ok());
-    Fix g;
-    MemoryStream load(save.data());
-    g.sio2.serialize(load);
-    REQUIRE(load.ok());
-    CHECK(g.sio2.read(sio2::send1(2), 4) == 0xABCDu);
-}
-
-// --- Spu2 -------------------------------------------------------------------------------
-
-TEST_CASE("IOP devices: SPU2 generic register store/readback (per core)") {
-    Fix f;
-    f.spu2.write(spu2::core::reg(0, spu2::core::ATTR), 2, 0x1234u);
-    f.spu2.write(spu2::core::reg(1, spu2::core::ATTR), 2, 0x5678u);
-    CHECK(f.spu2.read(spu2::core::reg(0, spu2::core::ATTR), 2) == 0x1234u);
-    CHECK(f.spu2.read(spu2::core::reg(1, spu2::core::ATTR), 2) == 0x5678u);
-}
-
-TEST_CASE("IOP devices: SPU2 TSA/DATA stores to SPU RAM and auto-increments") {
-    Fix f;
-    f.spu2.write(spu2::core::reg(0, spu2::core::TSA_HI), 2, 0);
-    f.spu2.write(spu2::core::reg(0, spu2::core::TSA_LO), 2, 0x100);
-    f.spu2.write(spu2::core::reg(0, spu2::core::DATA), 2, 0x1234u);
-    f.spu2.write(spu2::core::reg(0, spu2::core::DATA), 2, 0x5678u);
-    // Re-point TSA at 0x100 and read back through DATA.
-    f.spu2.write(spu2::core::reg(0, spu2::core::TSA_LO), 2, 0x100);
-    CHECK(f.spu2.read(spu2::core::reg(0, spu2::core::DATA), 2) == 0x1234u);
-    CHECK(f.spu2.read(spu2::core::reg(0, spu2::core::DATA), 2) == 0x5678u);
-}
-
-TEST_CASE("IOP devices: SPU2 DMA port (ch4/ch7) stores into SPU RAM at TSA") {
-    Fix f;
-    f.spu2.write(spu2::core::reg(1, spu2::core::TSA_LO), 2, 0x200);
-    IopDmaPort& p = f.spu2.port(1);
-    const u8 src[6] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
-    CHECK(p.dma_to_device(src, 6) == 6u);
-    f.spu2.write(spu2::core::reg(1, spu2::core::TSA_LO), 2, 0x200);
-    CHECK(f.spu2.read(spu2::core::reg(1, spu2::core::DATA), 2) == 0x2211u);
-    CHECK(f.spu2.read(spu2::core::reg(1, spu2::core::DATA), 2) == 0x4433u);
-    CHECK(f.spu2.read(spu2::core::reg(1, spu2::core::DATA), 2) == 0x6655u);
-}
-
-TEST_CASE("IOP devices: SPU2 IRQA hit raises INTC line SPU (9) only with ATTR IRQ enable") {
-    Fix f;
-    f.spu2.write(spu2::core::reg(0, spu2::core::IRQA_HI), 2, 0);
-    f.spu2.write(spu2::core::reg(0, spu2::core::IRQA_LO), 2, 0x300);
-    // ATTR bit 6 clear: a hit is ignored.
-    f.spu2.write(spu2::core::reg(0, spu2::core::TSA_LO), 2, 0x300);
-    f.spu2.write(spu2::core::reg(0, spu2::core::DATA), 2, 0x1111u);
-    CHECK((f.intc.stat() & (1u << intc::SPU)) == 0);
-    CHECK(f.rec.rises == 0);
-    // SD_ENABLE_IRQ (bit 6): the same hit raises line 9.
-    f.spu2.write(spu2::core::reg(0, spu2::core::ATTR), 2, 0x40);
-    f.spu2.write(spu2::core::reg(0, spu2::core::TSA_LO), 2, 0x300);
-    f.spu2.write(spu2::core::reg(0, spu2::core::DATA), 2, 0x1111u);
-    CHECK((f.intc.stat() & (1u << intc::SPU)) != 0);
-    CHECK(f.rec.rises == 1);
-}
-
-TEST_CASE("IOP devices: SPU2 serialize round trip (registers and RAM)") {
-    Fix f;
-    f.spu2.write(spu2::core::reg(0, spu2::core::TSA_LO), 2, 0x400);
-    f.spu2.write(spu2::core::reg(0, spu2::core::DATA), 2, 0xBEEFu);
-    MemoryStream save;
-    f.spu2.serialize(save);
-    REQUIRE(save.ok());
-    Fix g;
-    MemoryStream load(save.data());
-    g.spu2.serialize(load);
-    REQUIRE(load.ok());
-    g.spu2.write(spu2::core::reg(0, spu2::core::TSA_LO), 2, 0x400);
-    CHECK(g.spu2.read(spu2::core::reg(0, spu2::core::DATA), 2) == 0xBEEFu);
 }
 
 // --- UsbOhci --------------------------------------------------------------------------

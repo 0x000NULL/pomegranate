@@ -43,10 +43,12 @@ inline bool read_file_text(const std::filesystem::path& p, std::string& out) {
     return true;
 }
 
-/// One row of an ENABLED list: the first token, plus `xfail <reason>` if
-/// present. Comment lines ('#') and blank lines are skipped.
+/// One row of an ENABLED list: the first token, an optional `input=<file>`
+/// (M6: a pad script next to the list, common/input.h), plus `xfail
+/// <reason>` if present. Comment lines ('#') and blank lines are skipped.
 struct EnabledRow {
     std::string name;
+    std::string input;
     bool xfail = false;
     std::string xfail_reason;
 };
@@ -69,6 +71,12 @@ inline std::vector<EnabledRow> parse_enabled_list(const std::string& text) {
         row.name = line.substr(0, sp);
         if (sp != std::string::npos) {
             std::string rest = line.substr(sp);
+            const size_t in = rest.find("input=");
+            if (in != std::string::npos) {
+                const size_t e = rest.find_first_of(" \t", in);
+                row.input = rest.substr(in + 6, e == std::string::npos ? std::string::npos : e - in - 6);
+                rest.erase(in, e == std::string::npos ? std::string::npos : e - in);
+            }
             size_t x = rest.find("xfail");
             if (x != std::string::npos) {
                 row.xfail = true;

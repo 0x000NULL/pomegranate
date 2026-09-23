@@ -24,7 +24,9 @@
 #include <string_view>
 #include <vector>
 
+#include "common/audio.h"
 #include "common/bus.h"
+#include "common/input.h"
 #include "common/memory.h"
 #include "common/scheduler.h"
 #include "common/types.h"
@@ -187,6 +189,12 @@ public:
     /// The CRTC image captured at the most recent VblankStart (empty before
     /// the first vblank; not part of the save state).
     const gs::Frame& last_frame() const { return frame_; }
+    /// M6: the pad source sampled at every VblankStart (null = no input:
+    /// released pads). Not saved; the frame index is the replay position.
+    void set_input(const input::InputSource* src) { input_ = src; }
+    const input::InputSource* input() const { return input_; }
+    /// M6: where SPU2 samples go (null = discarded). Not saved.
+    void set_audio_sink(AudioSink* sink) { spu2_.set_sink(sink); }
     /// Vblank index (1-based, = frames() at capture) of last_frame().
     u64 last_frame_index() const { return frame_index_; }
     /// Frames whose capture had a non-black pixel, and the first such index
@@ -289,6 +297,7 @@ private:
     s64 first_nonblack_ = -1;
     void* frame_sink_self_ = nullptr;
     FrameSink frame_sink_ = nullptr;
+    const input::InputSource* input_ = nullptr;
 
     u8 elf_sha_[32]{};
     bool elf_loaded_ = false;

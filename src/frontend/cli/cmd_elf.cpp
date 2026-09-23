@@ -3,7 +3,7 @@
 //   ps2emu elf <file.elf> [--frames N | --cycles N] [--trace ch,..]
 //                         [--save-state F] [--load-state F] [--stop-on-unimpl]
 //                         [--expect F] [--summary F|-] [--pal] [--quiet]
-//                         [--no-fio-hook]
+//                         [--no-fio-hook] [--input F]
 //
 // Exit codes: 0 ok; 1 guest exit code != 0; 2 usage; 3 fatal exception;
 // 4 budget exhausted; 5 --expect mismatch; 6 stopped on an unimplemented
@@ -27,6 +27,7 @@
 #include "common/counters.h"
 #include "common/log.h"
 #include "gs_output.h"
+#include "common/input.h"
 #include "machine/machine.h"
 
 using namespace ps2;
@@ -62,13 +63,14 @@ struct Options {
     bool fio_hook = true;
     std::string dump_frames;
     s64 dump_every = 1;
+    std::string input;
 };
 
 int usage() {
     std::fputs(
         "usage: ps2emu elf <file.elf> [--frames N | --cycles N] [--trace ch,..] [--save-state F]\n"
         "                  [--load-state F] [--stop-on-unimpl] [--expect F] [--summary F|-] [--pal]\n"
-        "                  [--quiet] [--no-fio-hook] [--dump-frames DIR [--dump-every N]]\n",
+        "                  [--quiet] [--no-fio-hook] [--dump-frames DIR [--dump-every N]] [--input F]\n",
         stderr);
     return kUsage;
 }
@@ -131,6 +133,8 @@ int cmd_elf(int argc, char** argv) {
             opt.quiet = true;
         } else if (a == "--no-fio-hook") {
             opt.fio_hook = false;
+        } else if (a == "--input" && i + 1 < argc) {
+            opt.input = argv[++i];
         } else if (a == "--dump-frames" && i + 1 < argc) {
             opt.dump_frames = argv[++i];
         } else if (a == "--dump-every" && i + 1 < argc) {
@@ -155,6 +159,17 @@ int cmd_elf(int argc, char** argv) {
         return kHostError;
     }
 
+    input::InputScript script;
+    if (!opt.input.empty()) {
+        std::vector<u8> text;
+        std::string perr;
+        if (!cli::read_whole_file(opt.input, text) ||
+            !script.parse(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), &perr)) {
+            std::fprintf(stderr, "ps2emu elf: %s: %s\n", opt.input.c_str(), perr.empty() ? "unreadable" : perr.c_str());
+            return kHostError;
+        }
+    }
+
     MachineConfig cfg;
     cfg.region = opt.pal ? ee::Region::Pal : ee::Region::Ntsc;
     cfg.stop_on_unimpl = opt.stop_on_unimpl;
@@ -165,6 +180,7 @@ int cmd_elf(int argc, char** argv) {
         std::fprintf(stderr, "ps2emu elf: %s: %s\n", opt.elf.c_str(), err.c_str());
         return kHostError;
     }
+    if (!opt.input.empty()) m.set_input(&script);
     if (!opt.load_state.empty()) {
         std::vector<u8> st;
         if (!cli::read_whole_file(opt.load_state, st)) {

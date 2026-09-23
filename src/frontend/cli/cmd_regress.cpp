@@ -6,8 +6,9 @@
 //     "checkpoints": [ { "frame": 480, "crc": "5b1c2d3e", "note": "..." }, ... ] }
 // "crc" is the CRC-32 of the CRTC frame captured at that vblank
 // (Machine::last_frame, gs::Frame::crc); "?" prints the actual value (used to
-// record a new checkpoint). input.txt (per-frame pad state) is M6: counted
-// STUB when present. A game whose image is missing is reported and skipped.
+// record a new checkpoint). <dir>/<id>/input.txt, when present, is a pad
+// script (common/input.h) replayed from frame 1. A game whose image is
+// missing is reported and skipped.
 //
 // Exit codes: 0 every checkpoint matched, 1 a mismatch or a run failure,
 // 2 usage, 7 host error (unreadable directory / malformed json).
@@ -23,6 +24,7 @@
 #include "cli_util.h"
 #include "commands.h"
 #include "common/counters.h"
+#include "common/input.h"
 #include "common/log.h"
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
@@ -176,7 +178,17 @@ int cmd_regress(int argc, char** argv) {
             std::printf("%s: SKIP (image %s not present)\n", g.id.c_str(), img.c_str());
             continue;
         }
-        if (std::filesystem::exists(gp / "input.txt")) STUB("cli.regress", "input.txt replay (M6)");
+        input::InputScript script;
+        const bool has_input = std::filesystem::exists(gp / "input.txt");
+        if (has_input) {
+            std::vector<u8> tb;
+            std::string perr;
+            if (!cli::read_whole_file((gp / "input.txt").string(), tb) ||
+                !script.parse(std::string_view(reinterpret_cast<const char*>(tb.data()), tb.size()), &perr)) {
+                std::fprintf(stderr, "ps2emu regress: %s: bad input.txt: %s\n", g.id.c_str(), perr.c_str());
+                return 7;
+            }
+        }
         g_counters.clear();
         std::unique_ptr<Machine> holder;
         Machine* m = nullptr;
@@ -188,6 +200,7 @@ int cmd_regress(int argc, char** argv) {
         }
         Sink sink{&g};
         m->set_frame_sink(&sink, &Sink::on_frame);
+        if (has_input) m->set_input(&script);
         u64 last = 0;
         for (const Checkpoint& c : g.cps) last = std::max(last, c.frame);
         RunBudget b;

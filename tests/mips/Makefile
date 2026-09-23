@@ -133,6 +133,12 @@ bin/ee_sif_rpc.elf: obj/ee/sif_rpc.o obj/ee/rpc_server_irx.o
 
 .INTERMEDIATE: obj/iop/rpc_server-imports.c obj/iop/rpc_server-imports.o obj/iop/rpc_server.o                obj/iop/rpc_server.notiopmod.elf obj/ee/rpc_server_irx.c obj/ee/rpc_server_irx.o obj/ee/sif_rpc.o
 
+# --- M6: per-lane fragments -------------------------------------------------
+# Each lane adds its programs in mk/<lane>.mk (adding them as prerequisites of
+# `all`) so parallel lanes never edit this file. Build one target at a time
+# when lanes share the container: make -C tests/mips bin/ee_<name>.elf
+-include $(wildcard mk/*.mk)
+
 clean:
 	rm -f bin/*.elf bin/*.irx
 	rm -rf obj

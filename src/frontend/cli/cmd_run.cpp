@@ -6,7 +6,7 @@
 //   ps2emu run <image> [--frames N | --cycles N] [--trace ch,..]
 //                      [--save-state F] [--load-state F] [--stop-on-unimpl]
 //                      [--summary F|-] [--quiet] [--input F] [--dump-frames DIR]
-//                      [--boot-elf FILE]
+//                      [--boot-elf FILE] [--wav F]
 //
 // Boot: disc::open_image -> ISO9660 -> SYSTEM.CNF -> boot ELF bytes (or
 // --boot-elf FILE, which also works with no image at all) ->
@@ -28,7 +28,8 @@
 // list (IopHle::module_summary) and the IOP event log (module loads, RPC
 // binds, the reboot) - the M3 artifact.
 //
-// --input is parsed and STUB-logged (M6). --dump-frames DIR writes every
+// --input F replays a pad script (common/input.h) through the SIO2 pads, and
+// --wav F writes the SPU2 output (M6). --dump-frames DIR writes every
 // (--dump-every N-th) vblank capture as DIR/frame_NNNNN.png (M4); the
 // summary adds the GS counters (cli::print_gs_summary).
 #include <cinttypes>
@@ -42,7 +43,9 @@
 
 #include "cli_util.h"
 #include "commands.h"
+#include "common/audio.h"
 #include "common/counters.h"
+#include "common/input.h"
 #include "common/log.h"
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
@@ -79,13 +82,15 @@ struct Options {
     std::string dump_frames;
     s64 dump_every = 1;
     std::string boot_elf;
+    std::string wav;
 };
 
 int usage() {
     std::fputs(
         "usage: ps2emu run <image> [--frames N | --cycles N] [--trace ch,..] [--save-state F]\n"
         "                  [--load-state F] [--stop-on-unimpl] [--summary F|-] [--quiet]\n"
-        "                  [--input F] [--dump-frames DIR [--dump-every N]] [--boot-elf FILE]\n",
+        "                  [--input F] [--dump-frames DIR [--dump-every N]] [--boot-elf FILE]\n"
+        "                  [--wav F]\n",
         stderr);
     return kUsage;
 }
@@ -206,6 +211,8 @@ int cmd_run(int argc, char** argv) {
             if (!parse_s64(argv[++i], opt.dump_every) || opt.dump_every == 0) return usage();
         } else if (a == "--boot-elf" && i + 1 < argc) {
             opt.boot_elf = argv[++i];
+        } else if (a == "--wav" && i + 1 < argc) {
+            opt.wav = argv[++i];
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (opt.image.empty()) {
@@ -219,7 +226,14 @@ int cmd_run(int argc, char** argv) {
 
     if (!opt.trace.empty() && !g_log.parse_trace_list(opt.trace)) return usage();
     if (!opt.quiet) g_log.enable(LogCh::ee_stdout);
-    if (!opt.input.empty()) STUB("cli.run", "--input replay (M6)");
+    input::InputScript script;
+    if (!opt.input.empty()) {
+        std::vector<u8> text;
+        std::string perr;
+        if (!cli::read_whole_file(opt.input, text)) return host_error("cannot read input script", opt.input);
+        if (!script.parse(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), &perr))
+            return host_error(opt.input.c_str(), perr);
+    }
 
     // --- boot -----------------------------------------------------------------
     Boot boot;
@@ -252,6 +266,13 @@ int cmd_run(int argc, char** argv) {
                      boot.boot_id.empty() ? "?" : boot.boot_id.c_str(), cfg.region == ee::Region::Pal ? "PAL" : "NTSC",
                      boot.elf.size(), m.elf_entry());
 
+    if (!opt.input.empty()) m.set_input(&script);
+    WavWriter wav;
+    if (!opt.wav.empty()) {
+        if (!wav.open(opt.wav)) return host_error("cannot write", opt.wav);
+        m.set_audio_sink(&wav);
+    }
+
     cli::FrameDumper dumper;
     if (!opt.dump_frames.empty()) {
         std::error_code ec;
@@ -269,6 +290,8 @@ int cmd_run(int argc, char** argv) {
         budget.frames = opt.frames >= 0 ? opt.frames : kDefaultFrames;
     const RunResult r = m.run(budget);
     std::fflush(g_log.sink());
+    m.set_audio_sink(nullptr);
+    wav.close();
 
     if (!opt.save_state.empty()) {
         std::vector<u8> st;
@@ -301,6 +324,14 @@ int cmd_run(int argc, char** argv) {
                      m.iop_core().s.instructions, m.iop_core().s.pc, r.iop_idle_cycles, import_count("MISSING"),
                      import_count("UNIMPL"), ih.r.cd_sectors, ih.r.fio_opens, ih.r.binds);
         cli::print_gs_summary(f, m, dumper);
+        std::fprintf(f,
+                     "input_events: %zu\npad_commands: %" PRIu64 "\ncard_commands: %" PRIu64
+                     "\nspu2_samples: %" PRIu64 "\nspu2_keyons: %" PRIu64 "\n",
+                     script.events().size(), m.sio2().pad_commands(), m.sio2().card_commands(), m.spu2().samples(),
+                     m.spu2().keyons());
+        if (!opt.wav.empty())
+            std::fprintf(f, "audio_frames: %" PRIu64 "\naudio_nonsilent: %" PRIu64 "\naudio_peak: %u\naudio_hash: %016" PRIx64 "\n",
+                         wav.frames(), wav.nonsilent_frames(), wav.peak(), wav.hash());
         std::fprintf(f, "modules:\n");
         print_indented(f, ih.module_summary());
         std::fprintf(f, "iop_events:\n");
