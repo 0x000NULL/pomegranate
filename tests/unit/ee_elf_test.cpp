@@ -33,7 +33,9 @@ using ps2::test::read_file_text;
 
 namespace {
 
-constexpr s64 kBudgetCycles = 200'000'000;
+/// intc_order waits 72 vblanks (~354 M cycles); the idle EE makes that
+/// cheap in host time, so the budget is generous.
+constexpr s64 kBudgetCycles = 2'000'000'000;
 
 /// Prints the first differing line of two texts (doctest MESSAGE).
 std::string first_diff(const std::string& expected, const std::string& actual) {

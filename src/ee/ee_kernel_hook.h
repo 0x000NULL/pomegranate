@@ -33,10 +33,19 @@ public:
     virtual bool on_break(EeCore& core, u32 code) = 0;
 
     /// An interrupt is deliverable (Status permits and a masked IP bit is
-    /// set). Return true if the kernel serviced it without vectoring (HLE
-    /// runs the registered handlers / acknowledges the source); false to
-    /// take the real Interrupt exception (vector 0x80000200).
+    /// set). Called between instructions (the next instruction to fetch is
+    /// s.pc; a redirect writes s.pc). Return true if the kernel serviced it
+    /// without vectoring (HLE runs the registered handlers / acknowledges
+    /// the source); false to take the real Interrupt exception (vector
+    /// 0x80000200).
     virtual bool on_interrupt(EeCore& core) = 0;
+
+    /// BREAK 0x1000+slot fetched from the trampoline page (M2, DECISIONS.md
+    /// #35): the guest call the HLE kernel made has returned. Return true
+    /// if the hook consumed it (execution continues at s.next_pc); false
+    /// makes the core stop with StopReason::Trampoline (stop_code = slot),
+    /// which is what NullKernelHook does.
+    virtual bool on_trampoline(EeCore& core, u32 slot) = 0;
 
     /// pc == s.hook_pc: the instruction at pc is NOT executed; the hook
     /// emulates the function (typically sets $v0 and next_pc = $ra).
@@ -57,6 +66,7 @@ public:
     bool on_syscall(EeCore& core) override;
     bool on_break(EeCore& core, u32 code) override;
     bool on_interrupt(EeCore& core) override;
+    bool on_trampoline(EeCore& core, u32 slot) override;
     void on_pc_hit(EeCore& core) override;
     const char* name() const override { return "null"; }
 };

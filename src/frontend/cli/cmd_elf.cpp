@@ -229,7 +229,8 @@ int cmd_elf(int argc, char** argv) {
     switch (r.reason) {
         case StopReason::Fatal:
         case StopReason::Trampoline: return kFatal;
-        case StopReason::Unimpl: return kUnimpl;
+        case StopReason::Unimpl:
+        case StopReason::SifBoundary: return kUnimpl;
         case StopReason::BudgetCycles:
         case StopReason::BudgetFrames: return kBudget;
         case StopReason::None:

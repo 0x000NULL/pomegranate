@@ -39,8 +39,9 @@ public:
     void reset(u32 entry_pc);
 
     /// Run until s.cycles >= target, or until a stop condition
-    /// (ExitPort / Trampoline / Fatal). Returns Halted immediately if the
-    /// core is halted. Never returns None.
+    /// (ExitPort / Trampoline / Fatal / Idle). Returns Halted immediately if
+    /// the core is halted and Idle if it is parked (s.idle). Never returns
+    /// None.
     StopReason run_to(Cycles target);
     /// Exactly n instructions (interrupts still delivered), for tests.
     StopReason run_steps(u64 n);
@@ -74,7 +75,7 @@ public:
 
     void dump(FILE* out) const;
 
-    /// "EECP" v1 followed by "VU0R" v1.
+    /// "EECP" v2 followed by "VU0R" v1.
     void serialize(Stream& st);
 
     EeState s{};

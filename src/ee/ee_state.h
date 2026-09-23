@@ -46,6 +46,7 @@ enum class StopReason : u8 {
     Trampoline,  // BREAK from the HLE trampoline page (stop_code = slot)
     Fatal,       // unrecoverable exception / bug; state dumped
     StepLimit,   // run_steps() executed its n instructions
+    Idle,        // the HLE kernel parked the EE (nothing runnable); Machine skips time
 };
 
 struct TlbEntry {
@@ -59,6 +60,13 @@ struct Cop0State {
     u32 r[32]{};
     /// Count == u32(cycles - count_base). MTC0 Count sets count_base.
     Cycles count_base = 0;
+    /// Performance counters (MFPS/MTPS/MFPC/MTPC, COP0 reg 25; lane P at
+    /// M2): PCCR and the two PCRs, each PCR lazy like Count when its event
+    /// counts processor cycles (pcr_base = the cycle count at the last
+    /// write/enable).
+    u32 pccr = 0;
+    u32 pcr[2]{};
+    Cycles pcr_base[2]{};
     /// TLB scratch: TLBWI/TLBR/TLBP only read/write these at M1; the fixed
     /// page map is never modified by them (DECISIONS.md M0 #7).
     TlbEntry tlb[48]{};
@@ -97,8 +105,13 @@ struct EeState {
     /// happened (EI/DI/ERET/MTC0 Status|Cause|Compare|Count, set_int_line,
     /// slice start); consumed by the run loop before the next step.
     bool irq_recheck = true;
-    /// Idle EE (M2 HLE: nothing runnable) or stopped for good (exit/fatal).
+    /// Stopped for good (exit port / fatal).
     bool halted = false;
+    /// Idle EE (M2 HLE: nothing runnable). run_to() returns StopReason::Idle
+    /// without fetching; the Machine advances time to the next scheduler
+    /// event instead. Cleared by the kernel (wake_from_idle) or by the
+    /// Machine when an interrupt becomes deliverable. Serialized.
+    bool idle = false;
     /// BC0x condition input (CPCOND0; DMAC "all channels idle" later).
     bool cpcond0 = true;
 

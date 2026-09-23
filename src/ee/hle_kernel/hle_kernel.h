@@ -1,30 +1,38 @@
-// EE HLE kernel, first slice (M1): the KernelHook the Machine attaches to
-// the R5900 core. Implements honestly the handful of syscalls a ps2sdk
-// crt0/libc startup makes before main() and at exit (SetupThread,
-// SetupHeap, FlushCache, semaphores that never block, INTC/DMAC handler
-// registration, Exit, GetMemorySize, OSD config, Copy...) and counts every
-// other number under Cat::syscall so "what does the game need next" is a
-// ranked table (PS2EMU_PROMPT.md 4.4, DECISIONS.md #22).
+// EE HLE kernel (M2): the KernelHook the Machine attaches to the R5900
+// core. It owns threads, semaphores, interrupt handler chains, alarms,
+// syscall overrides and the "call guest code from HLE" frames, and it
+// counts every syscall it does not implement under Cat::syscall so "what
+// does the game need next" stays a ranked table (PS2EMU_PROMPT.md 4.4,
+// DECISIONS.md #22, #35).
 //
-// No thread scheduler exists yet: WaitSema on a zero count is fatal (M2),
-// registered INTC handlers are acknowledged but not run (M2 runs them via
-// the trampoline page), DMAC handlers/SetSyscall/GetEntryAddress are
-// recorded and STUB-logged.
+// Layout (one lane per file, DECISIONS.md #35):
+//   hle_kernel.cpp   top-level dispatch, boot syscalls (SetupThread/
+//                    SetupHeap/EndOfHeap), fioWrite intercept, serialize
+//   hle_threads.cpp  TCBs, ready queues, semaphores, sleep/wakeup,
+//                    reschedule(): dispatch_threads()
+//   hle_calls.cpp    frames, on_interrupt/on_trampoline, INTC/DMAC chains,
+//                    alarms, SetSyscall/GetEntryAddress: dispatch_calls()
+//   hle_misc.cpp     GS/TLB/cache/OSD/_print/Deci2/...: dispatch_misc()
+//
+// Execution model: every guest call made by the kernel is a continuation.
+// The kernel pushes a Frame, redirects the core (hle_context.h: the
+// redirect depends on the Site the kernel was entered from), and returns
+// to the core loop; the guest returns through a trampoline slot
+// (hle_slots.h) or a syscall that pops the frame. EeCore::step is never
+// re-entered and every piece of continuation state is a POD that
+// serializes ("HLEK" v2).
 //
 // Syscall convention (ps2sdk ee/kernel/src/kernel.S): number in $v1 as a
-// signed 32-bit value (negative = interrupt-context "i" variant), args in
-// $a0..$a3, result in $v0.
-//
-// The fioWrite intercept (on_pc_hit): ps2sdk libc prints via fioWrite ->
-// SIF RPC, which needs the IOP (M3). Every ps2autotests ELF has one
-// fioWrite whose 9-word prologue is identical; find_fio_write() locates it
-// and, when the core fetches that PC, the hook copies `a2` bytes from `a1`
-// to the SIO TX FIFO (fd 1/2) and returns `v0 = a2` to `$ra`.
+// signed 32-bit value (negative = interrupt-context "i" variant, same
+// table slot as |n|), args in $a0..$a3 (+ $t0 as the fifth: SetupThread's
+// root_func), result in $v0.
 #pragma once
 #include <span>
 
+#include "common/scheduler.h"
 #include "common/types.h"
 #include "ee/ee_kernel_hook.h"
+#include "ee/hle_kernel/hle_context.h"
 
 namespace ps2 {
 class Stream;
@@ -35,21 +43,53 @@ namespace ps2::ee {
 
 class Intc;
 class Sio;
+class EeTimers;
+
+/// Thread status bits (ps2sdk kernel.h THS_*; hardware-recorded values).
+namespace ths {
+inline constexpr u8 RUN = 0x01;
+inline constexpr u8 READY = 0x02;
+inline constexpr u8 WAIT = 0x04;
+inline constexpr u8 SUSPEND = 0x08;
+inline constexpr u8 WAITSUSPEND = 0x0C;
+inline constexpr u8 DORMANT = 0x10;
+}  // namespace ths
+
+/// Thread wait types (ps2sdk TSW_*).
+namespace tsw {
+inline constexpr u8 NONE = 0;
+inline constexpr u8 SLEEP = 1;
+inline constexpr u8 SEMA = 2;
+}  // namespace tsw
 
 class HleKernel final : public KernelHook {
 public:
-    static constexpr unsigned kMaxSemas = 256;       // ids 1..255; 0 is never handed out
-    static constexpr unsigned kMaxIntcHandlers = 128;
-    static constexpr unsigned kMaxDmacHandlers = 128;
-    static constexpr unsigned kIntcCauses = 16;      // lines 0..14 valid (VALID_MASK)
+    // --- limits (ps2sdk kernel.h) ------------------------------------------
+    static constexpr unsigned kMaxThreads = 256;       // id 0 = idle context, 1 = main
+    static constexpr unsigned kMaxSemas = 256;         // ids 1..255; 0 is never handed out
+    static constexpr unsigned kMaxPriorities = 128;
+    static constexpr unsigned kMaxHandlers = 128;      // per table (INTC, DMAC)
+    static constexpr unsigned kMaxAlarms = 64;
+    static constexpr unsigned kMaxFrames = 8;
+    static constexpr unsigned kIntcCauses = 16;        // lines 0..14 valid (VALID_MASK)
     static constexpr unsigned kDmacCauses = 16;
     static constexpr unsigned kSyscallSlots = 256;
+    static constexpr u16 kNoLink = 0xFFFF;
 
-    /// Top of user RAM the kernel hands SetupThread(stack = -1) callers.
-    /// TODO(verify): the real kernel's reserved region above the stack;
-    /// 0x01FF0000 leaves the top 64 KB untouched.
-    static constexpr u32 kDefaultStackTop = 0x01FF0000u;
+    // --- addresses --------------------------------------------------------------
     static constexpr u32 kRamSize = 0x02000000u;
+    /// Kernel interrupt stack (inside the reserved first MB): handler chains
+    /// and kernel-handler overrides run here; nested frames continue below
+    /// the current sp.
+    static constexpr u32 kIntrStackTop = 0x000FFFF0u;
+    /// The idle context's stack (nothing runs on it; a parked BREAK only).
+    static constexpr u32 kIdleStackTop = 0x000EFFF0u;
+    /// Alarm callbacks run on the kernel dispatcher stack (ps2sdk eenull.s:
+    /// "Set stack address to 0x00081fc0 ... shares the same stack").
+    static constexpr u32 kAlarmStackTop = 0x00081FC0u;
+    /// M1's default for SetupThread(stack = -1); superseded at M2 by ps2tek's
+    /// "end of RDRAM - stack_size" (lane T updates callers).
+    static constexpr u32 kDefaultStackTop = 0x01FF0000u;
 
     /// GetOsdConfigParam default (ps2sdk osd_config.h ConfigParam bitfield):
     /// spdifMode 0, screenType 0 (4:3), videoOutput 0 (RGB), japLanguage 1
@@ -57,6 +97,21 @@ public:
     /// timezoneOffset 0.
     static constexpr u32 kOsdConfigDefault = (1u << 4) | (1u << 16);
 
+    // --- tables -------------------------------------------------------------------
+    struct Tcb {
+        u8 used = 0;
+        u8 status = 0;      // ths::*
+        u8 wait_type = 0;   // tsw::*
+        u16 wait_id = 0;    // sema id while wait_type == SEMA
+        s16 init_prio = 0;
+        s16 cur_prio = 0;
+        u32 func = 0, stack = 0, stack_size = 0, gp = 0, attr = 0, option = 0;
+        u32 arg = 0;        // StartThread argument
+        u32 root = 0;       // where a returning entry function lands (inherited from the creator)
+        u32 wakeup_count = 0;
+        u16 q_prev = kNoLink, q_next = kNoLink;  // ready queue / sema waiter links
+        ThreadContext ctx{};
+    };
     struct Sema {
         s32 count = 0;
         s32 max_count = 0;
@@ -65,23 +120,61 @@ public:
         u32 attr = 0;
         u32 option = 0;
         u8 used = 0;
+        u16 wait_head = kNoLink, wait_tail = kNoLink;
     };
     struct Handler {
         u32 cause = 0;
         u32 fn = 0;
-        u32 next = 0;
         u32 arg = 0;
+        u16 next = kNoLink;  // next handler in this cause's chain
+        u8 has_arg = 0;      // AddIntcHandler2 form: handler(cause, arg, addr)
+        u8 enabled = 1;
         u8 used = 0;
+    };
+    struct Alarm {
+        u8 used = 0;
+        u32 callback = 0, common = 0, gp = 0;
+        s64 target_tick = 0;  // absolute HBLANK tick
+        u16 target16 = 0;     // (T3_COUNT + time) & 0xFFFF as the kernel would report it
+        u16 time16 = 0;
+        EventId event{};
+    };
+    enum class FrameKind : u8 {
+        None,
+        IntcChain,        // walking cause's handler chain; cursor = current handler id
+        DmacChain,
+        KernelHandler,    // SetSyscall(0x120 + cause) override for the whole cause
+        AlarmCb,          // alarm callback (user mode, kAlarmStackTop)
+        SyscallOverride,  // SetSyscall(n) override running in the caller's context
+        EntryCall,        // GetEntryAddress slot call (syscall n via the trampoline)
+    };
+    struct Frame {
+        FrameKind kind = FrameKind::None;
+        u8 cause = 0;
+        u8 alarm_id = 0;
+        u16 cursor = kNoLink;
+        u32 saved_ra = 0;
+        u32 return_pc = 0;
+        u32 saved_status = 0;
+        u8 has_saved = 0;   // interrupt kinds save the whole context
+        ThreadContext saved{};
     };
 
     HleKernel() = default;
 
     /// Construction-time binding; none of it is saved.
-    void attach(EeCore& core, Intc& intc, EeBus& bus, Sio& sio);
-    /// Forget every semaphore/handler/heap record (fio hook included).
+    void attach(EeCore& core, Intc& intc, EeBus& bus, Sio& sio, EeTimers& timers);
+    /// Binds EventKind::Alarm on `sched` (call after the scheduler is (re)created).
+    void bind(Scheduler& sched);
+    /// Forget every thread/semaphore/handler/alarm/frame/heap record (fio hook included).
     void reset();
-    /// "HLEK" v1.
+    /// "HLEK" v2.
     void serialize(Stream& st);
+
+    /// Makes thread 1 the running main thread (priority 0, root 0) with the
+    /// boot registers already seeded by Machine::load_elf. ps2tek: ExecPS2
+    /// "creates a thread with priority 0 (main thread)".
+    void boot_main_thread(u32 pc, u32 sp, u32 gp);
 
     /// pc of the libc fioWrite to intercept (0 = none). Mirrored into
     /// EeState::hook_pc so the core's fetch loop sees it.
@@ -95,45 +188,124 @@ public:
     bool on_syscall(EeCore& core) override;
     bool on_break(EeCore& core, u32 code) override;
     bool on_interrupt(EeCore& core) override;
+    bool on_trampoline(EeCore& core, u32 slot) override;
     void on_pc_hit(EeCore& core) override;
     const char* name() const override { return "hle"; }
 
-    // --- state for tests / M2 ----------------------------------------------------
+    // --- seams between the families (each implemented in its own file) ---------
+    /// Top-level: syscall overrides, then the families in order, then
+    /// unimplemented_syscall(). Returns true when handled (always, today).
+    bool dispatch(EeCore& core, s32 number, Site site);
+    bool dispatch_boot(EeCore& core, s32 number, Site site);      // hle_kernel.cpp
+    bool dispatch_threads(EeCore& core, s32 number, Site site);   // hle_threads.cpp
+    bool dispatch_calls(EeCore& core, s32 number, Site site);     // hle_calls.cpp
+    bool dispatch_misc(EeCore& core, s32 number, Site site);      // hle_misc.cpp
+
+    // threads (hle_threads.cpp)
+    /// ps2tek's reschedule: run the highest-priority READY thread, or go
+    /// idle. Deferred (dispatch_pending_) while a frame is open or
+    /// dispatching is disabled.
+    void reschedule(EeCore& core, Site site);
+    void make_ready(u32 id);              ///< READY at the tail of its priority queue
+    void unlink_ready(u32 id);            ///< remove from its ready queue (no status change)
+    void switch_to(EeCore& core, u32 id, Site site);
+    void go_idle(EeCore& core, Site site);
+    /// A scheduler event (alarm) or an INTC line needs the core: clear
+    /// EeState::idle; the pc stays parked at slot::kIdle.
+    void wake_from_idle(EeCore& core);
+
+    // calls (hle_calls.cpp)
+    Frame* push_frame(EeCore& core, FrameKind kind, Site site);
+    void pop_frame(EeCore& core, Site site);
+    /// Starts cause's handler chain (or its kernel-handler override).
+    /// Returns false when nothing is registered for the cause.
+    bool start_intc_chain(EeCore& core, unsigned cause, Site site);
+    bool start_dmac_chain(EeCore& core, unsigned channel, Site site);
+
+    // --- state for tests --------------------------------------------------------------
     u32 heap_start() const { return heap_start_; }
     u32 heap_end() const { return heap_end_; }
     u32 stack_top() const { return stack_top_; }
     u32 root_func() const { return root_func_; }
     u32 thread_args() const { return thread_args_; }
     u32 osd_config() const { return osd_config_; }
+    bool hle_active() const { return hle_active_; }
+    u32 current_thread() const { return current_; }
+    bool dispatch_pending() const { return dispatch_pending_; }
+    unsigned frame_depth() const { return frame_depth_; }
+    const Frame& frame(unsigned i) const { return frames_[i % kMaxFrames]; }
+    const Tcb& thread(unsigned id) const { return threads_[id & (kMaxThreads - 1)]; }
     const Sema& sema(unsigned id) const { return semas_[id & (kMaxSemas - 1)]; }
-    const Handler& intc_handler(unsigned id) const { return intc_handlers_[id & (kMaxIntcHandlers - 1)]; }
-    const Handler& dmac_handler(unsigned id) const { return dmac_handlers_[id & (kMaxDmacHandlers - 1)]; }
+    const Handler& intc_handler(unsigned id) const { return intc_handlers_[id & (kMaxHandlers - 1)]; }
+    const Handler& dmac_handler(unsigned id) const { return dmac_handlers_[id & (kMaxHandlers - 1)]; }
+    const Alarm& alarm(unsigned id) const { return alarms_[id & (kMaxAlarms - 1)]; }
+    u16 intc_chain_head(unsigned cause) const { return intc_chain_head_[cause & (kIntcCauses - 1)]; }
+    u16 dmac_chain_head(unsigned ch) const { return dmac_chain_head_[ch & (kDmacCauses - 1)]; }
     bool intc_has_handler(unsigned cause) const;
     u32 syscall_override(unsigned n) const { return syscall_table_[n & (kSyscallSlots - 1)]; }
+    u32 kernel_intc_override(unsigned cause) const { return kernel_intc_override_[cause & (kIntcCauses - 1)]; }
+    u64 gs_imr() const { return gs_imr_; }
     /// Syscalls dispatched through on_syscall (implemented or not).
     u64 syscalls_seen() const { return syscalls_seen_; }
+    u64 thread_switches() const { return thread_switches_; }
+    u32 threads_created() const { return threads_created_; }
+    bool sif_boundary_hit() const { return sif_boundary_hit_; }
+    u32 first_sif_syscall() const { return first_sif_syscall_; }
 
 private:
-    bool dispatch(EeCore& core, s32 number);
+    friend struct HleKernelAccess;  // tests
+
+    // hle_kernel.cpp
     void sys_setup_thread(EeCore& core);
     void sys_setup_heap(EeCore& core);
-    s32 sys_create_sema(EeCore& core, u32 ptr);
-    s32 sys_add_intc_handler(u32 cause, u32 fn, u32 next);
-    s32 sys_remove_intc_handler(u32 cause, u32 id);
-    s32 sys_add_dmac_handler(u32 cause, u32 fn, u32 next);
-    s32 sys_remove_dmac_handler(u32 cause, u32 id);
     void unimplemented_syscall(s32 number);
+    void serialize_threads(Stream& st);  // hle_threads.cpp
+    void serialize_calls(Stream& st);    // hle_calls.cpp
+    void serialize_misc(Stream& st);     // hle_misc.cpp
+    static void on_alarm_event(void* self, u64 param, Cycles now);  // hle_calls.cpp
 
     EeCore* core_ = nullptr;
     Intc* intc_ = nullptr;
     EeBus* bus_ = nullptr;
     Sio* sio_ = nullptr;
+    EeTimers* timers_ = nullptr;
+    Scheduler* sched_ = nullptr;
 
+    // threads
+    Tcb threads_[kMaxThreads]{};
+    u16 ready_head_[kMaxPriorities]{};
+    u16 ready_tail_[kMaxPriorities]{};
     Sema semas_[kMaxSemas]{};
-    Handler intc_handlers_[kMaxIntcHandlers]{};
-    Handler dmac_handlers_[kMaxDmacHandlers]{};
-    u32 syscall_table_[kSyscallSlots]{};
+    u32 current_ = 0;
+    bool dispatch_pending_ = false;
+    u32 dispatch_disable_depth_ = 0;
+    bool hle_active_ = false;
+    u64 thread_switches_ = 0;
+    u32 threads_created_ = 0;
 
+    // calls
+    Handler intc_handlers_[kMaxHandlers]{};
+    Handler dmac_handlers_[kMaxHandlers]{};
+    u16 intc_chain_head_[kIntcCauses]{};
+    u16 dmac_chain_head_[kDmacCauses]{};
+    u32 kernel_intc_override_[kIntcCauses]{};
+    u32 syscall_table_[kSyscallSlots]{};
+    Alarm alarms_[kMaxAlarms]{};
+    Frame frames_[kMaxFrames]{};
+    unsigned frame_depth_ = 0;
+    u32 vsync_flag_ptr_ = 0;
+    u32 vsync_csr_ptr_ = 0;
+
+    // misc
+    u32 gs_crt_interlace_ = 0, gs_crt_mode_ = 0, gs_crt_ffmd_ = 0;
+    u64 gs_imr_ = 0;
+    u32 cpu_timer_handler_ = 0;
+    u32 osd_config_ = kOsdConfigDefault;
+    u32 osd_config2_ = 0x00010200u;  // Config2Param: format 0, version 2, language 1 (English)
+    bool sif_boundary_hit_ = false;
+    u32 first_sif_syscall_ = 0;
+
+    // boot
     u32 heap_start_ = 0;
     u32 heap_end_ = 0;
     u32 stack_top_ = 0;
@@ -141,7 +313,6 @@ private:
     u32 root_func_ = 0;
     u32 thread_args_ = 0;
     u32 thread_gp_ = 0;
-    u32 osd_config_ = kOsdConfigDefault;
     u32 fio_hook_pc_ = 0;
     u64 syscalls_seen_ = 0;
 };

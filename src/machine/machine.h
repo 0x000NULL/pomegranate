@@ -45,6 +45,10 @@ struct MachineConfig {
     /// Scan the loaded ELF for the ps2sdk libc fioWrite prologue and
     /// intercept it (ps2autotests print path). `ps2emu elf` only.
     bool libc_fio_hook = true;
+    /// Stop at the first SIF interaction (a SIF/SBUS register access at
+    /// 0x1000F200.. or a Sif* syscall): the IOP side is M3, so `ps2emu run`
+    /// reports how far the EE got instead of spinning on a flag.
+    bool stop_at_sif = false;
 };
 
 struct RunBudget {
@@ -60,8 +64,9 @@ enum class StopReason : u8 {
     BudgetFrames,  // the frame budget is spent
     GuestExit,     // exit port / Exit(): exit_code valid
     Fatal,         // EE fatal exception (dump on the log sink)
-    Trampoline,    // reserved: reported as Fatal at M1 (no HLE caller exists)
+    Trampoline,    // a trampoline slot no HLE frame was waiting for (fatal)
     Unimpl,        // stop_on_unimpl and a counter fired
+    SifBoundary,   // stop_at_sif and the guest touched the SIF (M3 starts here)
 };
 
 const char* stop_reason_name(StopReason r);
@@ -79,6 +84,8 @@ struct RunResult {
     Cycles cycles = 0;       // core cycles at return
     u64 frames = 0;          // vblank frames at return
     int exit_code = 0;       // valid when reason == GuestExit
+    Cycles idle_cycles = 0;  // cycles skipped while the EE was parked (cumulative)
+    u32 first_sif = 0;       // valid when reason == SifBoundary: register address or syscall id
 };
 
 class Machine {
@@ -124,6 +131,7 @@ public:
     ee::HleKernel& kernel() { return kernel_; }
     ee::DebugExit& debug_exit() { return exit_; }
     u64 frames() const { return vblank_.frames(); }
+    Cycles idle_cycles() const { return idle_cycles_; }
     int exit_code() const { return exit_code_; }
     StopReason last_stop() const { return last_stop_; }
     u32 elf_entry() const { return elf_entry_; }
@@ -160,6 +168,8 @@ private:
     bool elf_loaded_ = false;
     u32 elf_entry_ = 0;
     int exit_code_ = 0;
+    Cycles idle_cycles_ = 0;
+    u32 first_sif_ = 0;
     StopReason last_stop_ = StopReason::None;
 };
 

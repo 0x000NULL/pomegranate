@@ -49,6 +49,7 @@ bool NullKernelHook::on_interrupt(EeCore&) {
     ++interrupts_seen;
     return false;
 }
+bool NullKernelHook::on_trampoline(EeCore&, u32) { return false; }
 void NullKernelHook::on_pc_hit(EeCore& core) {
     ++pc_hits;
     core.s.next_pc = core.s.gpr[mips::kRa].w[0];
@@ -220,6 +221,7 @@ void EeCore::step() {
 
 StopReason EeCore::run_to(Cycles target) {
     if (s.halted) return StopReason::Halted;
+    if (s.idle) return StopReason::Idle;
     s.stop = StopReason::None;
     s.irq_recheck = true;
     while (s.cycles < target) {
@@ -236,6 +238,7 @@ StopReason EeCore::run_to(Cycles target) {
 
 StopReason EeCore::run_steps(u64 n) {
     if (s.halted) return StopReason::Halted;
+    if (s.idle) return StopReason::Idle;
     s.stop = StopReason::None;
     s.irq_recheck = true;
     for (u64 i = 0; i < n; ++i) {
@@ -251,7 +254,7 @@ StopReason EeCore::run_steps(u64 n) {
 }
 
 void EeCore::serialize(Stream& st) {
-    if (st.section_begin("EECP", 1)) {
+    if (st.section_begin("EECP", 2)) {
         for (auto& g : s.gpr) st.quad(g);
         st.quad(s.hi);
         st.quad(s.lo);
@@ -268,6 +271,9 @@ void EeCore::serialize(Stream& st) {
         st.value(s.instructions);
         st.array(s.cop0.r);
         st.value(s.cop0.count_base);
+        st.value(s.cop0.pccr);
+        st.array(s.cop0.pcr);
+        st.array(s.cop0.pcr_base);
         for (auto& t : s.cop0.tlb) {
             st.value(t.entry_hi);
             st.value(t.entry_lo0);
@@ -279,11 +285,13 @@ void EeCore::serialize(Stream& st) {
         st.value(s.cop1.fcr31);
         st.value(s.int_lines);
         // irq_recheck is transient (forced true after a load) and not saved.
-        u8 ha = s.halted ? 1 : 0, cp = s.cpcond0 ? 1 : 0, stop = static_cast<u8>(s.stop);
+        u8 ha = s.halted ? 1 : 0, id = s.idle ? 1 : 0, cp = s.cpcond0 ? 1 : 0, stop = static_cast<u8>(s.stop);
         st.value(ha);
+        st.value(id);
         st.value(cp);
         st.value(stop);
         s.halted = ha != 0;
+        s.idle = id != 0;
         s.cpcond0 = cp != 0;
         s.stop = static_cast<StopReason>(stop);
         st.value(s.stop_code);
@@ -307,6 +315,10 @@ void exec_syscall_break(EeCore& c, u32 w) {
     }
     const u32 code = mips::break_code(w);
     if (code >= 0x1000u && (c.s.pc & 0x1FFFF000u) == EeBus::kTrampolineBase) {
+        // A guest call made by the HLE kernel returned (or a syscall entry
+        // address was called). The hook owns the slot table; a hook that
+        // declines leaves the core stopped with the slot for its caller.
+        if (c.hook->on_trampoline(c, code - 0x1000u)) return;
         c.request_stop(StopReason::Trampoline, code - 0x1000u);
         return;
     }

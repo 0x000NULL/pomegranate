@@ -36,6 +36,7 @@ const char* stop_reason_name(StopReason r) {
         case StopReason::Fatal: return "fatal";
         case StopReason::Trampoline: return "trampoline";
         case StopReason::Unimpl: return "unimpl";
+        case StopReason::SifBoundary: return "sif-boundary";
     }
     return "?";
 }
@@ -72,7 +73,7 @@ Machine::Machine(const MachineConfig& cfg)
       vblank_(sched_, intc_, timers_, timing_),
       hub_(timers_, intc_, sio_, exit_) {
     core_.attach(ee_bus_, kernel_);
-    kernel_.attach(core_, intc_, ee_bus_, sio_);
+    kernel_.attach(core_, intc_, ee_bus_, sio_, timers_);
     reset();
 }
 
@@ -109,6 +110,7 @@ void Machine::reset() {
     sched_ = Scheduler{};
     timers_.bind(sched_);
     vblank_.bind(sched_);
+    kernel_.bind(sched_);
 
     intc_.reset();
     timers_.reset();
@@ -124,6 +126,8 @@ void Machine::reset() {
     elf_loaded_ = false;
     elf_entry_ = 0;
     exit_code_ = 0;
+    idle_cycles_ = 0;
+    first_sif_ = 0;
     last_stop_ = StopReason::None;
 }
 
@@ -166,6 +170,7 @@ bool Machine::load_elf(std::span<const u8> bytes, const std::string& argv0, std:
     core_.s.gpr[mips::kA0].d[0] = 1;
     core_.s.gpr[mips::kA1].d[0] = argv_addr;
     core_.s.gpr[28].d[0] = 0;  // $gp
+    kernel_.boot_main_thread(elf_entry_, kBootStackTop, 0);
 
     if (cfg_.libc_fio_hook) {
         u32 hook = 0;
@@ -204,6 +209,8 @@ RunResult Machine::run(const RunBudget& budget) {
         r.cycles = core_.s.cycles;
         r.frames = vblank_.frames();
         r.exit_code = exit_code_;
+        r.idle_cycles = idle_cycles_;
+        r.first_sif = first_sif_;
         return r;
     };
 
@@ -224,6 +231,19 @@ RunResult Machine::run(const RunBudget& budget) {
         if (core_.s.cycles >= limit) return finish(StopReason::BudgetCycles);
 
         const Cycles target = std::min(sched_.next_deadline(), limit);
+        if (core_.s.idle) {
+            // Nothing runnable: skip to the next scheduler event without
+            // fetching. Events may wake the kernel (alarm) or assert an INTC
+            // line; a deliverable interrupt un-parks the core and the next
+            // run_to delivers it to the idle context.
+            idle_cycles_ += target - core_.s.cycles;
+            core_.s.cycles = target;
+            sched_.advance_to(target);
+            if (core_.s.idle && core_.interrupt_deliverable()) core_.s.idle = false;
+            if (core_.s.halted) return finish(core_.s.stop == ee::StopReason::ExitPort ? StopReason::GuestExit : StopReason::Fatal);
+            if (cfg_.stop_on_unimpl && g_counters.any_unimpl()) return finish(StopReason::Unimpl);
+            continue;
+        }
         const ee::StopReason sr = core_.run_to(target);
         sched_.advance_to(core_.s.cycles);
 
@@ -242,19 +262,24 @@ RunResult Machine::run(const RunBudget& budget) {
                 return finish(StopReason::Fatal);
             case ee::StopReason::Halted:
                 return finish(core_.s.stop == ee::StopReason::ExitPort ? StopReason::GuestExit : StopReason::Fatal);
+            case ee::StopReason::Idle:
             case ee::StopReason::None:
             case ee::StopReason::SliceDone:
             case ee::StopReason::StepLimit:
                 break;
         }
         if (cfg_.stop_on_unimpl && g_counters.any_unimpl()) return finish(StopReason::Unimpl);
+        if (cfg_.stop_at_sif && kernel_.sif_boundary_hit()) {
+            first_sif_ = kernel_.first_sif_syscall();
+            return finish(StopReason::SifBoundary);
+        }
     }
 }
 
 // --- save state -------------------------------------------------------------------------
 
 void Machine::serialize(Stream& st) {
-    if (st.section_begin("MACH", 1)) {
+    if (st.section_begin("MACH", 2)) {
         u8 region = static_cast<u8>(cfg_.region);
         u64 frames = vblank_.frames();
         s32 code = exit_code_;
@@ -267,6 +292,8 @@ void Machine::serialize(Stream& st) {
         st.value(loaded);
         st.value(elf_entry_);
         st.bytes(elf_sha_, sizeof elf_sha_);
+        st.value(idle_cycles_);
+        st.value(first_sif_);
         st.section_end();
         if (st.loading()) {
             exit_code_ = code;
@@ -292,7 +319,7 @@ void Machine::serialize(Stream& st) {
 
 u64 Machine::config_hash() const {
     u64 h = 0xCBF29CE484222325ull;
-    h = fnv1a64_bytes("ps2emu-m1", 9, h);
+    h = fnv1a64_bytes("ps2emu-m2", 9, h);
     const u8 region = static_cast<u8>(cfg_.region);
     h = fnv1a64_bytes(&region, 1, h);
     h = fnv1a64_bytes(elf_sha_, sizeof elf_sha_, h);
