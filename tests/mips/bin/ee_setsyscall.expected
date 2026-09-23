@@ -1,0 +1,8 @@
+machine type -> 0
+override -> 1234
+s0 ok -> 1
+ra ok -> 1
+override with args -> 42
+entry(0x7F) addr -> 9fc107f0
+entry(0x7F) called -> 02000000
+entry(0xF5) -> 0

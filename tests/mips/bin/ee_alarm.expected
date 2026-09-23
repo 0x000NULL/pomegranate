@@ -1,0 +1,11 @@
+setalarm -> 0
+setalarm2 -> 1
+release 1 -> 1
+release 1 again -> -1
+main: sleep
+cb: id=0 time=100 common=1234
+cb: isetalarm ok -> 1
+main: woke -> 1
+cb2: time=150 common=abcd
+main: woke again -> 1
+release fired -> -1

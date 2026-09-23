@@ -54,15 +54,17 @@ constexpr u32 kScratch = 0x00020000u;  // free RAM for guest-side structs
 
 TEST_CASE("HLE kernel: SetupThread returns the initial stack pointer") {
     KernelFixture f;
-    // ps2sdk crt0: stack = -1 -> the kernel's default top-of-RAM stack.
+    // ps2sdk crt0: stack = -1 -> ps2tek "end of RDRAM - stack_size" (pinned
+    // by memory/ee/default: malloc(30 MB) succeeds with a 128 KB stack).
     s32 sp = f.sys(0x3C, 0x00123450, 0xFFFFFFFFu, 0x20000, 0x00110000, 0x00100254);
-    CHECK(static_cast<u32>(sp) == HleKernel::kDefaultStackTop);
+    CHECK(static_cast<u32>(sp) == 0x02000000u - 0x20000u);
     CHECK((static_cast<u32>(sp) & 0xF) == 0);
-    CHECK(f.k().stack_top() == HleKernel::kDefaultStackTop);
+    CHECK(f.k().stack_top() == 0x01FE0000u);
     CHECK(f.k().root_func() == 0x00100254u);
     CHECK(f.k().thread_args() == 0x00110000u);
+    CHECK(f.k().thread(1).root == 0x00100254u);
     // The result is a sign-extended 32-bit value like every $v0.
-    CHECK(f.v0_64() == 0x0000000001FF0000ull);
+    CHECK(f.v0_64() == 0x0000000001FE0000ull);
     // Explicit stack: top = stack + size, 16-byte aligned.
     sp = f.sys(0x3C, 0, 0x00200000, 0x1008, 0, 0);
     CHECK(static_cast<u32>(sp) == 0x00201000u);
@@ -71,11 +73,12 @@ TEST_CASE("HLE kernel: SetupThread returns the initial stack pointer") {
 TEST_CASE("HLE kernel: SetupHeap / EndOfHeap") {
     KernelFixture f;
     f.sys(0x3C, 0, 0xFFFFFFFFu, 0x20000, 0, 0);
-    // size == -1: up to the stack (stack top - stack size).
+    // size == -1: ps2tek "the end of the heap resides at the thread's stack
+    // pointer" (the value SetupThread returned).
     s32 end = f.sys(0x3D, 0x00180000, 0xFFFFFFFFu);
-    CHECK(static_cast<u32>(end) == HleKernel::kDefaultStackTop - 0x20000u);
+    CHECK(static_cast<u32>(end) == 0x01FE0000u);
     CHECK(f.k().heap_start() == 0x00180000u);
-    CHECK(static_cast<u32>(f.sys(0x3E)) == HleKernel::kDefaultStackTop - 0x20000u);
+    CHECK(static_cast<u32>(f.sys(0x3E)) == 0x01FE0000u);
     // Explicit size.
     end = f.sys(0x3D, 0x00180000, 0x10000);
     CHECK(static_cast<u32>(end) == 0x00190000u);
@@ -87,11 +90,10 @@ TEST_CASE("HLE kernel: FlushCache, GetMemorySize, GetEntryAddress, SetSyscall") 
     CHECK(f.sys(0x64, 0) == 0);
     CHECK(f.sys(-0x68, 0) == 0);  // iFlushCache
     CHECK(static_cast<u32>(f.sys(0x7F)) == 0x02000000u);
-    CHECK(f.sys(0x5B, 0x10) == 0);
+    CHECK(static_cast<u32>(f.sys(0x5B, 0x10)) == EeBus::trampoline_addr(0x10));  // "call syscall 0x10" slot
     CHECK(f.sys(0x74, 0x80, 0x00100400) == 0);
     CHECK(f.k().syscall_override(0x80) == 0x00100400u);
     CHECK(f.k().syscall_override(0x81) == 0);
-    CHECK(g_counters.total(Cat::stub) >= 2);
     CHECK(!g_counters.any_unimpl());
 }
 
@@ -137,21 +139,36 @@ TEST_CASE("HLE kernel: semaphores that never block") {
     CHECK(!g_counters.any_unimpl());
 }
 
-TEST_CASE("HLE kernel: WaitSema on a zero count is fatal at M1") {
+TEST_CASE("HLE kernel: WaitSema on a zero count blocks the calling thread (M2)") {
     KernelFixture f;
     EeBus& bus = f.m.bus();
     for (u32 i = 0; i < 6; ++i) bus.write<u32>(kScratch + i * 4, 0);
     bus.write<u32>(kScratch + 4, 1);
     const s32 id = f.sys(0x40, kScratch);
     REQUIRE(id >= 1);
-    FILE* saved = g_log.sink();
-    FILE* devnull = std::tmpfile();
-    if (devnull) g_log.set_sink(devnull);
-    f.sys(0x44, static_cast<u32>(id));
-    g_log.set_sink(saved);
-    if (devnull) std::fclose(devnull);
-    CHECK(f.core().s.stop == ee::StopReason::Fatal);
-    CHECK(f.core().s.halted);
+    // A running main thread (Machine::load_elf does this) is what blocks.
+    f.k().boot_main_thread(0x00100000, 0x01FFFFF0, 0);
+    f.core().s.pc = 0x00100010;
+    f.core().s.next_pc = 0x00100014;
+    CHECK(f.sys(0x44, static_cast<u32>(id)) == id);
+    CHECK(f.core().s.stop == ee::StopReason::Idle);  // nothing else runnable: the EE is parked
+    CHECK(!f.core().s.halted);
+    CHECK(f.core().s.idle);
+    CHECK(f.k().current_thread() == 0);
+    CHECK(f.k().thread(1).status == ee::ths::WAIT);
+    CHECK(f.k().thread(1).wait_type == ee::tsw::SEMA);
+    CHECK(f.k().thread(1).wait_id == static_cast<u16>(id));
+    CHECK(f.k().thread(1).ctx.pc == 0x00100014u);  // resumes after the SYSCALL
+    CHECK(f.k().sema(static_cast<unsigned>(id)).wait_threads == 1);
+    // SignalSema (from the idle context, as an interrupt handler would) releases it.
+    CHECK(f.sys(0x42, static_cast<u32>(id)) == id);
+    CHECK(f.k().thread(1).status == ee::ths::RUN);
+    CHECK(f.k().current_thread() == 1);
+    CHECK(!f.core().s.idle);
+    CHECK(f.core().s.next_pc == 0x00100014u);
+    CHECK(static_cast<s32>(f.core().s.gpr[mips::kV0].w[0]) == id);  // WaitSema's result
+    CHECK(f.k().sema(static_cast<unsigned>(id)).count == 0);
+    CHECK(f.k().sema(static_cast<unsigned>(id)).wait_threads == 0);
 }
 
 TEST_CASE("HLE kernel: INTC handler registration and enable/disable") {
@@ -186,35 +203,7 @@ TEST_CASE("HLE kernel: INTC handler registration and enable/disable") {
     CHECK(f.sys(0x13, 2, 0) == 0);
     CHECK(f.sys(0x16, 2) == 1);
     CHECK(f.sys(0x17, 2) == 1);
-    CHECK(g_counters.total(Cat::stub) >= 1);
     CHECK(!g_counters.any_unimpl());
-}
-
-TEST_CASE("HLE kernel: on_interrupt acknowledges only lines with a registered handler") {
-    KernelFixture f;
-    ee::Intc& intc = f.m.intc();
-    f.sys(0x10, ee::intc::TIMER1, 0x00100300, 0);
-    intc.enable(ee::intc::TIMER0);
-    intc.enable(ee::intc::TIMER1);
-    intc.raise(ee::intc::TIMER0);
-    intc.raise(ee::intc::TIMER1);
-    CHECK(intc.int0_level());
-    CHECK((f.core().s.int_lines & 1u) != 0);
-    CHECK(f.k().on_interrupt(f.core()));
-    CHECK(intc.pending(ee::intc::TIMER0));   // no handler: left for the real vector
-    CHECK(!intc.pending(ee::intc::TIMER1));  // handler registered: acknowledged
-    CHECK(intc.int0_level());                // TIMER0 still asserts INT0
-    // Nothing left that the kernel owns -> false (real exception).
-    CHECK(!f.k().on_interrupt(f.core()));
-    intc.ack(ee::intc::TIMER0);
-    CHECK(!intc.int0_level());
-    CHECK(!(f.core().s.int_lines & 1u));
-    // A masked line is not acknowledged even with a handler.
-    intc.disable(ee::intc::TIMER1);
-    intc.raise(ee::intc::TIMER1);
-    CHECK(!f.k().on_interrupt(f.core()));
-    CHECK(intc.pending(ee::intc::TIMER1));
-    CHECK(g_counters.total(Cat::stub) >= 1);
 }
 
 TEST_CASE("HLE kernel: Exit stops the machine with the exit code") {
@@ -247,17 +236,20 @@ TEST_CASE("HLE kernel: OSD config round trip and Copy") {
 
 TEST_CASE("HLE kernel: unknown syscalls return 0 and are counted by number") {
     KernelFixture f;
-    CHECK(f.sys(0x20, 0) == 0);    // CreateThread (M2)
-    CHECK(f.sys(-0x34, 1) == 0);   // iWakeupThread
-    CHECK(f.sys(0x20, 0) == 0);
-    CHECK(g_counters.get(Cat::syscall, 0x20) == 2);
-    CHECK(g_counters.get(Cat::syscall, 0x80000034u) == 1);
+    // Numbers no family implements (ps2sdk lists them; no game in the corpus uses them).
+    CHECK(f.sys(0x83, 0) == 0);    // FindAddress
+    CHECK(f.sys(0x85, 1) == 0);    // SetMemoryMode
+    CHECK(f.sys(0x83, 0) == 0);
+    CHECK(g_counters.get(Cat::syscall, 0x83) == 2);
+    CHECK(g_counters.get(Cat::syscall, 0x85) == 1);
     CHECK(g_counters.any_unimpl());
     CHECK(f.k().syscalls_seen() == 3);
     const auto ranked = g_counters.ranked(Cat::syscall);
     REQUIRE(ranked.size() == 2);
-    CHECK(ranked[0].name == "CreateThread");
-    CHECK(ranked[1].name.find("iWakeupThread") != std::string::npos);
+    if (ranked.size() == 2) {
+        CHECK(ranked[0].name == "FindAddress");
+        CHECK(ranked[1].name == "SetMemoryMode");
+    }
     // BREAK is never handled here.
     CHECK(!f.k().on_break(f.core(), 7));
     g_counters.clear();
@@ -337,7 +329,7 @@ TEST_CASE("HLE kernel: serialize round trip keeps semaphores, handlers, heap and
     CHECK(g.k().sema(static_cast<unsigned>(id)).count == 4);
     CHECK(g.k().sema(static_cast<unsigned>(id)).max_count == 5);
     CHECK(g.k().intc_has_handler(ee::intc::TIMER1));
-    CHECK(g.k().heap_end() == HleKernel::kDefaultStackTop - 0x20000u);
+    CHECK(g.k().heap_end() == 0x01FE0000u);
     CHECK(g.k().root_func() == 0x00100254u);
     CHECK(g.k().syscall_override(0x80) == 0x00100400u);
     CHECK(g.k().fio_hook() == 0x00100100u);

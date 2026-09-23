@@ -1,0 +1,35 @@
+main: id -> 1
+main: status=01 init=0 cur=0 wait=0 wakeups=0
+main: status=01 init=0 cur=100 wait=0 wakeups=0
+main: self status (null) -> 01
+create A -> 2
+create B -> 3
+create C -> 4
+A: status=10 init=30 cur=30 wait=0 wakeups=0
+A: start arg=000a id=2
+A: main: status=02 init=0 cur=100 wait=0 wakeups=0
+B: start arg=000b id=3
+B: A: status=02 init=30 cur=30 wait=0 wakeups=0
+B: main: status=02 init=0 cur=100 wait=0 wakeups=0
+A: resume, start B -> 3
+A: B: status=10 init=20 cur=20 wait=0 wakeups=0
+A: start C -> 4
+A: C: status=02 init=40 cur=40 wait=0 wakeups=0
+C: start arg=000c id=4
+main: resume, start A -> 2
+A: status=10 init=30 cur=30 wait=0 wakeups=0
+B: status=10 init=20 cur=20 wait=0 wakeups=0
+C: status=10 init=40 cur=40 wait=0 wakeups=0
+delete A -> 2
+delete A again -> -1
+start A after delete -> -1
+B: start arg=0000 id=3
+B: A: status=-1
+B: main: status=02 init=0 cur=100 wait=0 wakeups=0
+main: restart B -> 3
+D: status=02 init=100 cur=100 wait=0 wakeups=0
+D: run
+E: run
+main: after rotate
+D: resume
+main: done

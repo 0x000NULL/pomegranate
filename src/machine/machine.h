@@ -28,6 +28,7 @@
 #include "ee/ee_debug_exit.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_io_hub.h"
+#include "ee/ee_sif_boundary.h"
 #include "ee/ee_sio.h"
 #include "ee/ee_timers.h"
 #include "ee/ee_vblank.h"
@@ -71,6 +72,16 @@ enum class StopReason : u8 {
 
 const char* stop_reason_name(StopReason r);
 
+/// What the first SIF interaction was (RunResult::first_sif_kind).
+enum class SifKind : u8 {
+    None,      // no SIF interaction observed
+    Register,  // a load/store in 0x1000F200..0x1000F2FF: first_sif = register address
+    Syscall,   // a Sif* syscall: first_sif = the $v1 number as the kernel recorded it
+};
+
+/// "register SIF_MSCOM (0x1000f200)" / "syscall SifSetDma (0x77)" / "none".
+std::string sif_boundary_text(SifKind kind, u32 id);
+
 /// ps2autotests-style output normalization (their gentest.py): CRLF -> LF,
 /// drop everything before "-- TEST BEGIN" and everything after the
 /// "-- TEST END" line. Applied to both sides of an --expect comparison
@@ -86,6 +97,8 @@ struct RunResult {
     int exit_code = 0;       // valid when reason == GuestExit
     Cycles idle_cycles = 0;  // cycles skipped while the EE was parked (cumulative)
     u32 first_sif = 0;       // valid when reason == SifBoundary: register address or syscall id
+    SifKind first_sif_kind = SifKind::None;
+    u32 first_sif_pc = 0;    // pc of the accessing instruction (register) or of the slice end (syscall)
 };
 
 class Machine {
@@ -130,11 +143,14 @@ public:
     ee::VblankSource& vblank() { return vblank_; }
     ee::HleKernel& kernel() { return kernel_; }
     ee::DebugExit& debug_exit() { return exit_; }
+    ee::SifBoundary& sif() { return sif_; }
     u64 frames() const { return vblank_.frames(); }
     Cycles idle_cycles() const { return idle_cycles_; }
     int exit_code() const { return exit_code_; }
     StopReason last_stop() const { return last_stop_; }
     u32 elf_entry() const { return elf_entry_; }
+    SifKind first_sif_kind() const { return first_sif_kind_; }
+    u32 first_sif() const { return first_sif_; }
     /// Lowercase hex SHA-256 of the loaded ELF ("" before load_elf).
     std::string elf_sha256_hex() const;
     /// pc of the intercepted fioWrite, 0 if none was found/enabled.
@@ -143,7 +159,10 @@ public:
 private:
     static void irq_sink(void* self, bool level);
     static void stop_sink(void* self, int code);
+    static void sif_sink(void* self, u32 addr, bool write);
     void install_maps();
+    /// Record the first SIF interaction (once) and log the boundary line.
+    void note_sif(SifKind kind, u32 id, u32 pc);
 
     MachineConfig cfg_;
     ee::VideoTiming timing_;
@@ -161,6 +180,7 @@ private:
     ee::EeTimers timers_;
     ee::Sio sio_;
     ee::DebugExit exit_;
+    ee::SifBoundary sif_;
     ee::VblankSource vblank_;
     ee::EeIoHub hub_;
 
@@ -170,6 +190,8 @@ private:
     int exit_code_ = 0;
     Cycles idle_cycles_ = 0;
     u32 first_sif_ = 0;
+    SifKind first_sif_kind_ = SifKind::None;
+    u32 first_sif_pc_ = 0;
     StopReason last_stop_ = StopReason::None;
 };
 

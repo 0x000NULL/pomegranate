@@ -18,10 +18,10 @@
 cpu/ee/alu
 cpu/ee/branch
 cpu/ee/branchdelay
-cpu/ee/lsu xfail m2
+cpu/ee/lsu
 cpu/ee/lsudelay
 cpu/ee/muldiv
-cpu/ee_cop0/performance xfail m2
+cpu/ee_cop0/performance
 cpu/ee_fpu/arithmetic
 cpu/ee_fpu/branch
 cpu/ee_fpu/branchdelay xfail bd-quirk
@@ -40,13 +40,13 @@ cpu/ee_simd/shuffle
 cpu/vu0_macro/integer
 cpu/vu0_macro/transfer xfail m5
 kernel/ee/interrupt/dmac_order xfail m4
-kernel/ee/interrupt/intc_order xfail m2
-kernel/ee/thread/delete xfail m2
-kernel/ee/thread/exit xfail m2
-kernel/ee/thread/resume xfail m2
-kernel/ee/thread/sleep xfail m2
-kernel/ee/thread/stat xfail m2
-kernel/ee/thread/suspend xfail m2
-kernel/ee/thread/terminate xfail m2
-kernel/ee/thread/wakeup xfail m2
-memory/ee/default xfail m2
+kernel/ee/interrupt/intc_order
+kernel/ee/thread/delete
+kernel/ee/thread/exit
+kernel/ee/thread/resume
+kernel/ee/thread/sleep
+kernel/ee/thread/stat
+kernel/ee/thread/suspend
+kernel/ee/thread/terminate
+kernel/ee/thread/wakeup
+memory/ee/default

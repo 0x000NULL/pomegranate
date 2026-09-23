@@ -1,6 +1,7 @@
 #include "machine/machine.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <cstring>
 #include <limits>
 
@@ -11,6 +12,7 @@
 #include "common/savestate.h"
 #include "common/sha256.h"
 #include "ee/ee_regs.h"
+#include "ee/hle_kernel/syscall_table.h"
 
 namespace ps2 {
 
@@ -37,6 +39,31 @@ const char* stop_reason_name(StopReason r) {
         case StopReason::Trampoline: return "trampoline";
         case StopReason::Unimpl: return "unimpl";
         case StopReason::SifBoundary: return "sif-boundary";
+    }
+    return "?";
+}
+
+std::string sif_boundary_text(SifKind kind, u32 id) {
+    char buf[96];
+    switch (kind) {
+        case SifKind::None:
+            return "none";
+        case SifKind::Register: {
+            const char* name = ee::SifBoundary::register_name(id);
+            if (name[std::strlen(name) - 1] == '+')
+                std::snprintf(buf, sizeof buf, "register SIF+0x%02x (0x%08x)", id & 0xFFu, id);
+            else
+                std::snprintf(buf, sizeof buf, "register %s (0x%08x)", name, id);
+            return buf;
+        }
+        case SifKind::Syscall: {
+            // The kernel records the $v1 number; negative = i-variant of |n|.
+            const s32 n = static_cast<s32>(id);
+            const u32 mag = n < 0 ? static_cast<u32>(-n) : static_cast<u32>(n);
+            const char* name = ee_syscall_name(mag, n < 0);
+            std::snprintf(buf, sizeof buf, "syscall %s (%s0x%02x)", name ? name : "?", n < 0 ? "-" : "", mag);
+            return buf;
+        }
     }
     return "?";
 }
@@ -70,8 +97,9 @@ Machine::Machine(const MachineConfig& cfg)
       intc_(ee::IrqLine{this, &Machine::irq_sink}),
       timers_(sched_, intc_, core_.clock(), timing_),
       exit_(ee::StopSink{this, &Machine::stop_sink}),
+      sif_(ee::SifSink{this, &Machine::sif_sink}),
       vblank_(sched_, intc_, timers_, timing_),
-      hub_(timers_, intc_, sio_, exit_) {
+      hub_(timers_, intc_, sio_, sif_, exit_) {
     core_.attach(ee_bus_, kernel_);
     kernel_.attach(core_, intc_, ee_bus_, sio_, timers_);
     reset();
@@ -85,6 +113,28 @@ void Machine::stop_sink(void* self, int code) {
     Machine* m = static_cast<Machine*>(self);
     m->exit_code_ = code;
     m->core_.request_stop(ee::StopReason::ExitPort, static_cast<u32>(code));
+}
+
+void Machine::sif_sink(void* self, u32 addr, bool write) {
+    Machine* m = static_cast<Machine*>(self);
+    if (!m->cfg_.stop_at_sif) return;  // merely counted (Cat::unmapped), like an unrouted block
+    (void)write;
+    // Inside step(): s.pc is still the accessing instruction. Stop after it
+    // without halting: SliceDone makes run_to return at once and the run
+    // loop then sees the boundary.
+    m->note_sif(SifKind::Register, addr, m->core_.s.pc);
+    m->core_.request_stop(ee::StopReason::SliceDone, 0);
+}
+
+void Machine::note_sif(SifKind kind, u32 id, u32 pc) {
+    if (first_sif_kind_ != SifKind::None) return;
+    first_sif_kind_ = kind;
+    first_sif_ = id;
+    first_sif_pc_ = pc;
+    g_counters.bump(Cat::progress, fnv1a32("sif boundary"), "sif boundary");
+    // The milestone line: printed regardless of the channel mask (one per run).
+    g_log.printf(LogCh::ee_kernel, "reached SIF boundary: %s at pc %08x, cycles %" PRId64,
+                 sif_boundary_text(kind, id).c_str(), pc, core_.s.cycles);
 }
 
 void Machine::install_maps() {
@@ -116,6 +166,7 @@ void Machine::reset() {
     timers_.reset();
     sio_.reset();
     exit_.reset();
+    sif_.reset();
     vblank_.reset();
     kernel_.reset();
     core_.reset(0);
@@ -128,6 +179,8 @@ void Machine::reset() {
     exit_code_ = 0;
     idle_cycles_ = 0;
     first_sif_ = 0;
+    first_sif_kind_ = SifKind::None;
+    first_sif_pc_ = 0;
     last_stop_ = StopReason::None;
 }
 
@@ -211,7 +264,18 @@ RunResult Machine::run(const RunBudget& budget) {
         r.exit_code = exit_code_;
         r.idle_cycles = idle_cycles_;
         r.first_sif = first_sif_;
+        r.first_sif_kind = first_sif_kind_;
+        r.first_sif_pc = first_sif_pc_;
         return r;
+    };
+    // A Sif* syscall sets the kernel flag from inside dispatch; the register
+    // path records itself through sif_sink. Either way the boundary is final
+    // for this configuration: the IOP side is M3.
+    auto sif_reached = [&]() {
+        if (!cfg_.stop_at_sif) return false;
+        if (first_sif_kind_ == SifKind::None && kernel_.sif_boundary_hit())
+            note_sif(SifKind::Syscall, kernel_.first_sif_syscall(), core_.s.pc);
+        return first_sif_kind_ != SifKind::None;
     };
 
     if (core_.s.halted) {
@@ -219,6 +283,7 @@ RunResult Machine::run(const RunBudget& budget) {
         if (last_stop_ == StopReason::GuestExit || last_stop_ == StopReason::Fatal) return finish(last_stop_);
         return finish(core_.s.stop == ee::StopReason::ExitPort ? StopReason::GuestExit : StopReason::Fatal);
     }
+    if (sif_reached()) return finish(StopReason::SifBoundary);
 
     const Cycles start = core_.s.cycles;
     const Cycles limit =
@@ -269,22 +334,20 @@ RunResult Machine::run(const RunBudget& budget) {
                 break;
         }
         if (cfg_.stop_on_unimpl && g_counters.any_unimpl()) return finish(StopReason::Unimpl);
-        if (cfg_.stop_at_sif && kernel_.sif_boundary_hit()) {
-            first_sif_ = kernel_.first_sif_syscall();
-            return finish(StopReason::SifBoundary);
-        }
+        if (sif_reached()) return finish(StopReason::SifBoundary);
     }
 }
 
 // --- save state -------------------------------------------------------------------------
 
 void Machine::serialize(Stream& st) {
-    if (st.section_begin("MACH", 2)) {
+    if (st.section_begin("MACH", 3)) {
         u8 region = static_cast<u8>(cfg_.region);
         u64 frames = vblank_.frames();
         s32 code = exit_code_;
         u8 stop = static_cast<u8>(last_stop_);
         u8 loaded = elf_loaded_ ? 1 : 0;
+        u8 sif_kind = static_cast<u8>(first_sif_kind_);
         st.value(region);
         st.value(frames);
         st.value(code);
@@ -294,11 +357,14 @@ void Machine::serialize(Stream& st) {
         st.bytes(elf_sha_, sizeof elf_sha_);
         st.value(idle_cycles_);
         st.value(first_sif_);
+        st.value(sif_kind);
+        st.value(first_sif_pc_);
         st.section_end();
         if (st.loading()) {
             exit_code_ = code;
             last_stop_ = static_cast<StopReason>(stop);
             elf_loaded_ = loaded != 0;
+            first_sif_kind_ = sif_kind <= static_cast<u8>(SifKind::Syscall) ? static_cast<SifKind>(sif_kind) : SifKind::None;
         }
     }
     sched_.serialize(st);
@@ -311,6 +377,7 @@ void Machine::serialize(Stream& st) {
     vblank_.serialize(st);
     sio_.serialize(st);
     exit_.serialize(st);
+    sif_.serialize(st);
     if (st.loading()) {
         intc_.sync();
         core_.s.irq_recheck = true;

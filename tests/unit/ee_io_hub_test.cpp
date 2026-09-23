@@ -12,6 +12,7 @@
 #include "ee/ee_intc.h"
 #include "ee/ee_io_hub.h"
 #include "ee/ee_regs.h"
+#include "ee/ee_sif_boundary.h"
 #include "ee/ee_sio.h"
 #include "ee/io_device.h"
 
@@ -56,9 +57,9 @@ struct Fix {
     EeMemory ee;
     IopMemory iop;
     EeBus bus;
-    RecDevice timers, intc, sio, exit;
+    RecDevice timers, intc, sio, sif, exit;
     EeIoHub hub;
-    Fix() : hub(timers, intc, sio, exit) {
+    Fix() : hub(timers, intc, sio, sif, exit) {
         bus.install_fixed_map(ee, iop);
         hub.attach(bus);
     }
@@ -75,7 +76,9 @@ TEST_CASE("EE io hub: routes blocks to the right device") {
     CHECK(f.hub.route(0x1000F0FCu) == &f.intc);
     CHECK(f.hub.route(0x1000F100u) == &f.sio);
     CHECK(f.hub.route(0x1000F1C0u) == &f.sio);
-    CHECK(f.hub.route(0x1000F200u) == nullptr);  // SIF
+    CHECK(f.hub.route(0x1000F200u) == &f.sif);  // SIF boundary device
+    CHECK(f.hub.route(0x1000F2FCu) == &f.sif);
+    CHECK(f.hub.route(0x1000F300u) == nullptr);  // MCH etc.
     CHECK(f.hub.route(0x1000FF00u) == &f.exit);
     CHECK(f.hub.route(0x1000FFF0u) == &f.exit);
     CHECK(f.hub.route(0xB000FFF0u) == &f.exit);  // alias bits ignored
@@ -179,16 +182,91 @@ TEST_CASE("EE io hub: unrouted registers count under Cat::unmapped keyed by the 
     f.bus.write<u32>(0x1000E000u, 1);          // D_CTRL
     f.bus.write<u8>(0x1000F591u, 1);           // D_ENABLEW, narrow: keyed by the word
     CHECK(f.bus.read<u64>(0x1000F520u) == 0);  // D_ENABLER, wide: counted once
-    CHECK(f.bus.read<u16>(0x1000F242u) == 0);  // SIF_CTRL, narrow
+    CHECK(f.bus.read<u16>(0x1000F432u) == 0);  // MCH_DRD, narrow
     g_log.set_sink(old);
     CHECK(g_counters.get(Cat::unmapped, 0x10003020u) == 2);
     CHECK(g_counters.get(Cat::unmapped, 0x1000E000u) == 1);
     CHECK(g_counters.get(Cat::unmapped, 0x1000F590u) == 1);
     CHECK(g_counters.get(Cat::unmapped, 0x1000F520u) == 1);
-    CHECK(g_counters.get(Cat::unmapped, 0x1000F240u) == 1);
+    CHECK(g_counters.get(Cat::unmapped, 0x1000F430u) == 1);
     CHECK(g_counters.any_unimpl());
     CHECK(f.timers.reads.empty());
     CHECK(f.intc.reads.empty());
+    g_counters.clear();
+}
+
+TEST_CASE("EE io hub: block 0xF2 reaches the SIF device at all three aliases") {
+    Fix f;
+    f.bus.write<u32>(0x1000F200u, 0x11);  // SIF_MSCOM, kuseg
+    f.bus.write<u32>(0x9000F220u, 0x22);  // SIF_MSFLG, kseg0
+    f.bus.write<u32>(0xB000F240u, 0x33);  // SIF_CTRL, kseg1
+    REQUIRE(f.sif.writes.size() == 3);
+    CHECK(f.sif.writes[0].addr == 0x1000F200u);
+    CHECK(f.sif.writes[0].value == 0x11);
+    CHECK(f.sif.writes[1].addr == 0x1000F220u);
+    CHECK(f.sif.writes[1].value == 0x22);
+    CHECK(f.sif.writes[2].addr == 0x1000F240u);
+    CHECK(f.sif.writes[2].value == 0x33);
+    f.sif.read_return = 0x40000;
+    CHECK(f.bus.read<u32>(0x1000F230u) == 0x40000);  // SIF_SMFLG
+    CHECK(f.bus.read<u32>(0x9000F230u) == 0x40000);
+    CHECK(f.bus.read<u32>(0xB000F230u) == 0x40000);
+    REQUIRE(f.sif.reads.size() == 3);
+    for (const auto& r : f.sif.reads) CHECK(r.addr == 0x1000F230u);
+    // Narrow and wide accesses go through the same device.
+    f.bus.write<u16>(0x1000F242u, 0xBEEF);
+    REQUIRE(f.sif.narrow_writes.size() == 1);
+    CHECK(f.sif.narrow_writes[0].addr == 0x1000F242u);
+    f.sif.addr_based = true;
+    CHECK(f.bus.read<u64>(0xB000F260u) == ((u64(0xAA00F264u) << 32) | 0xAA00F260u));  // SIF_BD6
+    CHECK(f.timers.reads.empty());
+    CHECK(f.intc.reads.empty());
+}
+
+TEST_CASE("EE io hub: the real SifBoundary device counts like an unrouted block and reports the first access") {
+    EeMemory ee;
+    IopMemory iop;
+    EeBus bus;
+    bus.install_fixed_map(ee, iop);
+    RecDevice timers, intc, sio, exit;
+    struct Seen {
+        int calls = 0;
+        u32 addr = 0;
+        bool write = false;
+    } seen;
+    SifBoundary sif(SifSink{&seen, [](void* self, u32 addr, bool write) {
+                                auto* s = static_cast<Seen*>(self);
+                                ++s->calls;
+                                s->addr = addr;
+                                s->write = write;
+                            }});
+    EeIoHub hub(timers, intc, sio, sif, exit);
+    hub.attach(bus);
+    g_counters.clear();
+    FILE* old = g_log.sink();
+    g_log.set_sink(nullptr);
+    CHECK(bus.read<u32>(0xB000F230u) == 0);  // SIF_SMFLG reads 0 (no IOP yet)
+    bus.write<u32>(0x1000F200u, 0x00080000u);
+    bus.write<u8>(0x1000F241u, 1);
+    CHECK(bus.read<u64>(0x1000F260u) == 0);
+    g_log.set_sink(old);
+    CHECK(sif.hit());
+    CHECK(sif.first_addr() == 0x1000F230u);
+    CHECK(!sif.first_was_write());
+    CHECK(seen.calls == 1);  // the sink fires once, on the first access
+    CHECK(seen.addr == 0x1000F230u);
+    CHECK(!seen.write);
+    CHECK(g_counters.get(Cat::unmapped, 0x1000F230u) == 1);
+    CHECK(g_counters.get(Cat::unmapped, 0x1000F200u) == 1);
+    CHECK(g_counters.get(Cat::unmapped, 0x1000F240u) == 1);  // narrow write keyed by the word
+    CHECK(g_counters.get(Cat::unmapped, 0x1000F260u) == 1);  // 64-bit read: two words (0x260, 0x264)
+    CHECK(g_counters.get(Cat::unmapped, 0x1000F264u) == 1);
+    CHECK(g_counters.any_unimpl());
+    CHECK(std::string(SifBoundary::register_name(0x1000F200u)) == "SIF_MSCOM");
+    CHECK(std::string(SifBoundary::register_name(0x1000F244u)) == "SIF_CTRL");
+    CHECK(std::string(SifBoundary::register_name(0x1000F2F0u)) == "SIF+");
+    sif.reset();
+    CHECK(!sif.hit());
     g_counters.clear();
 }
 
@@ -218,7 +296,8 @@ TEST_CASE("EE io hub: real devices behind the hub") {
     int sink_code = -1;
     StopSink sink{&sink_code, [](void* self, int code) { *static_cast<int*>(self) = code; }};
     DebugExit exit(sink);
-    EeIoHub hub(timers, intc, sio, exit);
+    SifBoundary sif(SifSink{});
+    EeIoHub hub(timers, intc, sio, sif, exit);
     hub.attach(bus);
 
     bus.write<u32>(0xB000F010u, 0x201);  // toggle GS and TIMER0

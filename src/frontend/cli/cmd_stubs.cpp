@@ -1,13 +1,9 @@
-// Placeholders for the sub-commands that need the CPU cores (M1+). They exist
-// now so the Makefile targets and CLI shape are frozen at M0.
+// Placeholders for the sub-commands that need later milestones. They exist
+// so the Makefile targets and CLI shape stay frozen (`run` moved to
+// cmd_run.cpp at M2).
 #include <cstdio>
 
 #include "commands.h"
-
-int cmd_run(int, char**) {
-    std::fputs("ps2emu run: not implemented until M2 (EE kernel HLE)\n", stderr);
-    return 2;
-}
 
 int cmd_regress(int, char**) {
     std::fputs("ps2emu regress: not implemented until M4 (first pixels)\n", stderr);

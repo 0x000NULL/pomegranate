@@ -104,6 +104,81 @@ TEST_CASE("EE core: BREAK from the trampoline page reports a Trampoline stop wit
     CHECK_FALSE(f.core.s.halted);
 }
 
+namespace {
+
+/// A hook that owns the trampoline page: every slot BREAK returns to $ra.
+struct SlotHook final : KernelHook {
+    u32 slot_seen = 0xFFFFFFFFu;
+    bool on_syscall(EeCore&) override { return false; }
+    bool on_break(EeCore&, u32) override { return false; }
+    bool on_interrupt(EeCore&) override { return false; }
+    bool on_trampoline(EeCore& c, u32 slot) override {
+        slot_seen = slot;
+        c.s.next_pc = c.s.gpr[mips::kRa].w[0];
+        return true;
+    }
+    void on_pc_hit(EeCore&) override {}
+    const char* name() const override { return "slot"; }
+};
+
+/// A hook whose syscall parks the core (what HleKernel::go_idle does).
+struct IdleHook final : KernelHook {
+    bool on_syscall(EeCore& c) override {
+        c.s.idle = true;
+        c.request_stop(StopReason::Idle, 0);
+        return true;
+    }
+    bool on_break(EeCore&, u32) override { return false; }
+    bool on_interrupt(EeCore&) override { return false; }
+    bool on_trampoline(EeCore&, u32) override { return false; }
+    void on_pc_hit(EeCore&) override {}
+    const char* name() const override { return "idle"; }
+};
+
+}  // namespace
+
+TEST_CASE("EE core: a hook that consumes a trampoline BREAK takes precedence over StopReason::Trampoline") {
+    EeFixture f;
+    SlotHook hook;
+    f.core.attach(f.bus, hook);
+    f.load({as::nop(), as::nop(), as::nop()});
+    f.set64(mips::kRa, EeFixture::kBase + 4);
+    f.core.s.pc = EeBus::trampoline_addr(0xF0);
+    f.core.s.next_pc = f.core.s.pc + 4;
+    CHECK(f.run(1) == StopReason::StepLimit);
+    CHECK(hook.slot_seen == 0xF0);
+    CHECK(f.core.s.stop != StopReason::Trampoline);
+    CHECK(f.pc() == EeFixture::kBase + 4);  // continued at $ra, no exception, not halted
+    CHECK_FALSE(f.core.s.halted);
+    CHECK((f.cop0(cop0::STATUS) & cop0::status::EXL) == 0);
+    // Not a trampoline-page BREAK: the hook is not asked, the exception is taken.
+    f.load({as::brk(0x1005)});
+    CHECK(f.run(1) == StopReason::Fatal);
+    CHECK(hook.slot_seen == 0xF0);
+}
+
+TEST_CASE("EE core: run_to / run_steps return Idle for a parked core and right after the step that parks it") {
+    EeFixture f;
+    IdleHook hook;
+    f.core.attach(f.bus, hook);
+    f.load({as::nop(), as::syscall(), as::nop(), as::nop()});
+    CHECK(f.core.run_to(100) == StopReason::Idle);
+    CHECK(f.core.s.idle);
+    CHECK_FALSE(f.core.s.halted);
+    CHECK(f.core.s.cycles == 2);  // nop + the parking syscall
+    CHECK(f.pc() == EeFixture::kBase + 8);
+    // Parked: nothing is fetched, time does not move.
+    CHECK(f.core.run_to(100) == StopReason::Idle);
+    CHECK(f.run(5) == StopReason::Idle);
+    CHECK(f.core.s.cycles == 2);
+    CHECK(f.pc() == EeFixture::kBase + 8);
+    // Un-parked (wake_from_idle / a deliverable interrupt): runs on from pc.
+    f.core.s.idle = false;
+    CHECK(f.run(1) == StopReason::StepLimit);
+    CHECK(f.pc() == EeFixture::kBase + 12);
+    CHECK(f.core.s.cycles == 3);
+}
+
 TEST_CASE("EE core: fetch from a non-host-backed address is fatal, not a NOP slide") {
     EeFixture f;
     f.load({as::nop()});

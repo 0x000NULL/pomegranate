@@ -1,0 +1,23 @@
+main: id -> 1
+wakeup self -> -1
+cancel self -> 0
+wakeup L ok -> 1
+L: status=02 init=60 cur=60 wait=0 wakeups=1
+wakeup L ok -> 1
+L: status=02 init=60 cur=60 wait=0 wakeups=2
+cancel L -> 2
+L: status=02 init=60 cur=60 wait=0 wakeups=0
+wakeup L ok -> 1
+main: sleep
+L: sleep returned ok -> 1
+L: status=01 init=60 cur=60 wait=0 wakeups=0
+main: woke -> 1
+L: status=02 init=60 cur=60 wait=0 wakeups=0
+enable intc -> 1
+main: sleep for T0
+L: wakeup main ok -> 1
+main: woke -> 1
+irq ran -> 1
+irq wakeup ok -> 1
+count jumped: yes
+L: status=10 init=60 cur=60 wait=0 wakeups=0

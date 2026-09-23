@@ -79,6 +79,7 @@ void HleKernel::reset() {
     osd_config2_ = 0x00010200u;
     sif_boundary_hit_ = false;
     first_sif_syscall_ = 0;
+    reset_misc();  // lane P records (hle_misc.cpp)
 
     heap_start_ = heap_end_ = 0;
     stack_top_ = stack_size_ = 0;
@@ -163,6 +164,12 @@ void HleKernel::on_pc_hit(EeCore& core) {
     }
     ret(core, result);
     core.s.next_pc = core.s.gpr[mips::kRa].w[0];
+    // The real fioWrite blocks its caller in a SIF RPC round trip (WaitSema
+    // until the IOP answers), which runs the dispatcher; the intercept
+    // answers instantly but still passes through it, so a thread that
+    // suspended itself is RUN again "after rescheduling" (suspend.expected)
+    // and a higher-priority thread made READY meanwhile gets the CPU.
+    if (current_ != 0) reschedule(core, Site::InInstruction);
 }
 
 // --- dispatch -------------------------------------------------------------------
@@ -219,7 +226,7 @@ void HleKernel::sys_setup_thread(EeCore& core) {
     hle_active_ = true;
     u32 top;
     if (stack == 0xFFFFFFFFu) {
-        top = kDefaultStackTop;  // lane T: ps2tek "end of RDRAM - stack_size"
+        top = kRamSize - stack_size;  // ps2tek: "end of RDRAM - stack_size" (memory/ee/default)
     } else {
         top = stack + stack_size;
     }
@@ -228,7 +235,7 @@ void HleKernel::sys_setup_thread(EeCore& core) {
     Tcb& main = threads_[1];
     main.gp = gp;
     main.root = root;
-    main.stack = stack;
+    main.stack = stack == 0xFFFFFFFFu ? top : stack;
     main.stack_size = stack_size;
     LOG(ee_kernel, "SetupThread(gp=%08x stack=%08x size=%08x args=%08x root=%08x) -> sp %08x", gp, stack, stack_size,
         args, root, top);
@@ -241,8 +248,8 @@ void HleKernel::sys_setup_heap(EeCore& core) {
     const u32 start = arg(core, 0), size = arg(core, 1);
     heap_start_ = start;
     if (size == 0xFFFFFFFFu) {
-        const u32 top = stack_top_ ? stack_top_ : kDefaultStackTop;
-        heap_end_ = top - stack_size_;  // lane T: ps2tek "the end of the heap resides at the thread's stack pointer"
+        // ps2tek: "the end of the heap resides at the thread's stack pointer".
+        heap_end_ = stack_top_ ? stack_top_ : kDefaultStackTop;
     } else {
         heap_end_ = start + size;
     }

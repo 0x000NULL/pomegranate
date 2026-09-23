@@ -1,7 +1,19 @@
-// The remaining syscalls (lane P): exit, GS, TLB, cache, OSD config, Copy,
-// _print, Deci2, SIF boundary flagging. At the m2-interfaces step this file
-// carries the M1 set.
+// The remaining syscalls (lane P): Exit, GS CRT / IMR / H-V parameters,
+// COP0 access (GetCop0, CpuConfig, KSeg0, cache), the TLB family (recorded
+// into the COP0 scratch table, which is what TLBWI does too), OSD config 1
+// and 2, Copy, _print, Deci2Call / MachineType / PSMode, the recorded-but-
+// inert handler registrations (CPU timer, PGIF, SBUS, vector overrides),
+// event flags (retail kernels do not implement them), the reboot family
+// (fatal) and the SIF family, which counts as unimplemented AND flags the
+// SIF boundary for `ps2emu run` (DECISIONS.md #35 f).
+//
+// Rule (M2 plan, "Remaining syscalls"): every case either implements its
+// contract or falls to the default (return false -> unimplemented_syscall);
+// never a silent `return 0`. Values that hardware rows or ps2sdk do not
+// pin are marked TODO(verify) at the case.
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "common/bus.h"
 #include "common/counters.h"
@@ -9,6 +21,7 @@
 #include "common/savestate.h"
 #include "ee/ee_core.h"
 #include "ee/ee_interp.h"
+#include "ee/ee_regs.h"
 #include "ee/ee_sio.h"
 #include "ee/hle_kernel/hle_kernel.h"
 
@@ -17,23 +30,207 @@ namespace ps2::ee {
 namespace {
 
 namespace nr {
+constexpr s32 kResetEE = 0x01;
+constexpr s32 kSetGsCrt = 0x02;
 constexpr s32 kExit = 0x04;
+constexpr s32 kLoadExecPS2 = 0x06;
+constexpr s32 kExecPS2 = 0x07;
+constexpr s32 kRFU009 = 0x09;
+constexpr s32 kAddSbusIntcHandler = 0x0A;
+constexpr s32 kRemoveSbusIntcHandler = 0x0B;
+constexpr s32 kInterrupt2Iop = 0x0C;
+constexpr s32 kSetVTLBRefillHandler = 0x0D;
+constexpr s32 kSetVCommonHandler = 0x0E;
+constexpr s32 kSetVInterruptHandler = 0x0F;
 constexpr s32 kSetOsdConfigParam = 0x4A;
 constexpr s32 kGetOsdConfigParam = 0x4B;
+constexpr s32 kGetGsHParam = 0x4C;
+constexpr s32 kGetGsVParam = 0x4D;
+constexpr s32 kSetGsHParam = 0x4E;
+constexpr s32 kSetGsVParam = 0x4F;
+constexpr s32 kCreateEventFlag = 0x50;
+constexpr s32 kDeleteEventFlag = 0x51;
+constexpr s32 kSetEventFlag = 0x52;
+constexpr s32 kISetEventFlag = 0x53;  // positive: the one i-syscall ps2sdk numbers positively
+constexpr s32 kPutTLBEntry = 0x55;
+constexpr s32 kSetTLBEntry = 0x56;
+constexpr s32 kGetTLBEntry = 0x57;
+constexpr s32 kProbeTLBEntry = 0x58;
+constexpr s32 kExpandScratchPad = 0x59;
 constexpr s32 kCopy = 0x5A;
+constexpr s32 kKSeg0 = 0x60;
+constexpr s32 kEnableCache = 0x61;
+constexpr s32 kDisableCache = 0x62;
+constexpr s32 kGetCop0 = 0x63;
 constexpr s32 kFlushCache = 0x64;
+constexpr s32 kCpuConfig = 0x66;
+constexpr s32 kIGetCop0 = 0x67;
 constexpr s32 kIFlushCache = 0x68;
+constexpr s32 kICpuConfig = 0x6A;
+constexpr s32 kSifStopDma = 0x6B;
+constexpr s32 kSetCPUTimerHandler = 0x6C;
+constexpr s32 kSetCPUTimer = 0x6D;
+constexpr s32 kSetOsdConfigParam2 = 0x6E;
+constexpr s32 kGetOsdConfigParam2 = 0x6F;
+constexpr s32 kGsGetIMR = 0x70;
+constexpr s32 kGsPutIMR = 0x71;
+constexpr s32 kSetPgifHandler = 0x72;
+constexpr s32 kPrint = 0x75;
+constexpr s32 kSifDmaStat = 0x76;
+constexpr s32 kSifSetDma = 0x77;
+constexpr s32 kSifSetDChain = 0x78;
+constexpr s32 kSifSetReg = 0x79;
+constexpr s32 kSifGetReg = 0x7A;
+constexpr s32 kExecOSD = 0x7B;
+constexpr s32 kDeci2Call = 0x7C;
+constexpr s32 kPSMode = 0x7D;
+constexpr s32 kMachineType = 0x7E;
 constexpr s32 kGetMemorySize = 0x7F;
+constexpr s32 kInitTLB = 0x82;
+constexpr s32 kExecPSX = 0x87;
 }  // namespace nr
 
+constexpr u32 kTlbEntries = 48;
+constexpr u32 kVpn2Mask = 0xFFFFE000u;
+constexpr u32 kPageMaskBits = 0x01FFE000u;
+
 inline u32 arg(const EeCore& c, unsigned n) { return c.s.gpr[mips::kA0 + n].w[0]; }
+inline u64 arg64(const EeCore& c, unsigned n) { return c.s.gpr[mips::kA0 + n].d[0]; }
 inline void ret(EeCore& c, s32 v) { interp::set_gpr32(c, mips::kV0, static_cast<u32>(v)); }
+inline void ret64(EeCore& c, u64 v) { interp::set_gpr64(c, mips::kV0, v); }
+
+inline void tlb_stub() { STUB("ee.kernel", "TLB syscalls (fixed map: entries are recorded, never applied)"); }
+
+/// Reads a NUL-terminated guest string (bounded).
+std::string read_guest_string(EeBus& bus, u32 addr, size_t limit) {
+    std::string s;
+    for (size_t i = 0; i < limit; ++i) {
+        const u8 b = bus.read<u8>(addr + static_cast<u32>(i));
+        if (b == 0) break;
+        s.push_back(static_cast<char>(b));
+    }
+    return s;
+}
+
+/// The kernel's _print(fmt, ...): a minimal printf. Conversions %s %d %i
+/// %u %x %X %c %p %%, with the flags `-`, `0`, ` `, `+`, a decimal width
+/// and the l/ll/h length modifiers accepted and honoured for the integer
+/// forms. Anything else is copied through literally. Arguments: $a1..$a3,
+/// $t0..$t3 (the EE ABI passes eight integer arguments in registers, which
+/// is why SetupThread's fifth argument travels in $t0), then 32-bit words
+/// from $sp upwards. TODO(verify): the stack slot size of a variadic
+/// callee (4 vs 8 bytes); no corpus program prints more than seven values.
+std::string format_print(const EeCore& core, EeBus& bus, u32 fmt_addr) {
+    constexpr size_t kMaxOut = 2048;
+    const std::string fmt = read_guest_string(bus, fmt_addr, 4096);
+    std::string out;
+    unsigned argi = 0;
+    auto next_arg = [&]() -> u32 {
+        u32 v;
+        if (argi < 7)
+            v = core.s.gpr[mips::kA0 + 1 + argi].w[0];
+        else
+            v = bus.read<u32>(core.s.gpr[mips::kSp].w[0] + (argi - 7) * 4u);
+        ++argi;
+        return v;
+    };
+    char buf[64];
+    for (size_t i = 0; i < fmt.size() && out.size() < kMaxOut; ++i) {
+        const char ch = fmt[i];
+        if (ch != '%') {
+            out.push_back(ch);
+            continue;
+        }
+        // %[flags][width][length]conv
+        std::string spec = "%";
+        size_t j = i + 1;
+        while (j < fmt.size() && (fmt[j] == '-' || fmt[j] == '0' || fmt[j] == ' ' || fmt[j] == '+')) spec.push_back(fmt[j++]);
+        while (j < fmt.size() && fmt[j] >= '0' && fmt[j] <= '9') spec.push_back(fmt[j++]);
+        while (j < fmt.size() && (fmt[j] == 'l' || fmt[j] == 'h')) ++j;  // 32-bit values either way
+        if (j >= fmt.size()) {
+            out.append(fmt, i, std::string::npos);
+            break;
+        }
+        const char conv = fmt[j];
+        switch (conv) {
+            case '%':
+                out.push_back('%');
+                break;
+            case 's': {
+                const u32 p = next_arg();
+                const std::string s = p ? read_guest_string(bus, p, 1024) : std::string("(null)");
+                spec.push_back('s');
+                const int n = std::snprintf(nullptr, 0, spec.c_str(), s.c_str());
+                if (n > 0) {
+                    std::string tmp(static_cast<size_t>(n) + 1, '\0');
+                    std::snprintf(tmp.data(), tmp.size(), spec.c_str(), s.c_str());
+                    tmp.resize(static_cast<size_t>(n));
+                    out += tmp;
+                }
+                break;
+            }
+            case 'd':
+            case 'i':
+                spec.push_back('d');
+                std::snprintf(buf, sizeof buf, spec.c_str(), static_cast<s32>(next_arg()));
+                out += buf;
+                break;
+            case 'u':
+            case 'x':
+            case 'X':
+                spec.push_back(conv);
+                std::snprintf(buf, sizeof buf, spec.c_str(), next_arg());
+                out += buf;
+                break;
+            case 'c':
+                spec.push_back('c');
+                std::snprintf(buf, sizeof buf, spec.c_str(), static_cast<int>(next_arg() & 0xFFu));
+                out += buf;
+                break;
+            case 'p':
+                std::snprintf(buf, sizeof buf, "%08x", next_arg());
+                out += buf;
+                break;
+            default:
+                // Unknown conversion: copy the directive through untouched.
+                out.append(fmt, i, j - i + 1);
+                break;
+        }
+        i = j;
+    }
+    return out;
+}
+
+/// One log line per text line (Log::printf frames every call as a line).
+void emit_print(const std::string& text) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        const std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        if (!line.empty() || nl != std::string::npos) LOG(ee_stdout, "%s", line.c_str());
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+}
 
 }  // namespace
 
+void HleKernel::reset_misc() {
+    std::memset(gs_hparam_, 0, sizeof gs_hparam_);
+    gs_vparam_ = 0;
+    cpu_timer_compare_ = 0;
+    pgif_handler_ = 0;
+    reset_ee_mask_ = 0;
+    std::memset(sbus_handlers_, 0, sizeof sbus_handlers_);
+    std::memset(vector_handlers_, 0, sizeof vector_handlers_);
+}
+
 bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
-    const u32 a0 = arg(core, 0), a1 = arg(core, 1), a2 = arg(core, 2);
+    const u32 a0 = arg(core, 0), a1 = arg(core, 1), a2 = arg(core, 2), a3 = arg(core, 3);
+    const u32 t0 = core.s.gpr[mips::kT0].w[0];
+    u32* cop0r = core.s.cop0.r;
     switch (number) {
+        // --- exit / reboot -------------------------------------------------------------
         case nr::kExit: {
             LOG(ee_kernel, "Exit(%d)", static_cast<s32>(a0));
             if (sio_) sio_->flush();
@@ -41,6 +238,76 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
             core.request_stop(StopReason::ExitPort, a0);
             return true;
         }
+        case nr::kLoadExecPS2:
+        case nr::kExecPS2:
+        case nr::kExecOSD:
+        case nr::kExecPSX: {
+            const char* what = number == nr::kLoadExecPS2 ? "_LoadExecPS2"
+                               : number == nr::kExecPS2  ? "_ExecPS2"
+                               : number == nr::kExecOSD  ? "_ExecOSD"
+                                                          : "ExecPSX";
+            g_counters.bump(Cat::progress, fnv1a32("ee reboot request"), "EE reboot request (LoadExecPS2 family)");
+            LOG(ee_kernel, "%s(%08x, %08x, %08x): reboot requested", what, a0, a1, a2);
+            if (sio_) sio_->flush();
+            ret(core, -1);
+            core.fatal(number == nr::kLoadExecPS2 ? "reboot not supported (LoadExecPS2)"
+                       : number == nr::kExecPS2  ? "reboot not supported (ExecPS2)"
+                       : number == nr::kExecOSD  ? "reboot not supported (ExecOSD)"
+                                                  : "reboot not supported (ExecPSX)");
+            return true;
+        }
+
+        // --- GS ------------------------------------------------------------------------
+        case nr::kSetGsCrt:
+            // SetGsCrt(interlace, mode, ffmd): stored for the GS (M4) to consume.
+            gs_crt_interlace_ = a0;
+            gs_crt_mode_ = a1;
+            gs_crt_ffmd_ = a2;
+            LOG(ee_kernel, "SetGsCrt(interlace=%u, mode=%u, ffmd=%u)", a0, a1, a2);
+            ret(core, 0);
+            return true;
+        case nr::kGsGetIMR:
+        case -nr::kGsGetIMR:
+            // u64 GsGetIMR(void): the kernel's copy of the GS IMR privileged register.
+            ret64(core, gs_imr_);
+            return true;
+        case nr::kGsPutIMR:
+        case -nr::kGsPutIMR: {
+            // u64 GsPutIMR(u64 imr): a u64 travels in $a0 as one 64-bit
+            // register on the EE ABI. Returns the previous value
+            // (TODO(verify): ps2sdk declares the u64 result, not its meaning).
+            const u64 old = gs_imr_;
+            gs_imr_ = arg64(core, 0);
+            LOG(ee_kernel, "GsPutIMR(%016llx) (was %016llx)", static_cast<unsigned long long>(gs_imr_),
+                static_cast<unsigned long long>(old));
+            ret64(core, old);
+            return true;
+        }
+        case nr::kGetGsHParam:
+            // GetGsHParam(int* p1, int* p2, int* p3, int* p4)
+            if (bus_) {
+                const u32 ptrs[4] = {a0, a1, a2, a3};
+                for (unsigned i = 0; i < 4; ++i)
+                    if (ptrs[i]) bus_->write<u32>(ptrs[i], gs_hparam_[i]);
+            }
+            ret(core, 0);
+            return true;
+        case nr::kGetGsVParam:
+            ret(core, static_cast<s32>(gs_vparam_));
+            return true;
+        case nr::kSetGsHParam:
+            gs_hparam_[0] = a0;
+            gs_hparam_[1] = a1;
+            gs_hparam_[2] = a2;
+            gs_hparam_[3] = a3;
+            ret(core, 0);
+            return true;
+        case nr::kSetGsVParam:
+            gs_vparam_ = a0;
+            ret(core, 0);
+            return true;
+
+        // --- OSD configuration ----------------------------------------------------------
         case nr::kSetOsdConfigParam:
             if (bus_) osd_config_ = bus_->read<u32>(a0);
             ret(core, 0);
@@ -49,6 +316,26 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
             if (bus_) bus_->write<u32>(a0, osd_config_);
             ret(core, 0);
             return true;
+        case nr::kSetOsdConfigParam2:
+        case nr::kGetOsdConfigParam2: {
+            // (void* config, int size, int offset): `size` bytes at byte
+            // `offset` of the 4-byte Config2Param (ps2sdk osd_config.h).
+            if (bus_) {
+                u8 b[4];
+                std::memcpy(b, &osd_config2_, 4);
+                for (u32 i = 0; i < a1 && a2 + i < 4; ++i) {
+                    if (number == nr::kSetOsdConfigParam2)
+                        b[a2 + i] = bus_->read<u8>(a0 + i);
+                    else
+                        bus_->write<u8>(a0 + i, b[a2 + i]);
+                }
+                std::memcpy(&osd_config2_, b, 4);
+            }
+            ret(core, 0);
+            return true;
+        }
+
+        // --- memory / cache / COP0 ---------------------------------------------------------
         case nr::kCopy: {
             // Copy(dst, src, size): memcpy inside guest RAM, returns dst.
             if (bus_ && a2 != 0) {
@@ -65,11 +352,251 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
         }
         case nr::kFlushCache:
         case -nr::kIFlushCache:
+        case nr::kEnableCache:
+        case nr::kDisableCache:
+            // No cache model: the fixed page map is always coherent.
             ret(core, 0);
             return true;
+        case nr::kKSeg0:
+            // KSeg0(mode): the K0 field of Config (kseg0 cache mode).
+            cop0r[cop0::CONFIG] = (cop0r[cop0::CONFIG] & ~7u) | (a0 & 7u);
+            ret(core, 0);
+            return true;
+        case nr::kCpuConfig:
+        case -nr::kICpuConfig:
+            cop0r[cop0::CONFIG] = a0;
+            LOG(ee_kernel, "CpuConfig(%08x)", a0);
+            ret(core, 0);
+            return true;
+        case nr::kGetCop0:
+        case -nr::kIGetCop0: {
+            // GetCop0(reg): the register as MFC0 would read it.
+            const u32 reg = a0 & 31u;
+            u32 v;
+            if (reg == cop0::COUNT)
+                v = core.cop0_count();
+            else if (reg == cop0::CAUSE)
+                v = core.cop0_cause();
+            else if (reg == cop0::PERF)
+                v = core.s.cop0.pccr;
+            else
+                v = cop0r[reg];
+            ret(core, static_cast<s32>(v));
+            return true;
+        }
         case nr::kGetMemorySize:
             ret(core, static_cast<s32>(kRamSize));
             return true;
+
+        // --- TLB (recorded into the COP0 scratch table) -----------------------------------
+        case nr::kPutTLBEntry:
+        case -nr::kPutTLBEntry: {
+            // PutTLBEntry(pagemask, entryhi, entrylo0, entrylo1) -> index:
+            // the first unused entry at or above Wired. TODO(verify): the
+            // kernel's allocation order.
+            tlb_stub();
+            s32 result = -1;
+            const u32 wired = cop0r[cop0::WIRED] & 0x3Fu;
+            for (u32 i = wired; i < kTlbEntries; ++i) {
+                TlbEntry& e = core.s.cop0.tlb[i];
+                if (e.entry_hi != 0 || e.entry_lo0 != 0 || e.entry_lo1 != 0) continue;
+                e.page_mask = a0 & kPageMaskBits;
+                e.entry_hi = a1;
+                e.entry_lo0 = a2;
+                e.entry_lo1 = a3;
+                result = static_cast<s32>(i);
+                break;
+            }
+            LOG(ee_kernel, "PutTLBEntry(mask=%08x hi=%08x lo0=%08x lo1=%08x) -> %d", a0, a1, a2, a3, result);
+            ret(core, result);
+            return true;
+        }
+        case nr::kSetTLBEntry:
+        case -nr::kSetTLBEntry: {
+            // _SetTLBEntry(index, pagemask, entryhi, entrylo0, entrylo1) -> index
+            tlb_stub();
+            if (a0 >= kTlbEntries) {
+                ret(core, -1);
+            } else {
+                TlbEntry& e = core.s.cop0.tlb[a0];
+                e.page_mask = a1 & kPageMaskBits;
+                e.entry_hi = a2;
+                e.entry_lo0 = a3;
+                e.entry_lo1 = t0;
+                LOG(ee_kernel, "SetTLBEntry(%u, mask=%08x hi=%08x lo0=%08x lo1=%08x)", a0, a1, a2, a3, t0);
+                ret(core, static_cast<s32>(a0));
+            }
+            return true;
+        }
+        case nr::kGetTLBEntry:
+        case -nr::kGetTLBEntry: {
+            // GetTLBEntry(index, pagemask*, entryhi*, entrylo0*, entrylo1*) -> index
+            tlb_stub();
+            if (a0 >= kTlbEntries) {
+                ret(core, -1);
+            } else {
+                const TlbEntry& e = core.s.cop0.tlb[a0];
+                if (bus_) {
+                    if (a1) bus_->write<u32>(a1, e.page_mask);
+                    if (a2) bus_->write<u32>(a2, e.entry_hi);
+                    if (a3) bus_->write<u32>(a3, e.entry_lo0);
+                    if (t0) bus_->write<u32>(t0, e.entry_lo1);
+                }
+                ret(core, static_cast<s32>(a0));
+            }
+            return true;
+        }
+        case nr::kProbeTLBEntry:
+        case -nr::kProbeTLBEntry: {
+            // ProbeTLBEntry(entryhi, pagemask*, entrylo0*, entrylo1*) -> index or -1
+            // (same VPN2-under-PageMask match as TLBP; ASID ignored, DECISIONS #31).
+            tlb_stub();
+            s32 result = -1;
+            for (u32 i = 0; i < kTlbEntries; ++i) {
+                const TlbEntry& e = core.s.cop0.tlb[i];
+                if (e.entry_hi == 0 && e.entry_lo0 == 0 && e.entry_lo1 == 0) continue;
+                const u32 vpn_mask = kVpn2Mask & ~e.page_mask;
+                if (((e.entry_hi ^ a0) & vpn_mask) != 0) continue;
+                if (bus_) {
+                    if (a1) bus_->write<u32>(a1, e.page_mask);
+                    if (a2) bus_->write<u32>(a2, e.entry_lo0);
+                    if (a3) bus_->write<u32>(a3, e.entry_lo1);
+                }
+                result = static_cast<s32>(i);
+                break;
+            }
+            ret(core, result);
+            return true;
+        }
+        case nr::kExpandScratchPad:
+            // ExpandScratchPad(page): remaps the scratchpad TLB entry; the
+            // fixed map keeps SPR at 0x70000000 only.
+            tlb_stub();
+            LOG(ee_kernel, "ExpandScratchPad(%08x) ignored", a0);
+            ret(core, 0);
+            return true;
+        case nr::kInitTLB:
+            tlb_stub();
+            ret(core, 0);
+            return true;
+
+        // --- recorded, inert registrations -----------------------------------------------
+        case nr::kResetEE:
+            reset_ee_mask_ = a0;
+            STUB("ee.kernel", "ResetEE (recorded, no device reset)");
+            ret(core, 0);
+            return true;
+        case nr::kRFU009:
+            STUB("ee.kernel", "RFU009 (reserved syscall)");
+            ret(core, 0);
+            return true;
+        case nr::kAddSbusIntcHandler:
+            // AddSbusIntcHandler(cause, handler): SBUS interrupts come from
+            // the IOP (M3); recorded so the registration is visible.
+            STUB("ee.kernel", "SBUS INTC handlers (no IOP at M2)");
+            if (a0 < 32) {
+                sbus_handlers_[a0] = a1;
+                ret(core, 0);
+            } else {
+                ret(core, -1);
+            }
+            return true;
+        case nr::kRemoveSbusIntcHandler:
+            STUB("ee.kernel", "SBUS INTC handlers (no IOP at M2)");
+            if (a0 < 32) {
+                sbus_handlers_[a0] = 0;
+                ret(core, 0);
+            } else {
+                ret(core, -1);
+            }
+            return true;
+        case nr::kInterrupt2Iop:
+            STUB("ee.kernel", "Interrupt2Iop (no IOP at M2)");
+            ret(core, 0);
+            return true;
+        case nr::kSetVTLBRefillHandler:
+        case nr::kSetVCommonHandler:
+        case nr::kSetVInterruptHandler: {
+            // SetV*Handler(handler_num, handler) -> the previous handler
+            // (ps2sdk declares a void* result; TODO(verify) its meaning).
+            // The HLE kernel never vectors through them: exceptions are
+            // fatal and interrupts run the INTC chains.
+            STUB("ee.kernel", "exception vector overrides (SetV*Handler recorded, never vectored)");
+            const unsigned kind = number == nr::kSetVTLBRefillHandler ? 0 : number == nr::kSetVCommonHandler ? 1 : 2;
+            const u32 old = vector_handlers_[kind];
+            vector_handlers_[kind] = a1;
+            LOG(ee_kernel, "SetV*Handler(kind=%u, num=%d, fn=%08x) (was %08x)", kind, static_cast<s32>(a0), a1, old);
+            ret(core, static_cast<s32>(old));
+            return true;
+        }
+        case nr::kSetCPUTimerHandler:
+            cpu_timer_handler_ = a0;
+            STUB("ee.kernel", "CPU timer (Count/Compare) handler recorded, never called");
+            ret(core, 0);
+            return true;
+        case nr::kSetCPUTimer:
+            cpu_timer_compare_ = a0;
+            STUB("ee.kernel", "CPU timer (Count/Compare) handler recorded, never called");
+            ret(core, 0);
+            return true;
+        case nr::kSetPgifHandler:
+            pgif_handler_ = a0;
+            STUB("ee.kernel", "PGIF handler (PS1 mode) recorded, never called");
+            ret(core, 0);
+            return true;
+        case nr::kPSMode:
+            STUB("ee.kernel", "PSMode (PS1 mode) ignored");
+            ret(core, 0);
+            return true;
+
+        // --- misc queries --------------------------------------------------------------------
+        case nr::kDeci2Call:
+            // No DECI2 (TOOL) hardware: every call fails.
+            ret(core, -1);
+            return true;
+        case nr::kMachineType:
+            // 0 = retail console (ps2tek: MachineType).
+            ret(core, 0);
+            return true;
+        case nr::kPrint: {
+            if (bus_) emit_print(format_print(core, *bus_, a0));
+            ret(core, 0);
+            return true;
+        }
+
+        // --- event flags: retail kernels return -1 ----------------------------------------
+        case nr::kCreateEventFlag:
+        case nr::kDeleteEventFlag:
+        case nr::kSetEventFlag:
+        case nr::kISetEventFlag:
+            STUB("ee.kernel", "event flags (not implemented by retail kernels: -1)");
+            ret(core, -1);
+            return true;
+
+        // --- SIF: the M2 boundary --------------------------------------------------------------
+        case nr::kSifStopDma:
+        case nr::kSifDmaStat:
+        case -nr::kSifDmaStat:
+        case nr::kSifSetDma:
+        case -nr::kSifSetDma:
+        case nr::kSifSetDChain:
+        case -nr::kSifSetDChain:
+        case nr::kSifSetReg:
+        case nr::kSifGetReg: {
+            // Counted as unimplemented (the IOP side is M3) and flagged as
+            // the SIF boundary for `ps2emu run`. Protocol-honest results:
+            // no transfer is ever in flight (SifDmaStat -1 = complete),
+            // SifSetDma hands out no id (0), registers read as 0.
+            unimplemented_syscall(number);
+            if (!sif_boundary_hit_) {
+                sif_boundary_hit_ = true;
+                const u32 mag = number < 0 ? static_cast<u32>(-number) : static_cast<u32>(number);
+                first_sif_syscall_ = mag | (number < 0 ? 0x80000000u : 0u);
+                LOG(ee_kernel, "SIF boundary: first Sif* syscall %d (a0=%08x a1=%08x)", number, a0, a1);
+            }
+            ret(core, (number == nr::kSifDmaStat || number == -nr::kSifDmaStat) ? -1 : 0);
+            return true;
+        }
         default:
             return false;
     }
@@ -87,6 +614,14 @@ void HleKernel::serialize_misc(Stream& st) {
     st.value(sif);
     sif_boundary_hit_ = sif != 0;
     st.value(first_sif_syscall_);
+    // lane P records
+    st.array(gs_hparam_);
+    st.value(gs_vparam_);
+    st.value(cpu_timer_compare_);
+    st.value(pgif_handler_);
+    st.value(reset_ee_mask_);
+    st.array(sbus_handlers_);
+    st.array(vector_handlers_);
 }
 
 }  // namespace ps2::ee

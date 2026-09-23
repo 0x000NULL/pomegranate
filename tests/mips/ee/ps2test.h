@@ -175,3 +175,76 @@ typedef struct {
 
 /* ps2sdk kernel.h: interrupt handlers re-enable interrupts themselves. */
 #define ExitHandler() __asm__ volatile("sync\n\tei" ::: "memory")
+
+/* --- M2 kernel-program helpers (lane P; additive) ------------------------- */
+
+/* The `root` a thread lands on when its entry function returns (the kernel
+ * TCB field inherited from the creator): ExitThread (0x23). Define one per
+ * program and hand it to SetupThread as the fifth argument. */
+#define PS2TEST_DEFINE_THREAD_ROOT(name)                                                       \
+    extern void name(void);                                                                   \
+    __asm__(".set push\n.set noreorder\n.text\n.align 2\n.globl " #name "\n.ent " #name "\n" \
+            #name ":\n"                                                                       \
+            "    addiu $v1, $zero, 0x23\n"                                                    \
+            "    syscall\n"                                                                   \
+            "    nop\n"                                                                       \
+            "1:  b 1b\n"                                                                      \
+            "    nop\n"                                                                       \
+            ".end " #name "\n.set pop\n")
+
+/* SetupThread(gp, stack = -1, 32 KB, args = 0, root): makes the HLE kernel
+ * own interrupt delivery and gives thread 1 its root. Returns the sp the
+ * kernel would hand crt0 (unused: these programs stay on crt0's stack). */
+static inline u32 ps2test_setup_thread(void (*root)(void)) {
+    u32 gp;
+    __asm__ volatile("move %0, $gp" : "=r"(gp));
+    return (u32)EE_SYSCALL5(NR_SetupThread, gp, -1, 0x8000, 0, root);
+}
+
+/* Thread stacks must be 16-byte aligned (SQ/LQ in the prologue). */
+#define PS2TEST_THREAD_STACK(name, bytes) static u8 name[bytes] __attribute__((aligned(16)))
+
+static inline int ps2test_create_thread(void (*func)(void*), void* stack, int stack_size, int priority) {
+    ee_thread_t t;
+    u32 gp;
+    __asm__ volatile("move %0, $gp" : "=r"(gp));
+    t.status = 0;
+    t.func = (void*)func;
+    t.stack = stack;
+    t.stack_size = stack_size;
+    t.gp_reg = (void*)gp;
+    t.initial_priority = priority;
+    t.current_priority = priority;
+    t.attr = 0;
+    t.option = 0;
+    return EE_SYSCALL1(NR_CreateThread, &t);
+}
+
+/* "name: status=XX init=I cur=C wait=W wakeups=N" (or "name: status=-1"). */
+static inline void ps2test_print_thread(const char* name, int id) {
+    ee_thread_status_t st;
+    int r = EE_SYSCALL2(NR_ReferThreadStatus, id, &st);
+    sio_puts(name);
+    sio_puts(": status=");
+    if (r < 0) {
+        sio_puts("-1\n");
+        return;
+    }
+    sio_puthex((u32)r, 2);
+    sio_puts(" init=");
+    sio_putdec(st.t.initial_priority);
+    sio_puts(" cur=");
+    sio_putdec(st.t.current_priority);
+    sio_puts(" wait=");
+    sio_putdec((s32)st.waitType);
+    sio_puts(" wakeups=");
+    sio_putdec((s32)st.wakeupCount);
+    sio_putc('\n');
+}
+
+static inline void ps2test_kv(const char* key, s32 v) {
+    sio_puts(key);
+    sio_puts(" -> ");
+    sio_putdec(v);
+    sio_putc('\n');
+}

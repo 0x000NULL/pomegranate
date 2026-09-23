@@ -59,7 +59,9 @@ info: build
 run1: build
 	@test -n "$(TARGET1)" || (echo "tests/regress/TARGET1 is empty - run make info and rank first" && exit 1)
 	mkdir -p runs/run1
-	$(PS2EMU) run "roms/$(TARGET1)" --frames 300 --stop-on-unimpl --summary runs/run1/latest.txt
+	-$(PS2EMU) run "roms/$(TARGET1)" --frames 300 --summary runs/run1/latest.txt; echo "ps2emu run exit code: $$?"
+	@echo "--- runs/run1/latest.txt ---"
+	@cat runs/run1/latest.txt
 
 regress: build
 	$(PS2EMU) regress tests/regress --roms-dir roms

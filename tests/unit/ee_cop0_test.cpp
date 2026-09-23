@@ -339,6 +339,205 @@ TEST_CASE("EE cpu: cop0 TLBWR writes at a deterministic index in [Wired, 47]") {
     CHECK(h.core.s.cop0.tlb[47].entry_hi == 0x00C00000u);
 }
 
+// --- performance counters (MFPS/MTPS/MFPC/MTPC) ------------------------------------------
+//
+// Encodings verified with the ps2dev objdump of ps2autotests' performance.elf:
+//   4002c800 mfps v0,0   4002c83e mfps v0,31   4002c801 mfpc v0,0   4002c803 mfpc v0,1
+//   4084c800 mtps a0,0   4084c81e mtps a0,15   4084c801 mtpc a0,0   4084c83d mtpc a0,30
+// i.e. MFC0/MTC0 with rd = 25, bits 5..1 = specifier, bit 0 = 1 for PCR.
+
+namespace {
+
+constexpr u32 mfps(u32 rt_, u32 n) { return as::r(opc::COP0, opc::cop0::MFC0, rt_, cop0::PERF, 0, (n << 1)); }
+constexpr u32 mfpc(u32 rt_, u32 n) { return as::r(opc::COP0, opc::cop0::MFC0, rt_, cop0::PERF, 0, (n << 1) | 1u); }
+constexpr u32 mtps(u32 rt_, u32 n) { return as::r(opc::COP0, opc::cop0::MTC0, rt_, cop0::PERF, 0, (n << 1)); }
+constexpr u32 mtpc(u32 rt_, u32 n) { return as::r(opc::COP0, opc::cop0::MTC0, rt_, cop0::PERF, 0, (n << 1) | 1u); }
+
+static_assert(mfps(2, 0) == 0x4002c800u);
+static_assert(mfps(2, 31) == 0x4002c83eu);
+static_assert(mfpc(2, 0) == 0x4002c801u);
+static_assert(mfpc(2, 1) == 0x4002c803u);
+static_assert(mtps(4, 0) == 0x4084c800u);
+static_assert(mtps(4, 15) == 0x4084c81eu);
+static_assert(mtpc(4, 0) == 0x4084c801u);
+static_assert(mtpc(4, 30) == 0x4084c83du);
+static_assert(mtpc(4, 31) == 0x4084c83fu);
+
+// PCCR bits (ps2autotests performance.cpp).
+constexpr u32 kExl0 = 1u << 1, kK0 = 1u << 2, kS0 = 1u << 3, kU0 = 1u << 4;
+constexpr u32 kEvent0Cycles = 1u << 5;
+constexpr u32 kExl1 = 1u << 11, kK1 = 1u << 12, kS1 = 1u << 13, kU1 = 1u << 14;
+constexpr u32 kEvent1Cycles = 1u << 15;
+constexpr u32 kCte = 1u << 31;
+constexpr u32 kAllModes0 = kExl0 | kK0 | kS0 | kU0;
+constexpr u32 kAllModes1 = kExl1 | kK1 | kS1 | kU1;
+
+/// Runs: mtps 0 <= r1 (pccr), 16 nops, mtps 0 <= r0 (stop), mfpc 0 -> r3, mfpc 1 -> r4.
+void run_counting(EeFixture& f, u32 pccr) {
+    std::vector<u32> prog;
+    prog.push_back(mtpc(0, 0));  // pcr0 = 0
+    prog.push_back(mtpc(0, 1));  // pcr1 = 0
+    prog.push_back(mtps(1, 0));
+    for (int i = 0; i < 16; ++i) prog.push_back(as::nop());
+    prog.push_back(mtps(0, 0));
+    prog.push_back(mfpc(3, 0));
+    prog.push_back(mfpc(4, 1));
+    f.load(prog);
+    f.set64(1, pccr);
+    f.set64(3, 0xDEAD);
+    f.set64(4, 0xDEAD);
+    REQUIRE(f.run(prog.size()) == StopReason::StepLimit);
+}
+
+}  // namespace
+
+TEST_CASE("EE cpu: cop0 MTPC / MFPC round trip while the counters are disabled") {
+    // hardware: "setting pcr0: 89abcdef", "setting pcr1: 01234567"
+    EeFixture f;
+    f.load({mtps(0, 0), mtpc(1, 0), mfpc(2, 0), mtpc(3, 1), mfpc(4, 1)});
+    f.set64(1, 0x89ABCDEFull);
+    f.set64(3, 0x01234567ull);
+    f.set128(2, kHi, 0);
+    CHECK(f.run(5) == StopReason::StepLimit);
+    CHECK(f.r64(2) == 0xFFFFFFFF89ABCDEFull);  // sign-extended like every MFC0
+    CHECK(f.r128(2).d[1] == kHi);
+    CHECK(f.r64(4) == 0x01234567ull);
+    CHECK(f.core.s.cop0.pcr[0] == 0x89ABCDEFu);
+    CHECK(f.core.s.cop0.pcr[1] == 0x01234567u);
+    CHECK(f.core.s.cop0.r[cop0::PERF] == 0);  // the raw slot is never used
+}
+
+TEST_CASE("EE cpu: cop0 even / odd PCR specifiers map to pcr0 / pcr1") {
+    // hardware: reading 0..31 prints 1212...; writing through 30/31 then reading prints 4545...
+    EeFixture f;
+    std::vector<u32> prog{mtpc(1, 0), mtpc(2, 1)};
+    for (u32 n = 0; n < 32; ++n) prog.push_back(mfpc(8 + (n & 7), n));  // r8..r15 rotate
+    f.load(prog);
+    f.set64(1, 1);
+    f.set64(2, 2);
+    CHECK(f.run(2) == StopReason::StepLimit);
+    for (u32 n = 0; n < 32; ++n) {
+        CHECK(f.run(1) == StopReason::StepLimit);
+        CHECK(f.r64(8 + (n & 7)) == ((n & 1) ? 2u : 1u));
+    }
+    f.load({mtpc(1, 30), mtpc(2, 31), mfpc(3, 0), mfpc(4, 1), mfpc(5, 2), mfpc(6, 3)});
+    f.set64(1, 4);
+    f.set64(2, 5);
+    CHECK(f.run(6) == StopReason::StepLimit);
+    CHECK(f.r64(3) == 4);
+    CHECK(f.r64(4) == 5);
+    CHECK(f.r64(5) == 4);
+    CHECK(f.r64(6) == 5);
+}
+
+TEST_CASE("EE cpu: cop0 MTPS keeps the PCCR writable mask; any specifier reads PCCR; non-zero specifier writes are no-ops") {
+    // hardware: "setting pccr: 000ffbfe" for 0x7FFFFFFF; mfps 31 after
+    // mtps 0 <- 0x8020 reads 00008020; mtps 15 <- 0x80200 leaves 0.
+    EeFixture f;
+    f.load({mtps(1, 0), mfps(2, 0), mtps(3, 0), mfps(4, 31), mtps(0, 0), mtps(5, 15), mfps(6, 0), mfps(7, 7)});
+    f.set64(1, 0x7FFFFFFFull);
+    f.set64(3, kEvent0Cycles | kEvent1Cycles);
+    f.set64(5, (16u << 5) | (16u << 15));
+    f.set64(6, 0xDEAD);
+    f.set64(7, 0xDEAD);
+    CHECK(f.run(8) == StopReason::StepLimit);
+    CHECK(f.r64(2) == 0x000FFBFEull);
+    CHECK(f.r64(4) == 0x00008020ull);
+    CHECK(f.r64(6) == 0);
+    CHECK(f.r64(7) == 0);
+    CHECK(f.core.s.cop0.pccr == 0);
+    // CTE (bit 31) is writable: it is what starts the counters.
+    f.load({mtps(1, 0), mfps(2, 5)});
+    f.set64(1, kCte | kAllModes0 | kEvent0Cycles);
+    CHECK(f.run(2) == StopReason::StepLimit);
+    CHECK(f.r64(2) == 0xFFFFFFFF8000003Eull);
+    // A plain MFC0 $25 is MFPS 0 (the objdump shows 4002c800 for both).
+    f.load({as::mfc0(3, cop0::PERF)});
+    CHECK(f.run(1) == StopReason::StepLimit);
+    CHECK(f.r32(3) == (kCte | kAllModes0 | kEvent0Cycles));
+    CHECK(!g_counters.any_unimpl());
+}
+
+TEST_CASE("EE cpu: cop0 the processor-cycle event counts only with CTE and a mode bit set [hw]") {
+    // The four hardware rows of performance.expected.
+    EeFixture f;
+    run_counting(f, kCte | kAllModes0 | kEvent0Cycles);
+    CHECK(f.r64(3) != 0);  // pcr0 -> changed
+    CHECK(f.r64(4) == 0);  // pcr1 -> unchanged
+    // 16 nops + the stopping MTPS run between the two writes: 17 or 18 cycles
+    // depending on where the first MTPS itself lands (one cycle per instruction).
+    CHECK(f.r64(3) >= 16);
+    CHECK(f.r64(3) <= 18);
+
+    run_counting(f, kCte | kAllModes1 | kEvent1Cycles);
+    CHECK(f.r64(3) == 0);
+    CHECK(f.r64(4) != 0);
+
+    run_counting(f, kCte | kAllModes0 | kEvent0Cycles | kAllModes1 | kEvent1Cycles);
+    CHECK(f.r64(3) != 0);
+    CHECK(f.r64(4) != 0);
+    CHECK(f.r64(3) == f.r64(4));
+
+    run_counting(f, kCte | kEvent0Cycles | kEvent1Cycles);  // no modes
+    CHECK(f.r64(3) == 0);
+    CHECK(f.r64(4) == 0);
+
+    run_counting(f, kAllModes0 | kEvent0Cycles);  // CTE clear
+    CHECK(f.r64(3) == 0);
+    CHECK(f.r64(4) == 0);
+
+    // A single mode bit is enough at M2 (kernel mode + EXL are the modes
+    // the emulator runs in; TODO(verify) per-mode gating).
+    run_counting(f, kCte | kK0 | kEvent0Cycles);
+    CHECK(f.r64(3) != 0);
+    CHECK(!g_counters.any_unimpl());
+}
+
+TEST_CASE("EE cpu: cop0 a counter keeps its frozen value across a stop and resumes from a written value") {
+    EeFixture f;
+    std::vector<u32> prog{mtpc(0, 0), mtps(1, 0)};
+    for (int i = 0; i < 8; ++i) prog.push_back(as::nop());
+    prog.push_back(mtps(0, 0));  // stop: freeze
+    for (int i = 0; i < 8; ++i) prog.push_back(as::nop());
+    prog.push_back(mfpc(2, 0));  // frozen value
+    prog.push_back(mtpc(3, 0));  // pcr0 = 1000 while stopped
+    prog.push_back(mfpc(4, 0));
+    prog.push_back(mtps(1, 0));  // start again from 1000
+    for (int i = 0; i < 4; ++i) prog.push_back(as::nop());
+    prog.push_back(mfpc(5, 0));
+    f.load(prog);
+    f.set64(1, kCte | kAllModes0 | kEvent0Cycles);
+    f.set64(3, 1000);
+    CHECK(f.run(prog.size()) == StopReason::StepLimit);
+    CHECK(f.r64(2) >= 8);
+    CHECK(f.r64(2) <= 10);
+    CHECK(f.r64(4) == 1000);
+    CHECK(f.r64(5) >= 1004);
+    CHECK(f.r64(5) <= 1006);
+    // An MTPC while counting rebases: reading right after gives the value (+ elapsed).
+    f.load({mtpc(3, 1), mfpc(6, 1)});
+    f.core.s.cop0.pccr = kCte | kAllModes1 | kEvent1Cycles;
+    f.core.s.cop0.pcr_base[1] = f.core.s.cycles;
+    CHECK(f.run(2) == StopReason::StepLimit);
+    CHECK(f.r64(6) >= 1000);
+    CHECK(f.r64(6) <= 1002);
+}
+
+TEST_CASE("EE cpu: cop0 perf events other than processor cycles count nothing and are stubbed once") {
+    EeFixture f;
+    run_counting(f, kCte | kAllModes0 | (2u << 5));  // event 2
+    CHECK(f.r64(3) == 0);
+    CHECK(f.r64(4) == 0);
+    CHECK(g_counters.total(Cat::stub) >= 1);
+    CHECK(!g_counters.any_unimpl());
+    // Event 0 / 16 ("no event") are not stubs.
+    g_counters.clear();
+    run_counting(f, kCte | kAllModes0 | (16u << 5) | kAllModes1);
+    CHECK(f.r64(3) == 0);
+    CHECK(f.r64(4) == 0);
+    CHECK(g_counters.total(Cat::stub) == 0);
+}
+
 // --- reserved forms ----------------------------------------------------------------------
 
 TEST_CASE("EE cpu: cop0 unknown rs / CO function forms are fatal Reserved Instruction") {

@@ -10,6 +10,7 @@ static int usage() {
         "  ps2emu info <image|elf>... [--rank] [--json DIR] [--manifest FILE] [--no-hash]\n"
         "  ps2emu run  <image>     [--frames N | --cycles N] [--input F] [--dump-frames DIR]\n"
         "                          [--trace ch,ch] [--save-state F] [--load-state F] [--stop-on-unimpl]\n"
+        "                          [--summary F|-] [--quiet] [--boot-elf FILE]\n"
         "  ps2emu elf  <file.elf>  [same flags] [--expect F]\n"
         "  ps2emu regress <dir>    [--roms-dir DIR]\n",
         stderr);

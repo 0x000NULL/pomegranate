@@ -87,8 +87,10 @@ public:
     /// Alarm callbacks run on the kernel dispatcher stack (ps2sdk eenull.s:
     /// "Set stack address to 0x00081fc0 ... shares the same stack").
     static constexpr u32 kAlarmStackTop = 0x00081FC0u;
-    /// M1's default for SetupThread(stack = -1); superseded at M2 by ps2tek's
-    /// "end of RDRAM - stack_size" (lane T updates callers).
+    /// SetupThread(stack = -1) returns kRamSize - stack_size (ps2tek: "end of
+    /// RDRAM - stack_size"; pinned by memory/ee/default: malloc(30 MB) must
+    /// succeed with ps2sdk's default 128 KB stack). This M1 constant is only
+    /// the SetupHeap(-1) fallback when SetupThread was never called.
     static constexpr u32 kDefaultStackTop = 0x01FF0000u;
 
     /// GetOsdConfigParam default (ps2sdk osd_config.h ConfigParam bitfield):
@@ -258,6 +260,23 @@ public:
     bool sif_boundary_hit() const { return sif_boundary_hit_; }
     u32 first_sif_syscall() const { return first_sif_syscall_; }
 
+    // --- lane P ---
+    u32 gs_crt_interlace() const { return gs_crt_interlace_; }
+    u32 gs_crt_mode() const { return gs_crt_mode_; }
+    u32 gs_crt_ffmd() const { return gs_crt_ffmd_; }
+    u32 gs_hparam(unsigned i) const { return gs_hparam_[i & 3]; }
+    u32 gs_vparam() const { return gs_vparam_; }
+    u32 osd_config2() const { return osd_config2_; }
+    u32 cpu_timer_handler() const { return cpu_timer_handler_; }
+    u32 cpu_timer_compare() const { return cpu_timer_compare_; }
+    u32 pgif_handler() const { return pgif_handler_; }
+    u32 sbus_handler(unsigned cause) const { return sbus_handlers_[cause & 31]; }
+    /// 0 = VTLBRefill, 1 = VCommon, 2 = VInterrupt (SetV*Handler).
+    u32 vector_handler(unsigned kind) const { return vector_handlers_[kind % 3]; }
+    /// Forget the lane-P misc records (called from reset()).
+    void reset_misc();
+    // --- end lane P ---
+
 private:
     friend struct HleKernelAccess;  // tests
 
@@ -269,6 +288,45 @@ private:
     void serialize_calls(Stream& st);    // hle_calls.cpp
     void serialize_misc(Stream& st);     // hle_misc.cpp
     static void on_alarm_event(void* self, u64 param, Cycles now);  // hle_calls.cpp
+
+    // --- lane C --- (hle_calls.cpp)
+    /// _EnableDmac/_DisableDmac record until a DMAC exists (bit per channel).
+    u32 dmac_mask_ = 0;
+    /// Enter chain handler `id` of `table` inside the top frame: a0 = cause
+    /// (+ a1 = arg, a2 = 0 for the AddIntcHandler2 form), ra = the
+    /// kHandlerReturn slot, redirect to fn.
+    void enter_handler(EeCore& core, const Handler& h, u32 cause, Site site);
+    /// Allocate + link a handler (next: -1 append, 0 prepend, id = before id).
+    s32 add_handler(Handler* table, u16* heads, unsigned ncauses, u32 cause, u32 fn, s32 next, u32 arg, bool has_arg);
+    /// Unlink + free handler `id` of `cause`; open frames of `chain_kind`
+    /// whose cursor is `id` are re-pointed at its predecessor.
+    s32 remove_handler(Handler* table, u16* heads, unsigned ncauses, u32 cause, u32 id, FrameKind chain_kind);
+    /// Discard abandoned frames above the innermost one of an interrupt kind
+    /// and pop it (ResumeIntrDispatch / ResumeT3IntrDispatch, chain end).
+    bool pop_interrupt_frame(EeCore& core, Site site);
+    s32 set_alarm(EeCore& core, u32 time, u32 callback, u32 common);
+    s32 release_alarm(u32 id);
+    void fire_alarm(u32 id, Cycles now);
+    // --- end lane C ---
+
+    // --- lane T --- (hle_threads.cpp)
+    /// The dispatcher proper (ps2tek): run the highest-priority READY
+    /// thread, keep the current one if it is RUN and at least as urgent
+    /// (a self-suspended current thread is normalised back to RUN here),
+    /// else park it at the HEAD of its queue and switch; nothing READY and
+    /// the current thread not runnable -> go_idle(). Ignores
+    /// dispatch_disable_depth_/frame_depth_: reschedule() is the guarded
+    /// entry, this one is for a thread that can no longer run (blocked,
+    /// exited).
+    void dispatch_now(EeCore& core, Site site);
+    /// Every thread slot is free or DORMANT after an exit: nothing can ever
+    /// run again, so the program is over (exit port, main_exit_code_).
+    void end_program(EeCore& core, Site site);
+    /// The value crt0's main thread passed to ExitDeleteThread (ps2sdk's
+    /// `_exit` puts main's return value there); reported when the last
+    /// thread exits. Reset by boot_main_thread().
+    u32 main_exit_code_ = 0;
+    // --- end lane T ---
 
     EeCore* core_ = nullptr;
     Intc* intc_ = nullptr;
@@ -310,6 +368,15 @@ private:
     u32 osd_config2_ = 0x00010200u;  // Config2Param: format 0, version 2, language 1 (English)
     bool sif_boundary_hit_ = false;
     u32 first_sif_syscall_ = 0;
+    // --- lane P ---
+    u32 gs_hparam_[4]{};          // SetGsHParam(a, b, c, d) / GetGsHParam(int*, int*, int*, int*)
+    u32 gs_vparam_ = 0;           // SetGsVParam / GetGsVParam
+    u32 cpu_timer_compare_ = 0;   // SetCPUTimer
+    u32 pgif_handler_ = 0;        // SetPgifHandler
+    u32 reset_ee_mask_ = 0;       // ResetEE
+    u32 sbus_handlers_[32]{};     // AddSbusIntcHandler(cause, fn) by cause
+    u32 vector_handlers_[3]{};    // SetVTLBRefillHandler / SetVCommonHandler / SetVInterruptHandler
+    // --- end lane P ---
 
     // boot
     u32 heap_start_ = 0;

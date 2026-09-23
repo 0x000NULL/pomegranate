@@ -3,7 +3,8 @@
 // per page, under the 8-range limit), routing by masked 256-byte block to
 // IoDevice objects and adapting access width to their 32-bit interface.
 //
-//   blocks 0x00-0x1F  timers      0xF0 INTC      0xF1 SIO      0xFF debug exit
+//   blocks 0x00-0x1F  timers      0xF0 INTC      0xF1 SIO      0xF2 SIF boundary
+//   0xFF debug exit
 //   anything else -> IoDevice::unimpl_read/write (Cat::unmapped keyed by the
 //   register address, reads 0) so a polled-but-unrouted register shows up by
 //   name in the ranked counter table and trips --stop-on-unimpl.
@@ -25,7 +26,7 @@ public:
     static constexpr u32 kWindowBase = 0x10000000u;
     static constexpr u32 kWindowSize = 0x10000u;
 
-    EeIoHub(IoDevice& timers, IoDevice& intc, IoDevice& sio, IoDevice& exit);
+    EeIoHub(IoDevice& timers, IoDevice& intc, IoDevice& sio, IoDevice& sif, IoDevice& exit);
 
     /// Three map_mmio(0x10000000 | seg, 0x10000, this) for seg in
     /// {0, 0x80000000, 0xA0000000}.
