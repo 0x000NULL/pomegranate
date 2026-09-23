@@ -7,7 +7,10 @@
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
 #include <doctest.h>
 
+#include <algorithm>
 #include <cstring>
+#include <span>
+#include <vector>
 
 #include "common/counters.h"
 #include "common/log.h"
@@ -17,6 +20,8 @@
 #include "ee/ee_dmac.h"
 #include "ee/ee_regs.h"
 #include "sif/sif.h"
+#include "support/ee_fixture.h"
+#include "support/mips_asm.h"
 
 using namespace ps2;
 using namespace ps2::ee;
@@ -262,4 +267,522 @@ TEST_CASE("EE DMAC: save/load round-trips the register file and a pending ch5 st
     sched2.advance_to(16);
     CHECK(std::memcmp(ee2.ram + 0x1000, payload, 16) == 0);
     CHECK(sif2.iop_dma_stat(1) == -1);
+}
+
+// --- M4: the source engine (lane D) -------------------------------------------------
+
+namespace {
+
+/// Records every quadword it accepts; `limit` caps how many it takes per
+/// push (a stall when fewer than offered), `pushes` counts calls.
+struct RecSink final : DmaSink {
+    std::vector<u128> got;
+    size_t limit = static_cast<size_t>(-1);
+    int pushes = 0;
+    size_t push(std::span<const u128> qw) override {
+        ++pushes;
+        const size_t n = std::min(qw.size(), limit);
+        for (size_t i = 0; i < n; ++i) got.push_back(qw[i]);
+        return n;
+    }
+    const char* name() const override { return "rec"; }
+};
+
+u128 qw4(u32 a, u32 b, u32 c, u32 d) {
+    u128 q{};
+    q.w[0] = a;
+    q.w[1] = b;
+    q.w[2] = c;
+    q.w[3] = d;
+    return q;
+}
+
+void put(u8* base, u32 off, const u128& q) { std::memcpy(base + off, &q, 16); }
+
+/// A source-chain DMAtag quadword.
+u128 tag(u32 id, u32 qwc, u32 addr = 0, bool irq = false, u32 hi0 = 0, u32 hi1 = 0) {
+    const u32 lo = (qwc & 0xFFFFu) | (id << 28) | (irq ? 0x80000000u : 0u);
+    return qw4(lo, addr, hi0, hi1);
+}
+
+/// Data quadword n (easy to recognise in the sink).
+u128 dq(u32 n) { return qw4(0xD0000000u | n, n, n, n); }
+
+bool same(const u128& a, const u128& b) { return std::memcmp(&a, &b, 16) == 0; }
+
+/// Advances like the Machine does: one event deadline at a time, so every
+/// callback sees now == its own scheduled time.
+void run_to(Scheduler& s, Cycles t) {
+    while (s.now() < t) s.advance_to(std::min(s.next_deadline(), t));
+}
+
+struct SrcFix : Fix {
+    RecSink sink;
+    SrcFix() {
+        dmac.attach_sink(dmac::CH_VIF0, &sink);
+        dmac.attach_sink(dmac::CH_VIF1, &sink);
+        dmac.attach_sink(dmac::CH_GIF, &sink);
+    }
+    u32 reg(unsigned ch, u32 r) { return dmac.read32(dmac::channel_base(ch) + r); }
+    void set(unsigned ch, u32 r, u32 v) { dmac.write32(dmac::channel_base(ch) + r, v); }
+    bool running(unsigned ch) { return (dmac.chcr(ch) & dmac::chcr::STR) != 0; }
+    bool cis(unsigned ch) { return (dmac.stat() & dmac::stat::cis(ch)) != 0; }
+};
+
+constexpr u32 kNormal = dmac::chcr::STR | dmac::chcr::DIR;                          // 0x101
+constexpr u32 kChain = dmac::chcr::STR | dmac::chcr::DIR | dmac::chcr::MOD_CHAIN;  // 0x105
+
+}  // namespace
+
+TEST_CASE("EE DMAC: normal mode moves QWC quadwords from RAM at kEeCyclesPerQw per quadword") {
+    SrcFix f;
+    for (u32 i = 0; i < 3; ++i) put(f.ee.ram, 0x1000 + i * 16, dq(i));
+    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
+    f.set(dmac::CH_GIF, dmac::QWC, 3);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    // The MMIO write only schedules: nothing reaches the sink yet.
+    CHECK(f.sink.got.empty());
+    CHECK(f.running(dmac::CH_GIF));
+    run_to(f.sched, EeDmac::kEeCyclesPerQw - 1);
+    CHECK(f.sink.got.empty());
+    run_to(f.sched, EeDmac::kEeCyclesPerQw);  // first step: all three quadwords
+    REQUIRE(f.sink.got.size() == 3);
+    for (u32 i = 0; i < 3; ++i) CHECK(same(f.sink.got[i], dq(i)));
+    CHECK(f.reg(dmac::CH_GIF, dmac::MADR) == 0x1030u);
+    CHECK(f.reg(dmac::CH_GIF, dmac::QWC) == 0u);
+    CHECK(f.running(dmac::CH_GIF));  // completion is one step later: 3 qw of bus time
+    const Cycles done = EeDmac::kEeCyclesPerQw + 3 * EeDmac::kEeCyclesPerQw;
+    run_to(f.sched, done - 1);
+    CHECK(f.running(dmac::CH_GIF));
+    CHECK(!f.cis(dmac::CH_GIF));
+    run_to(f.sched, done);
+    CHECK(!f.running(dmac::CH_GIF));
+    CHECK(f.cis(dmac::CH_GIF));
+    CHECK(f.dmac.chcr(dmac::CH_GIF) == (kNormal & ~dmac::chcr::STR));
+}
+
+TEST_CASE("EE DMAC: a long normal transfer is chunked (kDmaChunkQw per step) with QWC-proportional timing") {
+    SrcFix f;
+    for (u32 i = 0; i < 100; ++i) put(f.ee.ram, 0x10000 + i * 16, dq(i));
+    f.set(dmac::CH_VIF1, dmac::MADR, 0x10000);
+    f.set(dmac::CH_VIF1, dmac::QWC, 100);
+    f.set(dmac::CH_VIF1, dmac::CHCR, kNormal);
+    const Cycles q = EeDmac::kEeCyclesPerQw;
+    run_to(f.sched, q);
+    CHECK(f.sink.got.size() == kDmaChunkQw);
+    CHECK(f.reg(dmac::CH_VIF1, dmac::QWC) == 100u - kDmaChunkQw);
+    const Cycles t2 = q + static_cast<Cycles>(kDmaChunkQw) * q;
+    run_to(f.sched, t2 - 1);
+    CHECK(f.sink.got.size() == kDmaChunkQw);
+    run_to(f.sched, t2);
+    REQUIRE(f.sink.got.size() == 100);
+    CHECK(same(f.sink.got[99], dq(99)));
+    const Cycles t3 = t2 + static_cast<Cycles>(100 - kDmaChunkQw) * q;
+    run_to(f.sched, t3 - 1);
+    CHECK(f.running(dmac::CH_VIF1));
+    run_to(f.sched, t3);
+    CHECK(!f.running(dmac::CH_VIF1));
+    CHECK(f.cis(dmac::CH_VIF1));
+}
+
+TEST_CASE("EE DMAC: normal mode from the scratchpad (MADR bit 31 or a 0x70000000 address)") {
+    SrcFix f;
+    put(f.ee.spr, 0x100, dq(7));
+    put(f.ee.spr, 0x3FF0, dq(8));
+    f.set(dmac::CH_GIF, dmac::MADR, dmac::ADDR_SPR | 0x100u);
+    f.set(dmac::CH_GIF, dmac::QWC, 1);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    run_to(f.sched, 100);
+    REQUIRE(f.sink.got.size() == 1);
+    CHECK(same(f.sink.got[0], dq(7)));
+    CHECK(f.reg(dmac::CH_GIF, dmac::MADR) == (dmac::ADDR_SPR | 0x110u));
+    f.set(dmac::CH_GIF, dmac::MADR, 0x70003FF0u);
+    f.set(dmac::CH_GIF, dmac::QWC, 1);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    run_to(f.sched, 200);
+    REQUIRE(f.sink.got.size() == 2);
+    CHECK(same(f.sink.got[1], dq(8)));
+    CHECK(!f.running(dmac::CH_GIF));
+}
+
+TEST_CASE("EE DMAC: kseg addresses reach EE RAM; an out-of-range MADR/TADR is counted and ends the transfer") {
+    SrcFix f;
+    put(f.ee.ram, 0x2000, dq(1));
+    f.set(dmac::CH_GIF, dmac::MADR, 0x20002000u);  // uncached mirror of RAM
+    f.set(dmac::CH_GIF, dmac::QWC, 1);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    run_to(f.sched, 100);
+    REQUIRE(f.sink.got.size() == 1);
+    CHECK(same(f.sink.got[0], dq(1)));
+
+    g_counters.clear();
+    FILE* old = g_log.sink();
+    g_log.set_sink(nullptr);
+    f.set(dmac::CH_GIF, dmac::MADR, 0x02000000u);  // just past 32 MB
+    f.set(dmac::CH_GIF, dmac::QWC, 4);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    run_to(f.sched, 200);
+    CHECK(f.sink.got.size() == 1);
+    CHECK(!f.running(dmac::CH_GIF));
+    CHECK(f.cis(dmac::CH_GIF));
+    CHECK(g_counters.get(Cat::unmapped, 0x02000000u) == 1);
+
+    // A chain whose TADR is unmapped.
+    f.set(dmac::CH_GIF, dmac::QWC, 0);
+    f.set(dmac::CH_GIF, dmac::TADR, 0x0FFF0000u);
+    f.set(dmac::CH_GIF, dmac::CHCR, kChain);
+    run_to(f.sched, 300);
+    g_log.set_sink(old);
+    CHECK(!f.running(dmac::CH_GIF));
+    CHECK(g_counters.get(Cat::unmapped, 0x0FFF0000u) == 1);
+    g_counters.clear();
+}
+
+TEST_CASE("EE DMAC: normal mode with QWC = 0 completes at once; interleave mode is a counted STUB") {
+    SrcFix f;
+    f.set(dmac::CH_GIF, dmac::QWC, 0);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    CHECK(!f.running(dmac::CH_GIF));
+    CHECK(f.cis(dmac::CH_GIF));
+    f.dmac.ack(dmac::CH_GIF);
+
+    g_counters.clear();
+    f.set(dmac::CH_GIF, dmac::QWC, 4);
+    f.set(dmac::CH_GIF, dmac::CHCR, dmac::chcr::STR | dmac::chcr::DIR | dmac::chcr::MOD_INTERLEAVE);
+    CHECK(!f.running(dmac::CH_GIF));
+    CHECK(f.cis(dmac::CH_GIF));
+    CHECK(g_counters.total(Cat::stub) >= 1);
+    run_to(f.sched, 1000);
+    CHECK(f.sink.got.empty());
+    g_counters.clear();
+}
+
+TEST_CASE("EE DMAC: source chain CNT/NEXT/REF/CALL/RET/END walk, registers and CHCR tag bits") {
+    SrcFix f;
+    u8* r = f.ee.ram;
+    put(r, 0x2000, tag(dmatag::id::CNT, 1));
+    put(r, 0x2010, dq(1));
+    put(r, 0x2020, tag(dmatag::id::NEXT, 1, 0x3000));
+    put(r, 0x2030, dq(2));
+    put(r, 0x3000, tag(dmatag::id::REF, 2, 0x4000));
+    put(r, 0x4000, dq(3));
+    put(r, 0x4010, dq(4));
+    put(r, 0x3010, tag(dmatag::id::CALL, 1, 0x5000));
+    put(r, 0x3020, dq(5));
+    put(r, 0x5000, tag(dmatag::id::RET, 1));
+    put(r, 0x5010, dq(6));
+    put(r, 0x3030, tag(dmatag::id::END, 1));
+    put(r, 0x3040, dq(7));
+    f.set(dmac::CH_GIF, dmac::QWC, 0);
+    f.set(dmac::CH_GIF, dmac::TADR, 0x2000);
+    f.set(dmac::CH_GIF, dmac::CHCR, kChain);
+    // 6 tags + 7 data quadwords in the first step, then one completion step.
+    const Cycles q = EeDmac::kEeCyclesPerQw;
+    const Cycles done = q + 13 * q;
+    run_to(f.sched, done - 1);
+    REQUIRE(f.sink.got.size() == 7);
+    for (u32 i = 0; i < 7; ++i) CHECK(same(f.sink.got[i], dq(i + 1)));
+    CHECK(f.running(dmac::CH_GIF));
+    run_to(f.sched, done);
+    CHECK(!f.running(dmac::CH_GIF));
+    CHECK(f.cis(dmac::CH_GIF));
+    CHECK(f.reg(dmac::CH_GIF, dmac::TADR) == 0x3030u);  // END leaves TADR on itself
+    CHECK(f.reg(dmac::CH_GIF, dmac::MADR) == 0x3050u);
+    CHECK(f.reg(dmac::CH_GIF, dmac::QWC) == 0u);
+    CHECK(f.reg(dmac::CH_GIF, dmac::ASR0) == 0x3030u);  // CALL's return address
+    CHECK(dmac::chcr_asp(f.dmac.chcr(dmac::CH_GIF)) == 0);
+    CHECK((f.dmac.chcr(dmac::CH_GIF) >> 16) == 0x7000u);  // END tag bits 31..16
+}
+
+TEST_CASE("EE DMAC: nested CALLs use ASR0/ASR1 and RET unwinds; REFE ends; RET at ASP 0 ends") {
+    SrcFix f;
+    u8* r = f.ee.ram;
+    put(r, 0x1000, tag(dmatag::id::CALL, 0, 0x2000));  // ASR0 = 0x1010
+    put(r, 0x2000, tag(dmatag::id::CALL, 1, 0x3000));  // data 0x2010, ASR1 = 0x2020
+    put(r, 0x2010, dq(1));
+    put(r, 0x3000, tag(dmatag::id::RET, 1));  // data 0x3010, back to 0x2020
+    put(r, 0x3010, dq(2));
+    put(r, 0x2020, tag(dmatag::id::RET, 0));  // back to 0x1010
+    put(r, 0x1010, tag(dmatag::id::REFE, 1, 0x6000));
+    put(r, 0x6000, dq(3));
+    f.set(dmac::CH_VIF0, dmac::TADR, 0x1000);
+    f.set(dmac::CH_VIF0, dmac::CHCR, kChain);
+    run_to(f.sched, 1000);
+    REQUIRE(f.sink.got.size() == 3);
+    CHECK(same(f.sink.got[2], dq(3)));
+    CHECK(!f.running(dmac::CH_VIF0));
+    CHECK(f.reg(dmac::CH_VIF0, dmac::ASR0) == 0x1010u);
+    CHECK(f.reg(dmac::CH_VIF0, dmac::ASR1) == 0x2020u);
+    CHECK(f.reg(dmac::CH_VIF0, dmac::TADR) == 0x1020u);  // REFE: TADR += 16
+    CHECK(f.reg(dmac::CH_VIF0, dmac::MADR) == 0x6010u);
+
+    // RET with ASP = 0 ends the transfer after its data.
+    put(r, 0x7000, tag(dmatag::id::RET, 1));
+    put(r, 0x7010, dq(4));
+    put(r, 0x7020, tag(dmatag::id::END, 1));
+    f.set(dmac::CH_VIF0, dmac::QWC, 0);
+    f.set(dmac::CH_VIF0, dmac::TADR, 0x7000);
+    f.set(dmac::CH_VIF0, dmac::CHCR, kChain);
+    run_to(f.sched, 2000);
+    REQUIRE(f.sink.got.size() == 4);
+    CHECK(same(f.sink.got[3], dq(4)));
+    CHECK(!f.running(dmac::CH_VIF0));
+}
+
+TEST_CASE("EE DMAC: CHCR.TTE sends {0, tag bits 127..64} before each tag's data") {
+    SrcFix f;
+    put(f.ee.ram, 0x2000, tag(dmatag::id::CNT, 1, 0, false, 0x11111111u, 0x22222222u));
+    put(f.ee.ram, 0x2010, dq(1));
+    put(f.ee.ram, 0x2020, tag(dmatag::id::END, 0, 0, false, 0x33333333u, 0x44444444u));
+    f.set(dmac::CH_VIF1, dmac::TADR, 0x2000);
+    f.set(dmac::CH_VIF1, dmac::CHCR, kChain | dmac::chcr::TTE);
+    run_to(f.sched, 1000);
+    REQUIRE(f.sink.got.size() == 3);
+    CHECK(same(f.sink.got[0], qw4(0, 0, 0x11111111u, 0x22222222u)));
+    CHECK(same(f.sink.got[1], dq(1)));
+    CHECK(same(f.sink.got[2], qw4(0, 0, 0x33333333u, 0x44444444u)));
+    CHECK(!f.running(dmac::CH_VIF1));
+}
+
+TEST_CASE("EE DMAC: an IRQ tag ends the chain after its data only when CHCR.TIE is set") {
+    SrcFix f;
+    put(f.ee.ram, 0x2000, tag(dmatag::id::CNT, 1, 0, true));
+    put(f.ee.ram, 0x2010, dq(1));
+    put(f.ee.ram, 0x2020, tag(dmatag::id::END, 1));
+    put(f.ee.ram, 0x2030, dq(2));
+    f.set(dmac::CH_GIF, dmac::TADR, 0x2000);
+    f.set(dmac::CH_GIF, dmac::CHCR, kChain | dmac::chcr::TIE);
+    run_to(f.sched, 1000);
+    REQUIRE(f.sink.got.size() == 1);
+    CHECK(!f.running(dmac::CH_GIF));
+    CHECK(f.cis(dmac::CH_GIF));
+    CHECK(f.reg(dmac::CH_GIF, dmac::TADR) == 0x2020u);  // ready to continue with the next tag
+    CHECK((f.dmac.chcr(dmac::CH_GIF) & 0x80000000u) != 0);  // IRQ bit in CHCR.TAG
+
+    // Without TIE the IRQ bit is ignored.
+    f.sink.got.clear();
+    f.set(dmac::CH_GIF, dmac::TADR, 0x2000);
+    f.set(dmac::CH_GIF, dmac::CHCR, kChain);
+    run_to(f.sched, 2000);
+    CHECK(f.sink.got.size() == 2);
+    CHECK(!f.running(dmac::CH_GIF));
+}
+
+TEST_CASE("EE DMAC: chain started with QWC > 0 sends MADR data first, CHCR.TAG deciding the end") {
+    SrcFix f;
+    put(f.ee.ram, 0x1000, dq(1));
+    put(f.ee.ram, 0x2000, tag(dmatag::id::END, 1));
+    put(f.ee.ram, 0x2010, dq(2));
+    // CHCR.TAG = a CNT tag: continue with TADR after the data.
+    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
+    f.set(dmac::CH_GIF, dmac::QWC, 1);
+    f.set(dmac::CH_GIF, dmac::TADR, 0x2000);
+    f.set(dmac::CH_GIF, dmac::CHCR, kChain | (dmatag::id::CNT << 28));
+    run_to(f.sched, 1000);
+    REQUIRE(f.sink.got.size() == 2);
+    CHECK(same(f.sink.got[0], dq(1)));
+    CHECK(same(f.sink.got[1], dq(2)));
+    // CHCR.TAG = END: only the MADR data.
+    f.sink.got.clear();
+    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
+    f.set(dmac::CH_GIF, dmac::QWC, 1);
+    f.set(dmac::CH_GIF, dmac::TADR, 0x2000);
+    f.set(dmac::CH_GIF, dmac::CHCR, kChain | (dmatag::id::END << 28));
+    run_to(f.sched, 2000);
+    CHECK(f.sink.got.size() == 1);
+    CHECK(!f.running(dmac::CH_GIF));
+    CHECK(f.reg(dmac::CH_GIF, dmac::TADR) == 0x2000u);
+}
+
+TEST_CASE("EE DMAC: a sink accepting fewer quadwords stalls; the rest is retried kDmaStallPoll later") {
+    SrcFix f;
+    for (u32 i = 0; i < 3; ++i) put(f.ee.ram, 0x1000 + i * 16, dq(i));
+    f.sink.limit = 1;
+    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
+    f.set(dmac::CH_GIF, dmac::QWC, 3);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    const Cycles q = EeDmac::kEeCyclesPerQw;
+    run_to(f.sched, q);
+    CHECK(f.sink.got.size() == 1);
+    CHECK(f.reg(dmac::CH_GIF, dmac::MADR) == 0x1010u);
+    CHECK(f.reg(dmac::CH_GIF, dmac::QWC) == 2u);
+    run_to(f.sched, q + kDmaStallPoll - 1);
+    CHECK(f.sink.got.size() == 1);
+    run_to(f.sched, q + kDmaStallPoll);
+    CHECK(f.sink.got.size() == 2);
+    run_to(f.sched, q + 2 * kDmaStallPoll);
+    REQUIRE(f.sink.got.size() == 3);
+    for (u32 i = 0; i < 3; ++i) CHECK(same(f.sink.got[i], dq(i)));
+    // The last retry accepted everything offered: normal pacing again.
+    run_to(f.sched, q + 2 * kDmaStallPoll + q - 1);
+    CHECK(f.running(dmac::CH_GIF));
+    run_to(f.sched, q + 2 * kDmaStallPoll + q);
+    CHECK(!f.running(dmac::CH_GIF));
+
+    // A TTE tag quadword refused: the tag is re-read and resent later.
+    f.sink.got.clear();
+    f.sink.limit = 0;
+    put(f.ee.ram, 0x2000, tag(dmatag::id::END, 1, 0, false, 5, 6));
+    put(f.ee.ram, 0x2010, dq(9));
+    f.set(dmac::CH_VIF1, dmac::TADR, 0x2000);
+    f.set(dmac::CH_VIF1, dmac::CHCR, kChain | dmac::chcr::TTE);
+    run_to(f.sched, f.sched.now() + 1000);
+    CHECK(f.sink.got.empty());
+    CHECK(f.running(dmac::CH_VIF1));
+    CHECK(f.reg(dmac::CH_VIF1, dmac::TADR) == 0x2000u);
+    f.sink.limit = static_cast<size_t>(-1);
+    run_to(f.sched, f.sched.now() + 1000);
+    REQUIRE(f.sink.got.size() == 2);
+    CHECK(same(f.sink.got[0], qw4(0, 0, 5, 6)));
+    CHECK(same(f.sink.got[1], dq(9)));
+    CHECK(!f.running(dmac::CH_VIF1));
+}
+
+TEST_CASE("EE DMAC: clearing STR mid-transfer stops the channel, keeps MADR/QWC, and STR resumes it") {
+    SrcFix f;
+    for (u32 i = 0; i < 100; ++i) put(f.ee.ram, 0x10000 + i * 16, dq(i));
+    f.set(dmac::CH_GIF, dmac::MADR, 0x10000);
+    f.set(dmac::CH_GIF, dmac::QWC, 100);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    run_to(f.sched, EeDmac::kEeCyclesPerQw);
+    REQUIRE(f.sink.got.size() == kDmaChunkQw);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal & ~dmac::chcr::STR);
+    run_to(f.sched, 10000);
+    CHECK(f.sink.got.size() == kDmaChunkQw);
+    CHECK(!f.cis(dmac::CH_GIF));
+    CHECK(f.reg(dmac::CH_GIF, dmac::QWC) == 100u - kDmaChunkQw);
+    CHECK(f.reg(dmac::CH_GIF, dmac::MADR) == 0x10000u + kDmaChunkQw * 16u);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    run_to(f.sched, 20000);
+    REQUIRE(f.sink.got.size() == 100);
+    CHECK(same(f.sink.got[99], dq(99)));
+    CHECK(f.cis(dmac::CH_GIF));
+}
+
+TEST_CASE("EE DMAC: CPCOND0 = ((~D_PCR.CPC | D_STAT.CIS) & 0x3FF) == 0x3FF, pushed on change") {
+    SrcFix f;
+    struct Rec {
+        bool level = true;
+        int changes = 0;
+    } rec;
+    f.dmac.set_cpcond_line(IrqLine{&rec, [](void* s, bool l) {
+                                       auto* r = static_cast<Rec*>(s);
+                                       r->level = l;
+                                       ++r->changes;
+                                   }});
+    f.dmac.sync();
+    CHECK(rec.level);  // D_PCR = 0: no channel watched
+    CHECK(f.dmac.cpcond0());
+    f.dmac.write32(dmac::D_PCR, 1u << dmac::CH_GIF);  // watch GIF, CIS2 clear
+    CHECK(!f.dmac.cpcond0());
+    CHECK(!rec.level);
+    const int n = rec.changes;
+    f.dmac.write32(dmac::D_PCR, (1u << dmac::CH_GIF) | dmac::pcr::PCE);  // CDE/PCE bits do not matter
+    CHECK(rec.changes == n);  // unchanged level: nothing pushed
+    // Complete a GIF transfer: CIS2 -> CPCOND0 true.
+    put(f.ee.ram, 0x1000, dq(0));
+    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
+    f.set(dmac::CH_GIF, dmac::QWC, 1);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    CHECK(!rec.level);
+    run_to(f.sched, 100);
+    CHECK(rec.level);
+    // Watching two channels needs both.
+    f.dmac.write32(dmac::D_PCR, (1u << dmac::CH_GIF) | (1u << dmac::CH_VIF1));
+    CHECK(!rec.level);
+    f.dmac.write32(dmac::D_STAT, dmac::stat::cis(dmac::CH_GIF));  // W1C: CIS2 off
+    CHECK(!f.dmac.cpcond0());
+    f.dmac.write32(dmac::D_PCR, 0x3FFu);
+    CHECK(!f.dmac.cpcond0());
+    f.dmac.write32(dmac::D_PCR, 0);
+    CHECK(rec.level);
+}
+
+TEST_CASE("EE DMAC: a BC0F wait loop exits when the watched channel completes (CPCOND0 -> core)") {
+    ps2::test::EeFixture cpu;
+    Scheduler sched;
+    IopMemory iop;
+    ::ps2::sif::Sif sif(sched, cpu.mem, iop);
+    sif.bind(sched);
+    sif.reset();
+    EeDmac dmac(sched, IrqLine{}, cpu.mem, iop, sif);
+    dmac.bind(sched);
+    RecSink sink;
+    dmac.attach_sink(dmac::CH_GIF, &sink);
+    dmac.set_cpcond_line(
+        IrqLine{&cpu.core, [](void* s, bool l) { static_cast<ps2::ee::EeCore*>(s)->s.cpcond0 = l; }});
+    dmac.reset();
+    CHECK(cpu.core.s.cpcond0);
+    namespace as = ps2::test::mips_asm;
+    // loop: bc0f loop; nop; addiu r1, r0, 1
+    cpu.load({as::bc0(opc::cop0::BC0F, -1), as::nop(), as::addiu(1, 0, 1)});
+    dmac.write32(dmac::D_PCR, 1u << dmac::CH_GIF);
+    CHECK(!cpu.core.s.cpcond0);
+    dmac.write32(dmac::GIF_BASE + dmac::MADR, 0x1000);
+    dmac.write32(dmac::GIF_BASE + dmac::QWC, 2);
+    dmac.write32(dmac::GIF_BASE + dmac::CHCR, kNormal);
+    cpu.run(20);
+    CHECK(cpu.r64(1) == 0);  // still spinning
+    CHECK(cpu.pc() < ps2::test::EeFixture::kBase + 8);
+    run_to(sched, 1000);  // the transfer completes: CIS2
+    CHECK(cpu.core.s.cpcond0);
+    cpu.run(4);
+    CHECK(cpu.r64(1) == 1);
+    CHECK(sink.got.size() == 2);
+}
+
+TEST_CASE("EE DMAC: save/load mid-chain resumes the source engine identically") {
+    SrcFix f;
+    for (u32 i = 0; i < 80; ++i) put(f.ee.ram, 0x10010 + i * 16, dq(i));
+    put(f.ee.ram, 0x10000, tag(dmatag::id::CNT, 80));
+    put(f.ee.ram, 0x10510, tag(dmatag::id::END, 0));
+    f.set(dmac::CH_GIF, dmac::TADR, 0x10000);
+    f.set(dmac::CH_GIF, dmac::CHCR, kChain);
+    run_to(f.sched, EeDmac::kEeCyclesPerQw);  // first chunk moved
+    REQUIRE(f.sink.got.size() == kDmaChunkQw);  // the tag read + a full data chunk
+
+    MemoryStream save;
+    f.sched.serialize(save);
+    f.sif.serialize(save);
+    f.dmac.serialize(save);
+    REQUIRE(save.ok());
+
+    Scheduler sched2;
+    EeMemory ee2;
+    IopMemory iop2;
+    std::memcpy(ee2.ram + 0x10000, f.ee.ram + 0x10000, 0x600);
+    ::ps2::sif::Sif sif2(sched2, ee2, iop2);
+    sif2.bind(sched2);
+    EeDmac dmac2(sched2, IrqLine{}, ee2, iop2, sif2);
+    dmac2.bind(sched2);
+    RecSink sink2;
+    dmac2.attach_sink(dmac::CH_GIF, &sink2);
+    MemoryStream load(save.data());
+    sched2.serialize(load);
+    sif2.serialize(load);
+    dmac2.serialize(load);
+    REQUIRE_MESSAGE(load.ok(), load.error());
+    dmac2.sync();
+
+    run_to(f.sched, 10000);
+    run_to(sched2, 10000);
+    REQUIRE(sink2.got.size() == 80 - kDmaChunkQw);
+    for (size_t i = 0; i < sink2.got.size(); ++i) CHECK(same(sink2.got[i], f.sink.got[kDmaChunkQw + i]));
+    CHECK((dmac2.chcr(dmac::CH_GIF) & dmac::chcr::STR) == 0);
+    CHECK((dmac2.stat() & dmac::stat::cis(dmac::CH_GIF)) != 0);
+    CHECK(dmac2.read32(dmac::GIF_BASE + dmac::TADR) == f.reg(dmac::CH_GIF, dmac::TADR));
+}
+
+TEST_CASE("EE DMAC: INTC_STAT latches VBLANK_START while masked (Disgaea's SyncV spin)") {
+    // SyncV writes 4 to INTC_STAT (ack VBLANK_START) and spins until bit 2
+    // reads back set; the line is masked the whole time.
+    Intc intc(IrqLine{});
+    intc.reset();
+    CHECK(!intc.enabled(intc::VBLANK_START));
+    intc.raise(intc::VBLANK_START);
+    intc.write32(intc::I_STAT, 4u);
+    CHECK((intc.read32(intc::I_STAT) & 4u) == 0);
+    intc.raise(intc::VBLANK_START);  // the next vblank
+    CHECK((intc.read32(intc::I_STAT) & 4u) != 0);
+    CHECK(!intc.int0_level());  // masked: no INT0
 }

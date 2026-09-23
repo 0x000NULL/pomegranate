@@ -4,6 +4,11 @@
  *   sid 0x1234, fno 1: every word w of the call's payload becomes 2*w + 1 and
  *                      the payload buffer is the reply
  *   sid 0x1234, fno 2: the reply's first word is the payload size
+ *   sid 0x1234, fno 3: the handler blocks (DelayThread) before replying
+ *                      0x3333 - the call must resume, not restart the loop
+ *   sid 0x1234, fno 4: the handler starts a higher-priority thread that
+ *                      sleeps, then replies 0x4444 (preemption mid-call, as
+ *                      Disgaea's padman does)
  *   other fno:         no reply data (NULL)
  *
  * Its EE partner is tests/mips/ee/sif_rpc.c (ps2sdk's EE libkernel: a second,
@@ -20,6 +25,13 @@ static SifRpcDataQueue_t qd;
 static SifRpcServerData_t sd;
 static int buf[64] __attribute__((aligned(16)));
 
+static int helper_id;
+
+static void helper_thread(void *arg) {
+    (void)arg;
+    SleepThread();
+}
+
 static void *handler(int fno, void *data, int size) {
     int *p = (int *)data;
     int i;
@@ -29,6 +41,25 @@ static void *handler(int fno, void *data, int size) {
     }
     if (fno == 2) {
         p[0] = size;
+        return data;
+    }
+    if (fno == 3) {
+        DelayThread(2000);
+        p[0] = 0x3333;
+        return data;
+    }
+    if (fno == 4) {
+        if (helper_id <= 0) {
+            iop_thread_t t;
+            t.attr = TH_C;
+            t.thread = helper_thread;
+            t.priority = 20;
+            t.stacksize = 0x400;
+            t.option = 0;
+            helper_id = CreateThread(&t);
+        }
+        StartThread(helper_id, NULL);
+        p[0] = 0x4444;
         return data;
     }
     return NULL;

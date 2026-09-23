@@ -2,9 +2,9 @@
 # compared with tests/golden/<stem>.crc by tests/unit/gs_golden_test.cpp.
 # `xfail <reason>` rows must not pass; promote a row once its PNG has been
 # looked at and described in README.md and its .crc committed.
-ee_gs_clear.elf xfail m4
-ee_gs_tri.elf xfail m4
-ee_gs_tex.elf xfail m4
-ee_gs_clut.elf xfail m4
-ee_gs_blend.elf xfail m4
-ee_gs_fmt.elf xfail m4
+ee_gs_clear.elf
+ee_gs_tri.elf
+ee_gs_tex.elf
+ee_gs_clut.elf
+ee_gs_blend.elf
+ee_gs_fmt.elf

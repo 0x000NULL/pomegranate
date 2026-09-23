@@ -465,6 +465,19 @@ TEST_CASE("IOP RPC: loadfile buffer load of an own IRX, then an LLE server answe
     e.call(word(srv, 9), word(srv, 10), 2, padded({}, 48), kEeRecv, 4, 1, kEeCd + 0x80);
     e.pump(400000);
     CHECK(e.ee32(kEeRecv) == 48);
+    // M4: an RPC function that blocks mid-call (DelayThread) resumes and
+    // replies; it must not be abandoned for a fresh sceSifRpcLoop pass.
+    e.call(word(srv, 9), word(srv, 10), 3, padded({}, 16), kEeRecv, 4, 1, kEeCd + 0x80);
+    e.pump(4'000'000);
+    CHECK(e.ee32(kEeRecv) == 0x3333u);
+    // ... and one preempted by a higher-priority thread it starts (Disgaea's
+    // padman), after which the server still answers the next call.
+    e.call(word(srv, 9), word(srv, 10), 4, padded({}, 16), kEeRecv, 4, 1, kEeCd + 0x80);
+    e.pump(4'000'000);
+    CHECK(e.ee32(kEeRecv) == 0x4444u);
+    e.call(word(srv, 9), word(srv, 10), 2, padded({}, 32), kEeRecv, 4, 1, kEeCd + 0x80);
+    e.pump(400000);
+    CHECK(e.ee32(kEeRecv) == 32);
     CHECK(g_counters.total(Cat::iop_import) == 0);
 }
 

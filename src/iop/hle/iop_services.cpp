@@ -934,6 +934,28 @@ void cd_ncmd(IopHle& h, const RCall& c) {
         case 14:
             h.wr32(out, static_cast<u32>(cd_diskready(h)));
             break;
+        case 13: {
+            // sceCdReadIOPMem (ps2sdk libcdvd-rpc.h cdvdfsv_rpc5_0D_inpacket_t
+            // {lbn, sectors, buf, mode, pad, eedest}): sectors land in IOP RAM
+            // at buf. M4: done at once, retres 1 (TODO(verify) the result
+            // value and sector pacing; Disgaea's NIS streams through it).
+            const u32 in = rlay::kRecvCd595;
+            const u32 lbn = h.rd32(in), sectors = h.rd32(in + 4), buf = h.rd32(in + 8);
+            const disc::Iso9660* iso = h.disc();
+            const u32 disc_sectors = iso && iso->device() ? iso->device()->sector_count() : 0;
+            const u64 bytes = static_cast<u64>(sectors) * 2048u;
+            std::span<u8> dst = bytes <= IopHle::kRamSize ? h.ram_span(buf, static_cast<u32>(bytes)) : std::span<u8>{};
+            if (!iso || sectors == 0 || lbn >= disc_sectors || sectors > disc_sectors - lbn || dst.empty() ||
+                !disc_read(h, lbn, 0, static_cast<u32>(bytes), dst.data())) {
+                LOG(sif, "cdvdfsv ReadIOPMem lbn %u x %u -> %08x: out of range", lbn, sectors, buf);
+                h.wr32(out, 0);
+                break;
+            }
+            LOG(cdvd, "cdvdfsv ReadIOPMem lbn %u x %u -> IOP %08x", lbn, sectors, buf);
+            h.r.cd_sectors += sectors;
+            h.wr32(out, 1);
+            break;
+        }
         default:
             LOG(sif, "cdvdfsv N-cmd %u not implemented", c.fno);
             STUB("iop.cdvdfsv", "N-command not implemented (retres 0)");

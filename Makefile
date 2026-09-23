@@ -5,7 +5,7 @@
 #   make check    build release + check presets, run unit tests under ASan/UBSan
 #   make build    release build only
 #   make info     ps2emu info over roms/ -> runs/recon/, refresh roms/MANIFEST.md
-#   make run1     target #1 for a fixed budget, print the progress summary
+#   make run1     target #1 for 600 frames (first picture at 480), frames every 60 to runs/run1/frames
 #   make regress  replay tests/regress/* and diff frame hashes
 #   make mips     rebuild tests/mips/bin/* in the ps2dev container
 #   make image    (re)build the ps2emu-build docker image
@@ -59,7 +59,7 @@ info: build
 run1: build
 	@test -n "$(TARGET1)" || (echo "tests/regress/TARGET1 is empty - run make info and rank first" && exit 1)
 	mkdir -p runs/run1
-	-$(PS2EMU) run "roms/$(TARGET1)" --frames 300 --summary runs/run1/latest.txt; echo "ps2emu run exit code: $$?"
+	-$(PS2EMU) run "roms/$(TARGET1)" --frames 600 --summary runs/run1/latest.txt --dump-frames runs/run1/frames --dump-every 60; echo "ps2emu run exit code: $$?"
 	@echo "--- runs/run1/latest.txt ---"
 	@cat runs/run1/latest.txt
 

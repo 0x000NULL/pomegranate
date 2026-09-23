@@ -434,7 +434,9 @@ void dispatch_now(IopHle& h, Site site) {
 
 void go_idle(IopHle& h, Site site) {
     save_current(h, site);
-    if (h.k.current != 0) LOG(iop_kernel, "idle (thread %u status %02x)", h.k.current, T(h, h.k.current).status);
+    if (h.k.current != 0)
+        LOG(iop_kernel, "idle (thread %u status %02x wait %u id %08x pc %08x)", h.k.current, T(h, h.k.current).status,
+            T(h, h.k.current).wait_type, T(h, h.k.current).wait_id, h.core_->s.gpr[31]);
     h.k.current = 0;
     IopState& s = h.core_->s;
     redirect(s, IopBus::trampoline_addr(slot::kIdle), site);
@@ -476,7 +478,12 @@ void on_switched_in(IopHle& h, Site site) {
     const u32 cur = h.k.current;
     Tcb& t = T(h, cur);
     t.cont_block = 0;
-    if (t.cont == cont::RpcLoop) {
+    // cont::RpcLoop on a thread that is NOT inside a guest call means "parked
+    // in sceSifRpcLoop": re-enter the loop. With in_call set the same value is
+    // the continuation of an RPC function that was preempted or blocked
+    // mid-call (e.g. Disgaea's padman starting a higher-priority thread from
+    // its RPC handler): the function must resume, not be abandoned.
+    if (t.cont == cont::RpcLoop && !t.in_call) {
         t.cont = cont::None;
         h.rpc_loop_resume(thread_handle(h, cur), site);
     }
