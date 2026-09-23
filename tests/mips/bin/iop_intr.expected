@@ -1,0 +1,11 @@
+-- TEST BEGIN
+alloc: ok
+timer irq: 15
+register: 0
+enable: 0
+ticks: 5, handler saw intr context 1, thread sees 0
+release: 0
+release again: -105
+free: 0
+suspend: 0 state 1, again: -102 state 0
+-- TEST END

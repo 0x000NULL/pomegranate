@@ -87,6 +87,7 @@ Machine::Machine(const MachineConfig& cfg)
     iop_core_.attach(iop_bus_, iop_hle_);
     iop_hle_.attach(iop_core_, iop_bus_, iop_mem_, iop_intc_, iop_dmac_, sif_hw_);
     sif_hw_.set_ee_dmac(&dmac_);
+    sif_hw_.set_iop_sink(sif::IopSink{this, &Machine::sif1_sink});
     vblank_.set_iop_intc(&iop_intc_);
     iop_dmac_.attach_port(iop::dma::CH_SPU2_CORE0, &spu2_.port(0));
     iop_dmac_.attach_port(iop::dma::CH_SPU2_CORE1, &spu2_.port(1));
@@ -109,6 +110,8 @@ void Machine::iop_stop_sink(void* self, int code) {
     m->exit_code_ = code;
     m->iop_core_.request_stop(iop::StopReason::ExitPort, static_cast<u32>(code));
 }
+
+void Machine::sif1_sink(void* self, const sif::Transfer& t) { static_cast<Machine*>(self)->iop_hle_.sif1_arrived(t); }
 
 void Machine::stop_sink(void* self, int code) {
     Machine* m = static_cast<Machine*>(self);
@@ -169,6 +172,7 @@ void Machine::reset() {
     iop_core_.reset(0);
     iop_core_.s.cycles = 0;
     iop_hle_.reset();
+    iop_hle_.set_disc(iso_.get());
     iop_hle_.boot();
 
     std::memset(elf_sha_, 0, sizeof elf_sha_);
@@ -190,6 +194,22 @@ bool Machine::load_irx(std::span<const u8> bytes, const std::string& argv0, std:
         return false;
     }
     elf_loaded_ = true;
+    return true;
+}
+
+bool Machine::attach_disc(std::unique_ptr<disc::BlockDevice> dev, std::string* err) {
+    iso_.reset();
+    disc_dev_.reset();
+    iop_hle_.set_disc(nullptr);
+    if (!dev) {
+        if (err) *err = "no disc device";
+        return false;
+    }
+    auto iso = std::make_unique<disc::Iso9660>();
+    if (!iso->open(*dev, err)) return false;
+    disc_dev_ = std::move(dev);
+    iso_ = std::move(iso);
+    iop_hle_.set_disc(iso_.get());
     return true;
 }
 
@@ -435,6 +455,13 @@ u64 Machine::config_hash() const {
     const u8 region = static_cast<u8>(cfg_.region);
     h = fnv1a64_bytes(&region, 1, h);
     h = fnv1a64_bytes(elf_sha_, sizeof elf_sha_, h);
+    if (iso_) {
+        // The disc identity: volume id + sector count.
+        const std::string vol = iso_->volume_id();
+        h = fnv1a64_bytes(vol.data(), vol.size(), h);
+        const u32 sectors = disc_dev_ ? disc_dev_->sector_count() : 0;
+        h = fnv1a64_bytes(&sectors, sizeof sectors, h);
+    }
     return h;
 }
 

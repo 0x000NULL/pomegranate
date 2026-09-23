@@ -1,0 +1,9 @@
+-- TEST BEGIN
+rpc init ok
+load: ok, result 0
+bind ok
+call 1: 3 5 7 9
+call 2: size 48
+nowait call: 21 41 61 81
+unknown sid: not bound
+-- TEST END

@@ -1,0 +1,3 @@
+-- TEST BEGIN
+rpc_server: start
+-- TEST END

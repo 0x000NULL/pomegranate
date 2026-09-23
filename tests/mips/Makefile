@@ -24,7 +24,7 @@ IOP_CFLAGS := -D_IOP -fno-builtin -G0 -Os -Wall -msoft-float -mno-explicit-reloc
               -I$(PS2SDK)/iop/include -I$(PS2SDK)/common/include -Iiop
 IOP_LDFLAGS:= -T$(PS2SDK)/iop/startup/linkfile -nostdlib -dc -r
 
-IOP_TESTS    := hello
+IOP_TESTS    := hello threads intr
 IOP_IRXS     := $(addprefix bin/iop_,$(addsuffix .irx,$(IOP_TESTS)))
 IOP_EXPECTED := $(addprefix bin/iop_,$(addsuffix .expected,$(IOP_TESTS)))
 
@@ -72,6 +72,49 @@ bin/iop_%.expected: iop/%.expected
 .INTERMEDIATE: obj/iop/build-imports.c obj/iop/imports.o \
                $(IOP_TESTS:%=obj/iop/%.o) $(IOP_TESTS:%=obj/iop/%.notiopmod.elf) \
                $(IOP_TESTS:%=obj/iop/%.stripped.elf)
+
+# --- lane R: SIF RPC end to end ---------------------------------------------
+# bin/iop_rpc_server.irx: an LLE RPC server (its own import list, so the shared
+# imports.lst is untouched). bin/ee_sif_rpc.elf embeds it (bin2c) and drives it
+# through ps2sdk's EE crt0/linkfile/libkernel, the way
+# $(PS2SDK)/samples/Makefile.eeglobal links a program.
+SIF_EE_CFLAGS := -D_EE -G0 -O2 -Wall -I$(PS2SDK)/ee/include -I$(PS2SDK)/common/include
+SIF_EE_LDFLAGS:= -T$(PS2SDK)/ee/startup/linkfile -L$(PS2SDK)/ee/lib -Wl,-zmax-page-size=128 -Wl,-e,sif_rpc_entry
+
+all: bin/iop_rpc_server.irx bin/iop_rpc_server.expected bin/ee_sif_rpc.elf
+
+obj/iop/rpc_server-imports.c: iop/rpc_server.imports.lst iop/rpc_server_imports.h
+	@mkdir -p obj/iop
+	printf '%s\n' '#include "rpc_server_imports.h"' > $@
+	cat $< >> $@
+
+obj/iop/rpc_server-imports.o: obj/iop/rpc_server-imports.c
+	$(IOP_CC) $(IOP_CFLAGS) -fno-toplevel-reorder -c $< -o $@
+
+obj/iop/rpc_server.o: iop/rpc_server.c iop/rpc_server_imports.h
+	@mkdir -p obj/iop
+	$(IOP_CC) $(IOP_CFLAGS) -c $< -o $@
+
+obj/iop/rpc_server.notiopmod.elf: obj/iop/rpc_server.o obj/iop/rpc_server-imports.o
+	$(IOP_CC) $(IOP_CFLAGS) $(IOP_LDFLAGS) -o $@ $^
+
+obj/ee/rpc_server_irx.c: bin/iop_rpc_server.irx
+	@mkdir -p obj/ee
+	$(PS2SDK)/bin/bin2c $< $@ rpc_server_irx
+
+obj/ee/%.o: obj/ee/%.c
+	$(EE_CC) $(SIF_EE_CFLAGS) -c $< -o $@
+
+obj/ee/sif_rpc.o: ee/sif_rpc.c
+	@mkdir -p obj/ee
+	$(EE_CC) $(SIF_EE_CFLAGS) -c $< -o $@
+
+bin/ee_sif_rpc.elf: obj/ee/sif_rpc.o obj/ee/rpc_server_irx.o
+	@mkdir -p bin
+	$(EE_CC) $(SIF_EE_LDFLAGS) -O2 -o $@ $^
+	$(EE_STRIP) --strip-all $@
+
+.INTERMEDIATE: obj/iop/rpc_server-imports.c obj/iop/rpc_server-imports.o obj/iop/rpc_server.o                obj/iop/rpc_server.notiopmod.elf obj/ee/rpc_server_irx.c obj/ee/rpc_server_irx.o obj/ee/sif_rpc.o
 
 clean:
 	rm -f bin/*.elf bin/*.irx

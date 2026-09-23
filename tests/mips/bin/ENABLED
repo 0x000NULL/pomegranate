@@ -25,3 +25,5 @@ ee_handlers.elf
 # needs_hle (M2): issues CreateThread/iWakeupThread, which the M1 kernel
 # only counts. Re-enable when the thread scheduler lands.
 # ee_syscalls_probe.elf
+# lane R (M3): SIF RPC end to end - ps2sdk EE libkernel <-> HLE IOP + LLE iop_rpc_server.irx
+ee_sif_rpc.elf

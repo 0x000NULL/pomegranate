@@ -258,10 +258,15 @@ private:
     };
 
     MmioHandler* find_handler(const PageEntry& e, u32 vaddr) const {
+        // Compare in the table's address space: on the IOP (29 bits) a kseg1
+        // access such as 0xBF801070 must find the range registered at
+        // 0x1F801070, exactly as the page lookup already aliased it.
+        const u32 a = vaddr & kAddrMask;
         const MmioPageRanges& mp = mmio_pages_[e.aux];
         for (unsigned i = 0; i < mp.count; ++i) {
             const MmioRange& r = mp.ranges[i];
-            if (vaddr >= r.base && vaddr < r.base + r.size) return r.h;
+            const u32 base = r.base & kAddrMask;
+            if (a >= base && a < base + r.size) return r.h;
         }
         return nullptr;
     }

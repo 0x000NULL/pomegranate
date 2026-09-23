@@ -18,6 +18,7 @@
 // and the loaded ELF's SHA-256, so a state is never applied to a different
 // program. state_hash() over the same stream is the determinism oracle.
 #pragma once
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -27,6 +28,8 @@
 #include "common/memory.h"
 #include "common/scheduler.h"
 #include "common/types.h"
+#include "disc/block_device.h"
+#include "disc/iso9660.h"
 #include "ee/ee_core.h"
 #include "ee/ee_debug_exit.h"
 #include "ee/ee_dmac.h"
@@ -118,6 +121,14 @@ public:
     /// covers the IRX's SHA-256 like an ELF's.
     bool load_irx(std::span<const u8> bytes, const std::string& argv0, std::string* err);
 
+    /// Attach a disc (M3): the machine keeps the device and its ISO9660 view
+    /// alive, the IOP HLE's cdvdfsv/fileio/loadfile read from it, and the
+    /// config hash covers its identity (volume id + sector count). Survives
+    /// reset() and load_elf(). On failure `err` says why and no disc is
+    /// attached.
+    bool attach_disc(std::unique_ptr<disc::BlockDevice> dev, std::string* err);
+    const disc::Iso9660* disc() const { return iso_.get(); }
+
     RunResult run(const RunBudget& budget);
 
     /// Full state, in the fixed section order (see machine.cpp).
@@ -171,6 +182,7 @@ private:
     static void iop_irq_sink(void* self, bool level);
     static void dmac_irq_sink(void* self, bool level);
     static void iop_stop_sink(void* self, int code);
+    static void sif1_sink(void* self, const sif::Transfer& t);
     void install_maps();
     /// Run the IOP to EE-clock time `t` (skipping while it is parked).
     void run_iop_to(Cycles t);
@@ -211,6 +223,9 @@ private:
     iop::IopDebugExit iop_exit_;
     iop::hle::IopHle iop_hle_;
     iop::IopIoHub iop_hub_;
+
+    std::unique_ptr<disc::BlockDevice> disc_dev_;
+    std::unique_ptr<disc::Iso9660> iso_;
 
     u8 elf_sha_[32]{};
     bool elf_loaded_ = false;

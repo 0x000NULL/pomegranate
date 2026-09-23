@@ -3,5 +3,9 @@
 # (the IOP HLE kernel's harness stop), print exactly its .expected on the IOP
 # stdout, and leave every unimplemented counter at zero. `xfail <reason>`
 # rows must not pass yet:
-#   m3  the R3000A core / IOP HLE kernel is not in place yet (M3 step 0)
-iop_hello.irx xfail m3
+#   (no row is xfail: every row passes on the M3 HLE kernel)
+iop_hello.irx
+iop_threads.irx
+iop_intr.irx
+# lane R (M3): an LLE RPC server (parks in sceSifInitRpc when run alone)
+iop_rpc_server.irx

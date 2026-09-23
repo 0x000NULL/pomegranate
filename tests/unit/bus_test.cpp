@@ -240,3 +240,20 @@ TEST_CASE("IOP bus: scratchpad handler enforces the 1 KB boundary") {
     CHECK(bus.read<u8>(0x1F800400u) == 0);
     CHECK(g_counters.get(Cat::unmapped, id) > before);
 }
+
+TEST_CASE("IOP bus: an MMIO range registered at its physical address answers kseg0/kseg1 accesses") {
+    IopMemory iop;
+    std::vector<u8> bios(EeMemory::kBiosSize, 0);
+    IopBus bus;
+    bus.install_fixed_map(iop, bios.data());
+    TestMmioHandler dev("iop.test");
+    dev.read_return = 0x5A5A5A5Au;
+    bus.map_mmio(0x1F801070u, 0x10u, &dev);
+
+    CHECK(bus.read<u32>(0x1F801070u) == 0x5A5A5A5Au);  // physical
+    CHECK(bus.read<u32>(0xBF801074u) == 0x5A5A5A5Au);  // kseg1 (what LLE drivers use)
+    CHECK(dev.read_count == 2);
+    bus.write<u32>(0x9F801078u, 7u);                    // kseg0
+    CHECK(dev.write_count == 1);
+    CHECK(dev.last_value == 7u);
+}

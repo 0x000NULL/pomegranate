@@ -14,16 +14,26 @@
 // "cdrom0:\SLUS_206.66;1"). The region follows VMODE (PAL when VMODE=PAL,
 // NTSC otherwise). Default budget: 300 frames.
 //
+// The disc is attached to the Machine (M3): the IOP HLE's cdvdfsv, fileio and
+// loadfile servers read from it, and the IOP reboot finds IOPRP images on it.
+//
 // Exit codes: without a guest exit or a fatal exception, `run` ends on its
-// frame/cycle budget - 0 if the unimplemented-syscall histogram is empty,
-// 6 if it is not (or --stop-on-unimpl fired). Otherwise `ps2emu elf`'s
-// codes: 1 guest exit != 0, 2 usage, 3 fatal, 7 host error.
+// frame/cycle budget - 0 if the unimplemented-syscall histogram is empty and
+// no IOP import trapped (IMPORT-MISSING / IMPORT-UNIMPL, Cat::iop_import),
+// 6 if not (or --stop-on-unimpl fired). Otherwise `ps2emu elf`'s codes:
+// 1 guest exit != 0, 2 usage, 3 fatal, 7 host error.
+//
+// The summary adds the IOP side: iop_instructions, iop_idle_cycles, the
+// import trap counts, cdvd sectors read, fileio opens, RPC binds, the module
+// list (IopHle::module_summary) and the IOP event log (module loads, RPC
+// binds, the reboot) - the M3 artifact.
 //
 // --input and --dump-frames are parsed and STUB-logged (M6 / M4).
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -136,6 +146,25 @@ bool boot_from_image(const std::string& path, bool want_elf, Boot& boot, std::st
     return true;
 }
 
+/// Sum of the Cat::iop_import entries whose name contains `tag`.
+u64 import_count(const char* tag) {
+    u64 n = 0;
+    for (const Counters::Entry& e : g_counters.ranked(Cat::iop_import))
+        if (e.name.find(tag) != std::string::npos) n += e.count;
+    return n;
+}
+
+/// Print `text` with every line prefixed by two spaces.
+void print_indented(FILE* f, const std::string& text) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) nl = text.size();
+        std::fprintf(f, "  %.*s\n", static_cast<int>(nl - pos), text.c_str() + pos);
+        pos = nl + 1;
+    }
+}
+
 bool is_pal(const std::string& vmode) {
     if (vmode.size() != 3) return false;
     return (vmode[0] == 'P' || vmode[0] == 'p') && (vmode[1] == 'A' || vmode[1] == 'a') &&
@@ -202,6 +231,10 @@ int cmd_run(int argc, char** argv) {
     cfg.stop_on_unimpl = opt.stop_on_unimpl;
     cfg.libc_fio_hook = false;
     Machine m(cfg);
+    if (!opt.image.empty()) {
+        std::unique_ptr<disc::BlockDevice> dev = disc::open_image(opt.image, &err);
+        if (!dev || !m.attach_disc(std::move(dev), &err)) return host_error(opt.image.c_str(), err);
+    }
     if (!m.load_elf(boot.elf, boot.boot2, &err)) return host_error(boot.boot2.c_str(), err);
     if (!opt.load_state.empty()) {
         std::vector<u8> st;
@@ -229,6 +262,8 @@ int cmd_run(int argc, char** argv) {
     }
 
     const u64 unimpl_syscalls = g_counters.total(Cat::syscall);
+    const u64 iop_imports = g_counters.total(Cat::iop_import);
+    const iop::hle::IopHle& ih = m.iop_hle();
 
     if (!opt.summary.empty()) {
         FILE* f = opt.summary == "-" ? stdout : std::fopen(opt.summary.c_str(), "w");
@@ -244,6 +279,16 @@ int cmd_run(int argc, char** argv) {
                      m.core().s.instructions, m.core().s.pc, r.idle_cycles, m.kernel().threads_created(),
                      m.kernel().thread_switches(),
                      unimpl_syscalls, m.sio().captured().size(), m.state_hash());
+        std::fprintf(f,
+                     "iop_instructions: %" PRIu64 "\niop_pc: %08x\niop_idle_cycles: %" PRId64
+                     "\nimport_missing: %" PRIu64 "\nimport_unimpl: %" PRIu64 "\ncdvd_sectors_read: %u\n"
+                     "fileio_opens: %u\nrpc_binds: %u\n",
+                     m.iop_core().s.instructions, m.iop_core().s.pc, r.iop_idle_cycles, import_count("MISSING"),
+                     import_count("UNIMPL"), ih.r.cd_sectors, ih.r.fio_opens, ih.r.binds);
+        std::fprintf(f, "modules:\n");
+        print_indented(f, ih.module_summary());
+        std::fprintf(f, "iop_events:\n");
+        print_indented(f, ih.event_log());
         g_counters.print_ranked(f);
         if (f != stdout)
             std::fclose(f);
@@ -254,15 +299,15 @@ int cmd_run(int argc, char** argv) {
     if (!opt.quiet)
         std::fprintf(stderr,
                      "ps2emu run: %s after %" PRId64 " cycles, %" PRIu64 " frames (idle %" PRId64
-                     "); unimplemented syscalls: %" PRIu64 "\n",
-                     stop_reason_name(r.reason), r.cycles, r.frames, r.idle_cycles, unimpl_syscalls);
+                     "); unimplemented syscalls: %" PRIu64 "; IOP import traps: %" PRIu64 "\n",
+                     stop_reason_name(r.reason), r.cycles, r.frames, r.idle_cycles, unimpl_syscalls, iop_imports);
 
     switch (r.reason) {
         case StopReason::Unimpl: return kUnimpl;
         case StopReason::Fatal:
         case StopReason::Trampoline: return kFatal;
         case StopReason::BudgetCycles:
-        case StopReason::BudgetFrames: return unimpl_syscalls == 0 ? kOk : kUnimpl;
+        case StopReason::BudgetFrames: return unimpl_syscalls == 0 && iop_imports == 0 ? kOk : kUnimpl;
         case StopReason::None:
         case StopReason::GuestExit: break;
     }

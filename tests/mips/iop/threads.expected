@@ -1,0 +1,26 @@
+-- TEST BEGIN
+main prio 8
+started lo
+worker 1 start
+started hi
+worker 1 got sema
+signalled once
+worker 2 start
+after delay
+signalled twice
+worker 2 got sema
+sema overflow: -420
+sleeper 1 sleeping
+sleeper 1 woken
+wakeup: 0
+wakeup dormant: -413
+cancel wakeup: 2
+sleeper 2 sleeping
+sleeper 2 woken
+wakeup self: -406
+sleeper 3 sleeping
+s3 prio 6
+delayer 1000 done
+delayer 2000 done
+delayer 3000 done
+-- TEST END
