@@ -41,6 +41,7 @@
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
 #include "iop/hle/iop_hle.h"
+#include "iop/hle/iop_hle_kpriv.h"
 #include "iop/iop_regs.h"
 #include "sif/sif.h"
 
@@ -917,6 +918,12 @@ void cd_read_step(IopHle& h, u32 idx) {
         job_at(h, idx, static_cast<u64>(chunk) * psif::kEeCyclesPerByte + kMinJobDelay);
         return;
     }
+    if (j.kind == jkind::CdStRead) {
+        const RCall c = j.call;
+        reply_words(h, c, {j.total / 2048u});
+        job_done(h, idx);
+        return;
+    }
     // eereadx {b1len, b2len, b1dst, b2dst, pbuf1[64], pbuf2[64]} -> eeremaindest,
     // readpos -> eedest, then the reply {retres = bytes}.
     const u32 x = rlay::kCdReadX;
@@ -938,6 +945,75 @@ void cd_read_step(IopHle& h, u32 idx) {
     job_done(h, idx);
 }
 
+/// cdvdfsv N-command 9: the EE stream API (ps2sdk cdvdstm.c
+/// ee_stream_handler_normal via devctl 0x4396; packet = cdvd-ioctl.h
+/// cdrom_stm_devctl_t {arg1, arg2, buffer, cmdid, rmode[4], error}). The HLE
+/// drive streams from an always-full ring: StRead (cmdid 2) moves `arg2`
+/// sectors from the stream position to the EE buffer through the paced
+/// CdRead path and answers the sector count; StStat (6) reports the ring as
+/// full. TODO(verify): the ring-refill timing real games may observe.
+void cd_stream(IopHle& h, const RCall& c) {
+    const u32 in = rlay::kRecvCd595;
+    const u32 arg1 = h.rd32(in), arg2 = h.rd32(in + 4), buf = h.rd32(in + 8), cmd = h.rd32(in + 12);
+    u32 res = 1;
+    switch (cmd) {
+        case 5:  // StInit {bufmax sectors, banks, IOP ring}
+            h.r.stm_bufsec = arg1;
+            break;
+        case 1:  // StStart {lsn}
+        case 4:  // StSeek {lsn}
+        case 9:  // StSeekF {lsn}
+            h.r.stm_lsn = arg1;
+            h.r.stm_on = 1;
+            break;
+        case 3:  // StStop
+            h.r.stm_on = 0;
+            break;
+        case 7:  // StPause
+        case 8:  // StResume
+            break;
+        case 6:  // StStat: sectors ready in the ring
+            res = h.r.stm_bufsec;
+            break;
+        case 2: {  // StRead {-, sectors, EE buffer}
+            const disc::Iso9660* iso = h.disc();
+            const u32 disc_sectors = iso && iso->device() ? iso->device()->sector_count() : 0;
+            u32 n = arg2;
+            if (h.r.stm_lsn >= disc_sectors) n = 0;
+            if (n > disc_sectors - std::min(h.r.stm_lsn, disc_sectors)) n = disc_sectors - h.r.stm_lsn;
+            if (n > 0x8000u) n = 0x8000u;
+            if (!h.r.stm_on || n == 0 || (buf & 0xFu) != 0) {
+                if ((buf & 0xFu) != 0) STUB("iop.cdvdstm", "StRead to a buffer that is not 16-byte aligned (0 sectors)");
+                reply_words(h, c, {0});
+                return;
+            }
+            u32 idx = 0;
+            RJob* j = job_new(h, jkind::CdStRead, kCd595, c, &idx);
+            if (!j) {
+                reply_words(h, c, {0});
+                return;
+            }
+            j->lsn = h.r.stm_lsn;
+            j->ee_ptr = buf;
+            j->total = n * 2048u;
+            j->head = 0;
+            j->mid = j->total;
+            j->tail = 0;
+            h.r.stm_lsn += n;
+            h.r.cd_sectors += n;
+            LOG(cdvd, "cdvdstm StRead lsn %u x %u -> EE %08x", j->lsn, n, buf);
+            job_at(h, idx, std::max<u64>(static_cast<u64>(n) * cycles_per_sector(h), kMinJobDelay));
+            return;
+        }
+        default:
+            STUB("iop.cdvdstm", "stream command without an HLE answer (0)");
+            res = 0;
+            break;
+    }
+    LOG(cdvd, "cdvdstm cmd %u (%u, %u, %08x) -> %u", cmd, arg1, arg2, buf, res);
+    reply_words(h, c, {res});
+}
+
 void cd_ncmd(IopHle& h, const RCall& c) {
     const u32 out = rint::reply_slot(h);
     switch (c.fno) {
@@ -949,6 +1025,9 @@ void cd_ncmd(IopHle& h, const RCall& c) {
         case 5: case 6: case 7: case 8:  // Seek, Standby, Stop, Pause
             h.wr32(out, 1);
             break;
+        case 9:
+            cd_stream(h, c);
+            return;
         case 14:
             h.wr32(out, static_cast<u32>(cd_diskready(h)));
             break;
@@ -1025,7 +1104,8 @@ void rint::job_step(IopHle& h, u32 idx) {
     if (idx >= rcfg::kJobs || !h.r.jobs[idx].used) return;
     switch (h.r.jobs[idx].kind) {
         case jkind::FioRead: fio_read_step(h, idx); return;
-        case jkind::CdRead: cd_read_step(h, idx); return;
+        case jkind::CdRead:
+        case jkind::CdStRead: cd_read_step(h, idx); return;
         default: return;
     }
 }
@@ -1149,6 +1229,52 @@ bool rint::call_io_impl(IopHle& h, Lib lib, u16 ord, Site) {
                 const bool ok = cd_fill_file(h, path, h.arg(0));
                 LOG(cdvd, "cdvdman sceCdSearchFile \"%s\" -> %d", path.c_str(), ok ? 1 : 0);
                 h.ret(ok ? 1 : 0);
+                return true;
+            }
+            case ord::cdvdman::sceCdSC: {
+                // M6: the status/control multiplexer (ps2sdk cdvdman.c
+                // sceCdSC). Codes that only read or set cdvdman-internal
+                // state answer from a fixed, idle drive; pointer-returning
+                // codes (F0/F2/E6) and the event-flag ids (E7/F5) have no
+                // HLE counterpart and are counted.
+                const u32 code = h.arg(0), param = h.arg(1);
+                s32 r = 0;
+                switch (code) {
+                    case 0xFFFFFFF7u: r = 0x0101; break;  // cdvdman's IRX version (HLE cdvdman 1.01)
+                    case 0xFFFFFFF5u:
+                    case 0xFFFFFFE7u: {
+                        // The HLE drive is always idle, so the flags keep
+                        // their post-init bits and every wait on them passes.
+                        u32& id = code == 0xFFFFFFF5u ? h.r.cd_intr_evf : h.r.cd_scmd_evf;
+                        if (id == 0)
+                            id = static_cast<u32>(kint::evf_create_internal(h, 2 /*EA_MULTI*/, code == 0xFFFFFFF5u ? 0x29u : 1u));
+                        r = static_cast<s32>(id);
+                        break;
+                    }
+                    case 0xFFFFFFF3u: r = 1; break;        // re-derive the media mode from the boot mode
+                    case 0xFFFFFFF4u: r = 1; break;        // the disc matches the media mode
+                    case 0xFFFFFFF8u: r = 1; break;        // spindle control stored
+                    case 0xFFFFFFEEu: r = 0; break;        // read timeout stored
+                    case 0xFFFFFFEFu:
+                    case 0xFFFFFFF1u: r = 0; break;        // stream / sync timeouts
+                    case 0xFFFFFFFCu:
+                    case 0xFFFFFFFDu: r = 0; break;        // cd36key / read2 flag
+                    case 0xFFFFFFFEu: r = param ? static_cast<s32>(h.rd8(param)) : 0; break;  // set last error
+                    case 0xFFFFFFFFu:
+                    case 0u:
+                    case 1u:
+                    case 2u:
+                        // Last error (0) out, stream flag set / returned.
+                        if (param) h.wr32(param, 0);
+                        r = code == 0xFFFFFFFFu ? 0 : static_cast<s32>(code);
+                        break;
+                    default:
+                        STUB("iop.cdvdman", "sceCdSC code without an HLE answer (returns 0)");
+                        r = 0;
+                        break;
+                }
+                LOG(cdvd, "cdvdman sceCdSC(%08x, %08x) -> %d", code, param, r);
+                h.ret(r);
                 return true;
             }
             case ord::cdvdman::sceCdSeek:

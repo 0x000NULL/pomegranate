@@ -90,6 +90,7 @@ inline constexpr u8 None = 0;
 inline constexpr u8 ModLoad = 1;  ///< loadfile: waiting for rpc_module_done
 inline constexpr u8 FioRead = 2;  ///< FILEIO read: paced, chunked through kFioStage
 inline constexpr u8 CdRead = 3;   ///< cdvdfsv N-command read: paced, chunked through kCdStage
+inline constexpr u8 CdStRead = 4; ///< M6: cdvdstm stream read (N-command 9, StRead): same data path, reply = sectors
 }  // namespace jkind
 
 struct RJob {
@@ -185,6 +186,16 @@ struct RState {
     /// (then the M3 default "2700" answers). Survive reboots like the counters.
     u32 lf_version;
     u32 fio_version;
+    /// cdvdman's interrupt / S-command event flags handed out by sceCdSC
+    /// (0xFFFFFFF5 / 0xFFFFFFE7), created on first request with ps2sdk
+    /// cdvdman's idle bits (0x29 / 1); 0 = not created yet.
+    u32 cd_intr_evf;
+    u32 cd_scmd_evf;
+    /// M6: the EE CD stream (cdvdstm via cdvdfsv N-command 9): next sector,
+    /// ring size in sectors (StInit), started flag.
+    u32 stm_lsn;
+    u32 stm_bufsec;
+    u32 stm_on;
 };
 
 static_assert(std::is_trivially_copyable_v<RState>);

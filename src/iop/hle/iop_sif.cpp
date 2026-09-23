@@ -119,7 +119,7 @@ bool rstate_valid(const RState& r) {
     for (const RServer& s : r.servers)
         if (s.npending > rcfg::kPending) return false;
     for (const RJob& j : r.jobs)
-        if (j.used && (j.kind > jkind::CdRead || j.server >= rcfg::kServers)) return false;
+        if (j.used && (j.kind > jkind::CdStRead || j.server >= rcfg::kServers)) return false;
     if (r.fio_next > 1) return false;
     if (std::memchr(r.reboot_arg, 0, sizeof r.reboot_arg) == nullptr) return false;
     for (const RDriver& d : r.drivers)
