@@ -15,6 +15,8 @@
 //
 // M4 adds (set_route, Machine wiring): 0x30 GIF, 0x38-0x3B VIF0, 0x3C-0x3F
 // VIF1, 0x40 VIF0 FIFO, 0x50 VIF1 FIFO, 0x60 GIF FIFO.
+// M5 (lane I): 0x20 IPU (CMD/CTRL/BP/TOP), 0x70 IPU FIFOs (out 0x10007000,
+// in 0x10007010).
 //
 // Width policy: 4 -> read32/write32; 8 -> two words (a, a+4), lo | hi << 32;
 // 1/2 -> lane extract from read32(a & ~3) / IoDevice::write_narrow; 16 ->

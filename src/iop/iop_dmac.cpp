@@ -255,6 +255,7 @@ void IopDmac::write(u32 addr, unsigned bytes, u32 value) {
             case 0x8: {
                 const bool was_busy = (chcr_[ch] & dma::chcr::START) != 0;
                 chcr_[ch] = value;
+                LOG(iop_dma, "iop dmac ch%u CHCR <- %08x (MADR %08x BCR %08x)", ch, value, madr_[ch], bcr_[ch]);
                 if (!was_busy && (value & dma::chcr::START)) start_channel(ch);
                 break;
             }

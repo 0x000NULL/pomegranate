@@ -140,6 +140,9 @@ void Gs::write_reg(u32 reg, u64 value) {
             return;
         }
         case R::TRXDIR: {
+            LOG(gs, "TRXDIR %llu BITBLTBUF %016llx TRXPOS %016llx TRXREG %016llx", static_cast<unsigned long long>(value & 3u),
+                static_cast<unsigned long long>(regs_.r[R::BITBLTBUF]), static_cast<unsigned long long>(regs_.r[R::TRXPOS]),
+                static_cast<unsigned long long>(regs_.r[R::TRXREG]));
             const u32 dir = static_cast<u32>(value & 3u);
             switch (dir) {
                 case 0:

@@ -177,6 +177,10 @@ void EeDmac::attach_sink(unsigned ch, DmaSink* sink) {
     if (ch < kChannels && ch != kChSif0 && ch != kChSif1) sink_[ch] = sink;
 }
 
+void EeDmac::attach_source(unsigned ch, DmaSource* src) {
+    if (ch < kChannels && ch != kChSif0 && ch != kChSif1) source_[ch] = src;
+}
+
 // --- M4/M5: source engine (channels with an attached DmaSink, plus SPR) ------
 //
 // ps2tek "EE DMAC" (normal / source chain / destination chain / interleave
@@ -291,12 +295,17 @@ void EeDmac::src_start(unsigned ch) {
     Engine& e = eng_[ch];
     if (sched_ && e.pending) sched_->cancel(e.ev);
     e = Engine{};
-    if (!sink_[ch] && !spr_channel(ch)) {
+    if (!sink_[ch] && !source_[ch] && !spr_channel(ch)) {
         STUB("ee.dmac", "channel transfer with no device attached");
         src_finish(ch);
         return;
     }
     const u32 mod = c.chcr & dmac::chcr::MOD_MASK;
+    if (source_[ch] && !sink_[ch] && mod != dmac::chcr::MOD_NORMAL) {
+        STUB("ee.dmac", "device-to-memory channel (fromIPU) in chain/interleave mode: completed");
+        src_finish(ch);
+        return;
+    }
     if (mfifo_drain(ctrl_, ch)) {
         STUB("ee.dmac", "MFIFO drain transfer (D_CTRL.MFD)");
         src_finish(ch);
@@ -344,9 +353,10 @@ bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled)
     Engine& e = eng_[ch];
     const bool ilv = (c.chcr & dmac::chcr::MOD_MASK) == dmac::chcr::MOD_INTERLEAVE;
     const u32 tq = sqwc_tqwc(sqwc_), sq = sqwc_skip(sqwc_);
-    const bool stadr_follow =
-        ch == dmac::CH_FROM_SPR &&
-        ((ctrl_ & dmac::ctrl::STS_MASK) >> dmac::ctrl::STS_SHIFT) == dmac::ctrl::STS_FROM_SPR;
+    const u32 sts = (ctrl_ & dmac::ctrl::STS_MASK) >> dmac::ctrl::STS_SHIFT;
+    const bool stadr_follow = (ch == dmac::CH_FROM_SPR && sts == dmac::ctrl::STS_FROM_SPR) ||
+                              (ch == dmac::CH_FROM_IPU && sts == dmac::ctrl::STS_FROM_IPU);
+    DmaSource* const src = sink_[ch] ? nullptr : source_[ch];
     u32 qwc = c.qwc & dmac::QWC_MASK;
     u128 buf[kDmaChunkQw];
     while (qwc > 0 && moved < budget) {
@@ -363,6 +373,11 @@ bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled)
             for (size_t i = 0; i < n; ++i)
                 std::memcpy(mem_qw(ch, c.madr + static_cast<u32>(i) * 16u),
                             spr_qw(ee_, c.sadr + static_cast<u32>(i) * 16u), 16);
+        } else if (src) {
+            // M5 (lane I): device -> memory (fromIPU).
+            acc = std::min(src->pull(std::span<u128>(buf, n)), n);
+            for (size_t i = 0; i < acc; ++i)
+                std::memcpy(mem_qw(ch, c.madr + static_cast<u32>(i) * 16u), &buf[i], 16);
         } else {
             for (size_t i = 0; i < n; ++i)
                 std::memcpy(&buf[i], mem_qw(ch, c.madr + static_cast<u32>(i) * 16u), 16);
@@ -411,7 +426,7 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
     e.stalled = false;
     e.kick_seen = false;
     DmaSink* sink = sink_[ch];
-    if (!dmac::chcr_str(c.chcr) || (!sink && !spr_channel(ch))) return;
+    if (!dmac::chcr_str(c.chcr) || (!sink && !source_[ch] && !spr_channel(ch))) return;
     if (!e.in_tag && e.end_after) {
         src_finish(ch);
         return;
@@ -727,7 +742,7 @@ void EeDmac::step_sif0(Cycles) {
 // --- save state ----------------------------------------------------------------
 
 void EeDmac::serialize(Stream& s) {
-    if (!s.section_begin("DMAC", 4)) return;
+    if (!s.section_begin("DMAC", 5)) return;
     for (Engine& e : eng_) {
         u8 f = static_cast<u8>((e.pending ? 1 : 0) | (e.in_tag ? 2 : 0) | (e.end_after ? 4 : 0) | (e.tte_sent ? 8 : 0) |
                                (e.stalled ? 16 : 0) | (e.kick_seen ? 32 : 0));

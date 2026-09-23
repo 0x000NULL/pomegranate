@@ -146,6 +146,9 @@ size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
             p.tag_pending = false;
             gs_.set_q(kOne);
             const u32 flg = tag_flg(p.tag_lo);
+            LOG(gif, "path %u tag %016llx %016llx (flg %u nloop %u eop %u)", path,
+                static_cast<unsigned long long>(p.tag_lo), static_cast<unsigned long long>(p.tag_hi), flg, p.nloop,
+                (p.tag_lo & GT::EOP) ? 1u : 0u);
             // TODO(verify): PRE is honoured for PACKED and REGLIST, not IMAGE.
             if ((p.tag_lo & GT::PRE) && flg != GT::FLG_IMAGE && flg != GT::FLG_IMAGE2)
                 gs_.write_reg(GR::PRIM, (p.tag_lo & GT::PRIM_MASK) >> GT::PRIM_SHIFT);
@@ -210,8 +213,14 @@ size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
                 size_t used = 0;
                 if (gs_.trx_active()) used = gs_.image_write(std::span<const u8>(q.b, 16));
                 if (used < 16) {
-                    LOG_ONCE(gif, "GIF IMAGE data outside an active host->local transfer dropped");
-                    g_counters.bump(Cat::gs_reg, 0x2000u, "gif: IMAGE data dropped");
+                    // M5: Fantavision's texture uploads send an IMAGE NLOOP
+                    // larger than TRXREG covers (32 KB for a 512x32 T8, 16 KB
+                    // for a 128x32 T4); the transfer is complete, the tail is
+                    // discarded (TODO(verify): assumed to be what the GS does
+                    // with data past the end of a transfer). Counted, not an
+                    // unimplemented feature.
+                    LOG_ONCE(gif, "GIF IMAGE data outside an active host->local transfer dropped (path %u)", path);
+                    STUB("gif", "IMAGE data past the end of the transfer discarded");
                 }
                 --p.nloop;
             }

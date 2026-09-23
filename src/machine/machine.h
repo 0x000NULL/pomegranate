@@ -51,6 +51,7 @@
 #include "iop/iop_dmac.h"
 #include "iop/iop_intc.h"
 #include "iop/iop_io_hub.h"
+#include "ipu/ipu.h"
 #include "sif/sif.h"
 #include "vu/vif.h"
 #include "vu/vu.h"
@@ -112,6 +113,8 @@ public:
     static constexpr u32 kBootStackTop = 0x01FFFFF0u;
 
     explicit Machine(const MachineConfig& cfg);
+    /// Clears the global log's clock pointer (it points into this core).
+    ~Machine();
     Machine(const Machine&) = delete;
     Machine& operator=(const Machine&) = delete;
 
@@ -180,6 +183,7 @@ public:
     gs::Gif& gif() { return gif_; }
     vu::Vif& vif(unsigned n) { return n ? vif1_ : vif0_; }
     vu::Vu& vu(unsigned n) { return n ? vu1_ : vu0_; }
+    ipu::Ipu& ipu() { return ipu_; }
     /// The CRTC image captured at the most recent VblankStart (empty before
     /// the first vblank; not part of the save state).
     const gs::Frame& last_frame() const { return frame_; }
@@ -258,6 +262,9 @@ private:
     vu::VuHost vu_host_;
     vu::Vif vif0_;
     vu::Vif vif1_;
+    // M5 (lane I): the IPU (hub routes 0x10002000 and the 0x10007000 FIFOs;
+    // DMAC ch3 fromIPU source, ch4 toIPU sink).
+    ipu::Ipu ipu_;
     ee::EeIoHub hub_;
 
     // M3: the IOP and its devices.

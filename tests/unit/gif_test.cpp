@@ -237,10 +237,11 @@ TEST_CASE("GIF: internal Q resets to 1.0 at every GIFtag") {
 
 TEST_CASE("GIF: IMAGE data goes to the GS transfer or is dropped and counted") {
     Fix f;
-    const u64 before = g_counters.get(Cat::gs_reg, 0x2000u);
+    const u32 kDrop = fnv1a32("gif: IMAGE data past the end of the transfer discarded");
+    const u64 before = g_counters.get(Cat::stub, kDrop);
     std::vector<u128> v = {tag(2, true, GT::FLG_IMAGE, 0, 0), qw(1, 2, 3, 4), qw(5, 6, 7, 8)};
     CHECK(f.push(3, v) == 3);  // no transfer active: consumed and dropped
-    CHECK(g_counters.get(Cat::gs_reg, 0x2000u) == before + 2);
+    CHECK(g_counters.get(Cat::stub, kDrop) == before + 2);
     CHECK(f.stat() == 0);
 
     // A 4x2 CT32 host->local transfer at (0,0), DBP 0, DBW 1.
@@ -263,7 +264,7 @@ TEST_CASE("GIF: IMAGE data goes to the GS transfer or is dropped and counted") {
     CHECK(f.mem.read(psm::CT32, 0, 1, 3, 0) == 0x44u);
     CHECK(f.mem.read(psm::CT32, 0, 1, 0, 1) == 0x55u);
     CHECK(f.mem.read(psm::CT32, 0, 1, 3, 1) == 0x88u);
-    CHECK(g_counters.get(Cat::gs_reg, 0x2000u) == before + 2);
+    CHECK(g_counters.get(Cat::stub, kDrop) == before + 2);
 }
 
 TEST_CASE("GIF: a path mid-packet owns the GIF; others wait until its EOP") {

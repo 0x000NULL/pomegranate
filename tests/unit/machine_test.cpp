@@ -168,9 +168,9 @@ TEST_CASE("Machine: polling an unrouted register stops with Unimpl under stop_on
     cfg.stop_on_unimpl = true;
     Machine m(cfg);
     std::string err;
-    // loop: lui t0,0x1000; lw t2, 0x2010(t0)  (IPU_CTRL, unrouted until the
-    // IPU exists - M6); j loop; nop
-    std::vector<u32> prog = {as::lui(T0, 0x1000), as::lw(T2, T0, 0x2010), as::j_(kBase), as::nop()};
+    // loop: lui t0,0x1000; lw t2, 0x6100(t0)  (block 0x61: nothing is routed
+    // there - IPU_CTRL served here until the IPU existed, M5); j loop; nop
+    std::vector<u32> prog = {as::lui(T0, 0x1000), as::lw(T2, T0, 0x6100), as::j_(kBase), as::nop()};
     REQUIRE(m.load_elf(make_elf(prog), "poll.elf", &err));
     g_counters.clear();
     RunBudget b;

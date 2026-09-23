@@ -452,7 +452,10 @@ void Spu2::write(u32 addr, unsigned, u32 value) {
             tsa_[c] += 2u;
             return;
         }
-        case spu2::core::ADMAS: STUB("iop.spu2", "ADMA streaming not modelled"); break;
+        case spu2::core::ADMAS:
+            LOG(spu2, "core %u ADMAS <- %04x", c, value & 0xFFFFu);
+            STUB("iop.spu2", "ADMA streaming not modelled");
+            break;
         default: break;
     }
     const u32 idx = ((addr - mem::SPU2_BASE) >> 1) & 0x3FFu;

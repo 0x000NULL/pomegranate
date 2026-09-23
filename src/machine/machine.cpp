@@ -81,6 +81,7 @@ Machine::Machine(const MachineConfig& cfg)
       vu_host_(vu0_, vu1_),
       vif0_(0, ee_mem_, intc_, nullptr),
       vif1_(1, ee_mem_, intc_, &gif_),
+      ipu_(intc_),
       hub_(timers_, intc_, sio_, dmac_, sif_hw_.ee_view(), exit_),
       iop_intc_(iop::CoreLine{this, &Machine::iop_irq_sink}),
       iop_dmac_(sched_, iop_intc_, iop_mem_),
@@ -124,7 +125,17 @@ Machine::Machine(const MachineConfig& cfg)
     vif0_.set_dmac(&dmac_);
     vif1_.set_dmac(&dmac_);
     gif_.set_path_free_hook(this, &Machine::gif_free_hook);
+    // M5 (lane I): IPU.
+    hub_.set_route(0x20, 0x20, &ipu_);
+    hub_.set_route(0x70, 0x70, &ipu_);
+    dmac_.attach_sink(ee::dmac::CH_TO_IPU, &ipu_);
+    dmac_.attach_source(ee::dmac::CH_FROM_IPU, &ipu_);
+    ipu_.set_dmac(&dmac_);
     reset();
+}
+
+Machine::~Machine() {
+    g_log.set_clock(nullptr);
 }
 
 void Machine::vu_end_hook(void* self, unsigned n) { static_cast<Machine*>(self)->vif(n).vu_ended(); }
@@ -238,6 +249,7 @@ void Machine::reset() {
     vu1_.reset();
     vu0_.set_clock(0);
     vu1_.set_clock(0);
+    ipu_.reset();
     frame_ = gs::Frame{};
     frame_index_ = 0;
     frames_nonblack_ = 0;
@@ -472,7 +484,7 @@ void Machine::run_iop_to(Cycles t) {
 // --- save state -------------------------------------------------------------------------
 
 void Machine::serialize(Stream& st) {
-    if (st.section_begin("MACH", 7)) {
+    if (st.section_begin("MACH", 8)) {
         u8 region = static_cast<u8>(cfg_.region);
         u64 frames = vblank_.frames();
         s32 code = exit_code_;
@@ -529,6 +541,7 @@ void Machine::serialize(Stream& st) {
     vu1_regs_.serialize(st, "VU1R");
     vu0_.serialize(st);
     vu1_.serialize(st);
+    ipu_.serialize(st);
     if (st.loading()) {
         intc_.sync();
         iop_intc_.sync();

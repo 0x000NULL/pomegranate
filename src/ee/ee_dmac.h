@@ -40,6 +40,12 @@
 //     quadwords, MADR skips SQWC quadwords; SADR does not skip; both fields
 //     8 bits, TQWC 0 = 256). D_CTRL.STS = fromSPR: D_STADR follows ch8's
 //     MADR.
+// M5 (lane I): attach_source(ch, DmaSource*) for device -> memory channels
+//   (ch3 fromIPU): normal mode, each step pulls up to kDmaChunkQw quadwords
+//   from the source into MADR; a short pull is a stall (retried after
+//   kDmaStallPoll or at kick(ch)). Chain/interleave on a source channel is
+//   a counted STUB that completes. D_CTRL.STS = fromIPU: D_STADR follows
+//   ch3 MADR.
 // CPCOND0 (COP0 condition for BC0F/BC0T, ee_regs.h D_PCR) = ((~D_PCR.CPC |
 // D_STAT.CIS) & 0x3FF) == 0x3FF, pushed to the core on every change of
 // D_PCR or D_STAT (set_cpcond_line).
@@ -106,6 +112,11 @@ public:
     /// The device behind channel `ch` (0 VIF0, 1 VIF1, 2 GIF). Null = no
     /// device (STUB completion). Construction-time wiring, not saved.
     void attach_sink(unsigned ch, DmaSink* sink);
+    /// M5 (lane I): the device a device-to-memory channel pulls from (ch3
+    /// fromIPU). Normal mode only; the channel writes what the source yields
+    /// to MADR and stalls (kDmaStallPoll, or kick(ch)) while it yields nothing.
+    /// Construction-time wiring, not saved.
+    void attach_source(unsigned ch, DmaSource* src);
     /// Where CPCOND0 goes (Machine -> EeCore state); level = CPCOND0.
     void set_cpcond_line(IrqLine line) { cpcond_ = line; }
     bool cpcond0() const;
@@ -120,7 +131,7 @@ public:
     void write32(u32 addr, u32 value) override;
     const char* name() const override { return "ee.dmac"; }
 
-    void serialize(Stream& s);  ///< "DMAC" v4 (v3 + stalled flag, interleave position)
+    void serialize(Stream& s);  ///< "DMAC" v5 (v4 + source channels: same fields, fromIPU MADR/D_STADR semantics)
 
 private:
     static void on_step(void* self, u64 param, Cycles now);
@@ -178,6 +189,7 @@ private:
     bool move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled);
     Engine eng_[kChannels]{};
     DmaSink* sink_[kChannels]{};
+    DmaSource* source_[kChannels]{};  ///< M5 lane I: device -> memory channels (ch3)
     IrqLine cpcond_{};
     bool cpcond_level_ = true;
 };
