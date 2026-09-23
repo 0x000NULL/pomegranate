@@ -45,6 +45,12 @@ struct ReconReport {
     std::vector<std::string> disc_irx;      // *.IRX paths
     std::vector<std::string> disc_ioprp;    // IOPRP*.IMG paths
     std::vector<std::string> ioprp_modules; // "name size" lines, per IOPRP image
+    /// IRX modules found embedded inside a packed disc file (DECISIONS
+    /// #41(a): e.g. Disgaea's \SYSTEM\MODIRX.PAK), one "<file>+0x<off>:
+    /// <iopmod name> <version>" line per hit, from scanning every disc file
+    /// <= 64 MB whose extension is .PAK/.IMG/.BIN/.DAT (case-insensitive) --
+    /// see cmd_info.cpp's recon_image() for the exact heuristic.
+    std::vector<std::string> embedded_irx;
     std::vector<std::string> video_files;   // FMV candidate paths (.PSS/.MPG/.M2V/.IPU/.SFD/.BIK/.STR)
     MpegSignature mpeg;                     // sniffed from the first/largest video_files entry
     VuSignature vu;                         // sniffed from the boot ELF

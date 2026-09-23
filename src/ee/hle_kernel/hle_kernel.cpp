@@ -36,12 +36,15 @@ constexpr u32 kFioPrologue[9] = {0x27bdff90u, 0xffb20050u, 0x0080902du, 0xffb100
 
 // --- lifecycle -----------------------------------------------------------------
 
-void HleKernel::attach(EeCore& core, Intc& intc, EeBus& bus, Sio& sio, EeTimers& timers) {
+void HleKernel::attach(EeCore& core, Intc& intc, EeBus& bus, Sio& sio, EeTimers& timers, EeDmac& dmac,
+                        ::ps2::sif::Sif& sif) {
     core_ = &core;
     intc_ = &intc;
     bus_ = &bus;
     sio_ = &sio;
     timers_ = &timers;
+    dmac_ = &dmac;
+    sif_ = &sif;
 }
 
 void HleKernel::bind(Scheduler& sched) {
@@ -75,8 +78,7 @@ void HleKernel::reset() {
     cpu_timer_handler_ = 0;
     osd_config_ = kOsdConfigDefault;
     osd_config2_ = 0x00010200u;
-    sif_boundary_hit_ = false;
-    first_sif_syscall_ = 0;
+    reset_sif();   // hle_sif.cpp
     reset_misc();  // lane P records (hle_misc.cpp)
 
     heap_start_ = heap_end_ = 0;
@@ -89,10 +91,11 @@ void HleKernel::reset() {
 }
 
 void HleKernel::serialize(Stream& st) {
-    if (!st.section_begin("HLEK", 3)) return;
+    if (!st.section_begin("HLEK", 4)) return;
     serialize_threads(st);
     serialize_calls(st);
     serialize_misc(st);
+    serialize_sif(st);
     st.value(heap_start_);
     st.value(heap_end_);
     st.value(stack_top_);
@@ -191,6 +194,7 @@ bool HleKernel::dispatch(EeCore& core, s32 number, Site site) {
     if (dispatch_calls(core, number, site)) return true;  // overrides first (checked inside)
     if (dispatch_boot(core, number, site)) return true;
     if (dispatch_threads(core, number, site)) return true;
+    if (dispatch_sif(core, number, site)) return true;
     if (dispatch_misc(core, number, site)) return true;
     unimplemented_syscall(number);
     ret(core, 0);

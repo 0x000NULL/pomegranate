@@ -6,9 +6,11 @@ namespace {
 constexpr u32 kPhysMask = 0x1FFFFFFFu;
 }  // namespace
 
-EeIoHub::EeIoHub(IoDevice& timers, IoDevice& intc, IoDevice& sio, IoDevice& sif, IoDevice& exit) {
+EeIoHub::EeIoHub(IoDevice& timers, IoDevice& intc, IoDevice& sio, IoDevice& dmac, IoDevice& sif, IoDevice& exit) {
     route_.fill(nullptr);
     for (unsigned b = 0x00; b <= 0x1F; ++b) route_[b] = &timers;
+    static constexpr unsigned kDmacBlocks[] = {0x80, 0x90, 0xA0, 0xB0, 0xB4, 0xC0, 0xC4, 0xC8, 0xD0, 0xD4, 0xE0, 0xF5};
+    for (unsigned b : kDmacBlocks) route_[b] = &dmac;
     route_[0xF0] = &intc;
     route_[0xF1] = &sio;
     route_[0xF2] = &sif;

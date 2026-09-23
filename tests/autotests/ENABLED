@@ -5,7 +5,6 @@
 # (compared after the gentest.py normalization). An optional
 # `xfail <reason>` suffix marks a row that must NOT pass yet:
 #   m2  wraps test_main in CreateThread/StartThread/WaitSema (thread scheduler)
-#   m4  needs a DMAC channel (dmac_order starts toSPR by writing D9_CHCR)
 #   m5  additionally needs VU0 micro programs (VCALLMS)
 #   fpu-approx  rows depend on the hardware's approximate divide/sqrt/
 #               multiply units (DIV 1/(2-eps) = 0.5 + ulp, SQRT MAX rounds
@@ -39,7 +38,7 @@ cpu/ee_simd/muldiv
 cpu/ee_simd/shuffle
 cpu/vu0_macro/integer
 cpu/vu0_macro/transfer xfail m5
-kernel/ee/interrupt/dmac_order xfail m4
+kernel/ee/interrupt/dmac_order
 kernel/ee/interrupt/intc_order
 kernel/ee/thread/delete
 kernel/ee/thread/exit

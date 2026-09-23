@@ -144,6 +144,12 @@ public:
 
 private:
     static void on_sif1(void* self, u64 param, Cycles now);
+    /// If nothing is currently moving and the queue is non-empty, copy the
+    /// head transfer now and schedule its completion.
+    void kick_sif1();
+    /// A moving SIF1 transfer's pacing delay elapsed: notify, advance
+    /// sif1_done_id_ once the whole batch has drained, then kick the next.
+    void finish_sif1();
 
     Scheduler* sched_;
     EeMemory& ee_;

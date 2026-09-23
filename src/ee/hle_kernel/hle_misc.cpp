@@ -3,9 +3,8 @@
 // into the COP0 scratch table, which is what TLBWI does too), OSD config 1
 // and 2, Copy, _print, Deci2Call / MachineType / PSMode, the recorded-but-
 // inert handler registrations (CPU timer, PGIF, SBUS, vector overrides),
-// event flags (retail kernels do not implement them), the reboot family
-// (fatal) and the SIF family, which counts as unimplemented AND flags the
-// SIF boundary for `ps2emu run` (DECISIONS.md #35 f).
+// event flags (retail kernels do not implement them) and the reboot family
+// (fatal). The SIF family lives in hle_sif.cpp (lane S).
 //
 // Rule (M2 plan, "Remaining syscalls"): every case either implements its
 // contract or falls to the default (return false -> unimplemented_syscall);
@@ -67,7 +66,6 @@ constexpr s32 kCpuConfig = 0x66;
 constexpr s32 kIGetCop0 = 0x67;
 constexpr s32 kIFlushCache = 0x68;
 constexpr s32 kICpuConfig = 0x6A;
-constexpr s32 kSifStopDma = 0x6B;
 constexpr s32 kSetCPUTimerHandler = 0x6C;
 constexpr s32 kSetCPUTimer = 0x6D;
 constexpr s32 kSetOsdConfigParam2 = 0x6E;
@@ -76,11 +74,6 @@ constexpr s32 kGsGetIMR = 0x70;
 constexpr s32 kGsPutIMR = 0x71;
 constexpr s32 kSetPgifHandler = 0x72;
 constexpr s32 kPrint = 0x75;
-constexpr s32 kSifDmaStat = 0x76;
-constexpr s32 kSifSetDma = 0x77;
-constexpr s32 kSifSetDChain = 0x78;
-constexpr s32 kSifSetReg = 0x79;
-constexpr s32 kSifGetReg = 0x7A;
 constexpr s32 kExecOSD = 0x7B;
 constexpr s32 kDeci2Call = 0x7C;
 constexpr s32 kPSMode = 0x7D;
@@ -225,7 +218,7 @@ void HleKernel::reset_misc() {
     std::memset(vector_handlers_, 0, sizeof vector_handlers_);
 }
 
-bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site site) {
+bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
     const u32 a0 = arg(core, 0), a1 = arg(core, 1), a2 = arg(core, 2), a3 = arg(core, 3);
     const u32 t0 = core.s.gpr[mips::kT0].w[0];
     u32* cop0r = core.s.cop0.r;
@@ -573,38 +566,6 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site site) {
             ret(core, -1);
             return true;
 
-        // --- SIF: the M2 boundary --------------------------------------------------------------
-        case nr::kSifStopDma:
-        case nr::kSifDmaStat:
-        case -nr::kSifDmaStat:
-        case nr::kSifSetDma:
-        case -nr::kSifSetDma:
-        case nr::kSifSetDChain:
-        case -nr::kSifSetDChain:
-        case nr::kSifSetReg:
-        case nr::kSifGetReg: {
-            // The SIF boundary (the IOP side is M3). Under stop_at_sif the
-            // first one is not executed: the core is rewound onto the
-            // SYSCALL (onto its branch when it sits in a delay slot) and
-            // stopped, so nothing past the boundary runs or is counted.
-            // Otherwise it is counted as unimplemented with protocol-honest
-            // results: no transfer is ever in flight (SifDmaStat -1 =
-            // complete), SifSetDma hands out no id (0), registers read 0.
-            if (!sif_boundary_hit_) {
-                sif_boundary_hit_ = true;
-                const u32 mag = number < 0 ? static_cast<u32>(-number) : static_cast<u32>(number);
-                first_sif_syscall_ = mag | (number < 0 ? 0x80000000u : 0u);
-                LOG(ee_kernel, "SIF boundary: first Sif* syscall %d (a0=%08x a1=%08x)", number, a0, a1);
-                if (stop_at_sif_ && site == Site::InInstruction) {
-                    core.s.next_pc = core.s.in_delay_slot ? core.s.pc - 4u : core.s.pc;
-                    core.request_stop(StopReason::SliceDone, 0);
-                    return true;
-                }
-            }
-            unimplemented_syscall(number);
-            ret(core, (number == nr::kSifDmaStat || number == -nr::kSifDmaStat) ? -1 : 0);
-            return true;
-        }
         default:
             return false;
     }
@@ -618,10 +579,6 @@ void HleKernel::serialize_misc(Stream& st) {
     st.value(cpu_timer_handler_);
     st.value(osd_config_);
     st.value(osd_config2_);
-    u8 sif = sif_boundary_hit_ ? 1 : 0;
-    st.value(sif);
-    sif_boundary_hit_ = sif != 0;
-    st.value(first_sif_syscall_);
     // lane P records
     st.array(gs_hparam_);
     st.value(gs_vparam_);

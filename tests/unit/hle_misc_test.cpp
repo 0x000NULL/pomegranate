@@ -259,33 +259,6 @@ TEST_CASE("HLE misc: event flags return -1 and count as stubs, not as unimplemen
     CHECK(!g_counters.any_unimpl());
 }
 
-TEST_CASE("HLE misc: the SIF family counts as unimplemented and flags the SIF boundary once") {
-    KernelFixture f;
-    CHECK(!f.k().sif_boundary_hit());
-    CHECK(f.sys(0x79, 0x80000000u, 1) == 0);  // SifSetReg
-    CHECK(f.k().sif_boundary_hit());
-    CHECK(f.k().first_sif_syscall() == 0x79u);
-    CHECK(g_counters.get(Cat::syscall, 0x79) == 1);
-    CHECK(g_counters.any_unimpl());
-    CHECK(f.sys(-0x76, 1) == -1);  // iSifDmaStat: nothing in flight
-    CHECK(f.sys(0x76, 1) == -1);
-    CHECK(f.sys(0x77, kScratch, 1) == 0);   // SifSetDma: no transfer id
-    CHECK(f.sys(-0x77, kScratch, 1) == 0);
-    CHECK(f.sys(0x78, 0) == 0);             // SifSetDChain
-    CHECK(f.sys(-0x78, 0) == 0);
-    CHECK(f.sys(0x6B, 0) == 0);             // SifStopDma
-    CHECK(f.sys(0x7A, 0x80000000u) == 0);   // SifGetReg
-    CHECK(f.k().first_sif_syscall() == 0x79u);  // the first one is kept
-    CHECK(g_counters.get(Cat::syscall, 0x80000076u) == 1);
-    CHECK(g_counters.get(Cat::syscall, 0x76) == 1);
-    CHECK(g_counters.get(Cat::syscall, 0x6B) == 1);
-    // The i-variant as the first hit is recorded with the sign bit.
-    KernelFixture g;
-    CHECK(g.sys(-0x77, kScratch, 1) == 0);
-    CHECK(g.k().first_sif_syscall() == 0x80000077u);
-    g_counters.clear();
-}
-
 TEST_CASE("HLE misc: the reboot family is fatal after counting") {
     const s32 numbers[4] = {0x06, 0x07, 0x7B, 0x87};
     for (s32 n : numbers) {
@@ -353,7 +326,7 @@ TEST_CASE("HLE misc: serialize round trip keeps the GS / OSD / handler records")
     f.sys(0x72, 0x00100800u);
     f.sys(0x0A, 7, 0x00100900u);
     f.sys(0x0E, 0, 0x00100A00u);
-    f.sys(0x79, 1, 2);
+    f.sys(0x79, 0x80000001u, 0x00110000u);  // SifSetReg(SIF_SYSREG_MAINADDR, ...): a kernel software register
     MemoryStream save;
     f.k().serialize(save);
     REQUIRE(save.ok());
@@ -373,7 +346,6 @@ TEST_CASE("HLE misc: serialize round trip keeps the GS / OSD / handler records")
     CHECK(g.k().pgif_handler() == 0x00100800u);
     CHECK(g.k().sbus_handler(7) == 0x00100900u);
     CHECK(g.k().vector_handler(1) == 0x00100A00u);
-    CHECK(g.k().sif_boundary_hit());
-    CHECK(g.k().first_sif_syscall() == 0x79u);
+    CHECK(g.k().sif_sysreg_mainaddr() == 0x00110000u);
     g_counters.clear();
 }

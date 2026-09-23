@@ -20,6 +20,7 @@
 #include "common/log.h"
 #include "common/savestate.h"
 #include "ee/ee_core.h"
+#include "ee/ee_dmac.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_interp.h"
 #include "ee/ee_regs.h"
@@ -194,27 +195,45 @@ bool HleKernel::pop_interrupt_frame(EeCore& core, Site site) {
 // --- interrupt delivery -----------------------------------------------------------------------
 
 bool HleKernel::on_interrupt(EeCore& core) {
-    if (!intc_ || !hle_active_) return false;  // freestanding programs keep the real vector
-    const u32 pending = intc_->stat() & intc_->mask() & intc::VALID_MASK;
-    if (pending == 0) return false;  // IP7 / DMAC: not ours
-    unsigned line = 0;
-    while (!(pending & intc::bit(line))) ++line;
-    intc_->ack(line);  // the kernel's dispatcher acknowledges before running the chain
-    if (line == intc::VBLANK_START && vsync_flag_ptr_ != 0 && bus_) {
-        // ps2tek SetVSyncFlag: the kernel's default VBLANK handler writes
-        // *flag = 1 and the GS CSR into *csr.
-        bus_->write<u32>(vsync_flag_ptr_, 1);
-        if (vsync_csr_ptr_ != 0) {
-            bus_->write<u64>(vsync_csr_ptr_, 0);
-            STUB("ee.kernel", "GS CSR on vsync (M4)");
+    if (!hle_active_) return false;  // freestanding programs keep the real vector
+    const u32 pending = intc_ ? (intc_->stat() & intc_->mask() & intc::VALID_MASK) : 0u;
+    if (pending != 0) {
+        unsigned line = 0;
+        while (!(pending & intc::bit(line))) ++line;
+        intc_->ack(line);  // the kernel's dispatcher acknowledges before running the chain
+        if (line == intc::VBLANK_START && vsync_flag_ptr_ != 0 && bus_) {
+            // ps2tek SetVSyncFlag: the kernel's default VBLANK handler writes
+            // *flag = 1 and the GS CSR into *csr.
+            bus_->write<u32>(vsync_flag_ptr_, 1);
+            if (vsync_csr_ptr_ != 0) {
+                bus_->write<u64>(vsync_csr_ptr_, 0);
+                STUB("ee.kernel", "GS CSR on vsync (M4)");
+            }
+        }
+        if (!start_intc_chain(core, line, Site::BetweenInstructions))
+            LOG(ee_kernel, "intc line %u acknowledged: nothing registered", line);
+        // Remaining lines are delivered one frame each: the core re-checks
+        // after this frame pops (or immediately when nothing was pushed).
+        core.s.irq_recheck = true;
+        return true;
+    }
+    // INT0 (INTC) has priority over INT1 (DMAC): only look at the DMAC once
+    // no INTC line is pending. The lowest channel with CIS & CIM wins, the
+    // same way the lowest INTC line does.
+    if (dmac_) {
+        const u32 stat = dmac_->stat();
+        const u32 active = (stat & dmac::stat::CIS_MASK) & ((stat & dmac::stat::CIM_MASK) >> dmac::stat::CIM_SHIFT);
+        if (active != 0) {
+            unsigned ch = 0;
+            while (!(active & (1u << ch))) ++ch;
+            dmac_->ack(ch);
+            if (!start_dmac_chain(core, ch, Site::BetweenInstructions))
+                LOG(ee_kernel, "dmac channel %u acknowledged: nothing registered", ch);
+            core.s.irq_recheck = true;
+            return true;
         }
     }
-    if (!start_intc_chain(core, line, Site::BetweenInstructions))
-        LOG(ee_kernel, "intc line %u acknowledged: nothing registered", line);
-    // Remaining lines are delivered one frame each: the core re-checks
-    // after this frame pops (or immediately when nothing was pushed).
-    core.s.irq_recheck = true;
-    return true;
+    return false;  // IP7: not ours
 }
 
 void HleKernel::enter_handler(EeCore& core, const Handler& h, u32 cause, Site site) {
@@ -614,21 +633,23 @@ bool HleKernel::dispatch_calls(EeCore& core, s32 number, Site site) {
         }
         case nr::kEnableDmac:
         case -nr::kIEnableDmac: {
-            // Recorded only: no DMAC at M2 (the mask is kept so the return
-            // value follows the same "changed" rule as _EnableIntc).
-            STUB("ee.kernel", "DMAC interrupt mask (M3)");
-            const u32 bit = a0 < 16 ? (1u << a0) : 0;
-            const s32 changed = (bit && !(dmac_mask_ & bit)) ? 1 : 0;
-            dmac_mask_ |= bit;
+            // _EnableDmac: 1 when the CIM bit was set by this call (same
+            // "changed" rule as _EnableIntc, per ps2tek).
+            s32 changed = 0;
+            if (dmac_ && a0 < EeDmac::kChannels && !((dmac_->stat() >> (16 + a0)) & 1u)) {
+                dmac_->set_irq_enabled(a0, true);
+                changed = 1;
+            }
             ret(core, changed);
             return true;
         }
         case nr::kDisableDmac:
         case -nr::kIDisableDmac: {
-            STUB("ee.kernel", "DMAC interrupt mask (M3)");
-            const u32 bit = a0 < 16 ? (1u << a0) : 0;
-            const s32 changed = (bit && (dmac_mask_ & bit)) ? 1 : 0;
-            dmac_mask_ &= ~bit;
+            s32 changed = 0;
+            if (dmac_ && a0 < EeDmac::kChannels && ((dmac_->stat() >> (16 + a0)) & 1u)) {
+                dmac_->set_irq_enabled(a0, false);
+                changed = 1;
+            }
             ret(core, changed);
             return true;
         }
@@ -781,7 +802,6 @@ void HleKernel::serialize_calls(Stream& st) {
     }
     st.value(vsync_flag_ptr_);
     st.value(vsync_csr_ptr_);
-    st.value(dmac_mask_);
 }
 
 }  // namespace ps2::ee

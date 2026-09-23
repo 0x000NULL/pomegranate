@@ -7,8 +7,13 @@
 #include "support/elf_builder.h"
 
 using namespace ps2;
+using ps2::test::build_custom_elf32;
 using ps2::test::build_elf32;
+using ps2::test::ElfBuilderPhdr;
+using ps2::test::ElfBuilderSection;
 using ps2::test::ElfBuilderSegment;
+using ps2::test::put_rel;
+using ps2::test::put_sym;
 
 TEST_CASE("ElfFile parses a hand-built ET_EXEC round trip") {
     ElfBuilderSegment text_seg;
@@ -174,4 +179,90 @@ TEST_CASE("ElfFile stays ASan-clean and internally consistent on every truncatio
     std::string err;
     REQUIRE(elf.parse(full, &err));
     CHECK(elf.segments().size() == 1);
+}
+
+TEST_CASE("ElfFile::read_rel decodes Elf32_Rel entries (offset, sym, type)") {
+    ElfBuilderPhdr load;
+    load.type = kPtLoad;
+    load.bytes = {0, 0, 0, 0, 0, 0, 0, 0};
+    load.memsz = 8;
+
+    ElfBuilderSection rel;
+    rel.name = ".rel.text";
+    rel.type = kShtRel;
+    rel.entsize = 8;
+    put_rel(rel.bytes, 0x00000004u, 7, 2);   // R_MIPS_32, sym 7
+    put_rel(rel.bytes, 0x00000000u, 130, 5);  // R_MIPS_HI16, sym 130 (exercises the >8-bit symbol field)
+
+    const auto file = build_custom_elf32(kEtIrxRelocatable, 0, {load}, {rel});
+    ElfFile elf;
+    std::string err;
+    REQUIRE(elf.parse(file, &err));
+
+    const ElfSection* sec = elf.find_section(".rel.text");
+    REQUIRE(sec != nullptr);
+    CHECK(sec->type == kShtRel);
+    CHECK(sec->entsize == 8);
+
+    const auto rels = elf.read_rel(*sec);
+    REQUIRE(rels.size() == 2);
+    CHECK(rels[0].offset == 0x00000004u);
+    CHECK(rels[0].sym == 7u);
+    CHECK(rels[0].type == 2u);
+    CHECK(rels[1].offset == 0u);
+    CHECK(rels[1].sym == 130u);
+    CHECK(rels[1].type == 5u);
+}
+
+TEST_CASE("ElfFile::read_symtab resolves symbol names against a paired strtab and clamps a truncated section") {
+    ElfBuilderPhdr load;
+    load.type = kPtLoad;
+    load.bytes = {0, 0, 0, 0};
+    load.memsz = 4;
+
+    // strtab: "\0foo\0barbaz\0"
+    std::vector<u8> strtab_bytes = {0};
+    for (char c : std::string_view("foo")) strtab_bytes.push_back(static_cast<u8>(c));
+    strtab_bytes.push_back(0);
+    const u32 barbaz_off = static_cast<u32>(strtab_bytes.size());
+    for (char c : std::string_view("barbaz")) strtab_bytes.push_back(static_cast<u8>(c));
+    strtab_bytes.push_back(0);
+
+    std::vector<u8> symtab_bytes;
+    put_sym(symtab_bytes, 1 /* "foo" */, 0x00100010u, 4, kSttFunc, 1);
+    put_sym(symtab_bytes, barbaz_off, 0x00100020u, 8, kSttObject, 1);
+    put_sym(symtab_bytes, 9999 /* out of range: name offset past strtab's end */, 0, 0, kSttFunc, 1);
+
+    ElfBuilderSection strtab;
+    strtab.name = ".strtab";
+    strtab.type = kShtStrtab;
+    strtab.bytes = strtab_bytes;
+
+    ElfBuilderSection symtab;
+    symtab.name = ".symtab";
+    symtab.type = kShtSymtab;
+    symtab.link = 1;  // sections()[0] is SHT_NULL, [1] is strtab (first of `secs`), [2] is symtab
+    symtab.entsize = 16;
+    symtab.bytes = symtab_bytes;
+
+    const auto file = build_custom_elf32(kEtIrxRelocatable, 0, {load}, {strtab, symtab});
+    ElfFile elf;
+    std::string err;
+    REQUIRE(elf.parse(file, &err));
+
+    const ElfSection* st = elf.find_section(".symtab");
+    REQUIRE(st != nullptr);
+    REQUIRE(st->link < elf.sections().size());
+    const ElfSection& strs = elf.sections()[st->link];
+    CHECK(strs.type == kShtStrtab);
+
+    const auto syms = elf.read_symtab(*st, strs);
+    REQUIRE(syms.size() == 3);
+    CHECK(syms[0].name == "foo");
+    CHECK(syms[0].value == 0x00100010u);
+    CHECK((syms[0].info & 0x0Fu) == kSttFunc);
+    CHECK(syms[1].name == "barbaz");
+    CHECK(syms[1].value == 0x00100020u);
+    CHECK((syms[1].info & 0x0Fu) == kSttObject);
+    CHECK(syms[2].name.empty());  // out-of-range name offset: clamped to empty, never read out of bounds
 }

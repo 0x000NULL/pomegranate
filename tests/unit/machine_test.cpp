@@ -288,66 +288,14 @@ std::vector<u32> touch_then_exit(u32 addr, u32 value, u32 code, u32 spin = 0) {
 
 }  // namespace
 
-TEST_CASE("Machine: a SIF register write stops with SifBoundary under stop_at_sif") {
-    MachineConfig cfg = quiet_cfg();
-    cfg.stop_at_sif = true;
-    Machine m(cfg);
-    std::string err;
-    // 4 spin instructions * 3 iterations land the sw at a known pc.
-    REQUIRE(m.load_elf(make_elf(touch_then_exit(0x1000F200u, 0x00080000u, 5, 3)), "sif.elf", &err));
-    g_counters.clear();
-    FILE* old = g_log.sink();
-    g_log.set_sink(nullptr);
-    RunBudget b;
-    b.cycles = 1'000'000;
-    RunResult r = m.run(b);
-    g_log.set_sink(old);
-    CHECK(r.reason == StopReason::SifBoundary);
-    CHECK(m.last_stop() == StopReason::SifBoundary);
-    CHECK(r.first_sif == 0x1000F200u);
-    CHECK(r.first_sif_kind == SifKind::Register);
-    CHECK(m.first_sif() == 0x1000F200u);
-    CHECK(m.first_sif_kind() == SifKind::Register);
-    // The stop is exact: the sw is at word 7 (4 spin + lui/ori/addiu) and
-    // the core stopped right after it, before the SMFLG poll ran.
-    CHECK(r.first_sif_pc == kBase + 7 * 4);
-    CHECK(m.core().s.pc == kBase + 8 * 4);
-    CHECK(m.sif().hit());
-    CHECK(m.sif().first_was_write());
-    CHECK(g_counters.get(Cat::unmapped, 0x1000F200u) == 1);
-    CHECK(g_counters.get(Cat::unmapped, 0x1000F230u) == 0);
-    CHECK(g_counters.get(Cat::progress, fnv1a32("sif boundary")) == 1);
-    CHECK(!m.debug_exit().exited());
-    CHECK(!m.core().s.halted);
-    CHECK(sif_boundary_text(r.first_sif_kind, r.first_sif) == "register SIF_MSCOM (0x1000f200)");
-    // The boundary is final for this configuration: run() reports it again
-    // without executing anything more.
-    const Cycles at_stop = r.cycles;
-    RunResult again = m.run(b);
-    CHECK(again.reason == StopReason::SifBoundary);
-    CHECK(again.cycles == at_stop);
-    CHECK(again.first_sif == 0x1000F200u);
-    // A save state taken at the boundary reloads to the same hash and the
-    // same verdict.
-    std::vector<u8> state;
-    REQUIRE_MESSAGE(m.save_state(state, &err), err);
-    Machine c(cfg);
-    REQUIRE(c.load_elf(make_elf(touch_then_exit(0x1000F200u, 0x00080000u, 5, 3)), "sif.elf", &err));
-    REQUIRE_MESSAGE(c.load_state(state, &err), err);
-    CHECK(c.state_hash() == m.state_hash());
-    CHECK(c.first_sif_kind() == SifKind::Register);
-    CHECK(c.first_sif() == 0x1000F200u);
-    CHECK(c.sif().hit());
-    g_log.set_sink(nullptr);
-    CHECK(c.run(b).reason == StopReason::SifBoundary);
-    g_log.set_sink(old);
-    g_counters.clear();
-}
-
-TEST_CASE("Machine: without stop_at_sif a SIF access is merely counted and the guest runs on") {
+TEST_CASE("Machine: a SIF register access now routes to the real Sif device instead of stopping") {
+    // The M2 SIF boundary is gone as of M3 (the IOP side exists): a SIF
+    // register access is an ordinary MMIO access to sif::Sif, not a stop.
+    // 0x1234 (not 0x00080000, the old SifBoundary tests' value): touch_then_exit
+    // loads the value with ADDIU, a 16-bit sign-extended immediate.
     Machine m(quiet_cfg());
     std::string err;
-    REQUIRE(m.load_elf(make_elf(touch_then_exit(0x1000F200u, 0x00080000u, 5)), "sif.elf", &err));
+    REQUIRE(m.load_elf(make_elf(touch_then_exit(0x1000F200u, 0x1234u, 5)), "sif.elf", &err));
     g_counters.clear();
     FILE* old = g_log.sink();
     g_log.set_sink(nullptr);
@@ -357,41 +305,10 @@ TEST_CASE("Machine: without stop_at_sif a SIF access is merely counted and the g
     g_log.set_sink(old);
     CHECK(r.reason == StopReason::GuestExit);
     CHECK(r.exit_code == 5);
-    CHECK(r.first_sif_kind == SifKind::None);
-    CHECK(r.first_sif == 0);
-    CHECK(m.sif().hit());  // the device saw it ...
-    CHECK(g_counters.get(Cat::unmapped, 0x1000F200u) == 1);  // ... and counted it like an unrouted block
-    CHECK(g_counters.get(Cat::unmapped, 0x1000F230u) == 1);
-    CHECK(g_counters.get(Cat::progress, fnv1a32("sif boundary")) == 0);
-    CHECK(sif_boundary_text(SifKind::None, 0) == "none");
+    CHECK(g_counters.get(Cat::unmapped, 0x1000F200u) == 0);  // routed, not unmapped
+    CHECK(g_counters.get(Cat::unmapped, 0x1000F230u) == 0);
+    CHECK(m.sif_hw().ee_read_reg(0x100u | (0x1000F200u & 0xFFu)) == 0x1234u);  // SIF_MSCOM stuck
     g_counters.clear();
-}
-
-TEST_CASE("Machine: stop_on_unimpl still wins on a SIF register (counted under unmapped)") {
-    MachineConfig cfg = quiet_cfg();
-    cfg.stop_on_unimpl = true;
-    cfg.stop_at_sif = true;
-    Machine m(cfg);
-    std::string err;
-    REQUIRE(m.load_elf(make_elf(touch_then_exit(0x1000F230u, 0, 0)), "sif.elf", &err));
-    g_counters.clear();
-    FILE* old = g_log.sink();
-    g_log.set_sink(nullptr);
-    RunBudget b;
-    b.cycles = 1'000'000;
-    RunResult r = m.run(b);
-    g_log.set_sink(old);
-    CHECK(r.reason == StopReason::Unimpl);
-    CHECK(g_counters.any_unimpl());
-    CHECK(m.first_sif_kind() == SifKind::Register);  // recorded all the same
-    CHECK(m.first_sif() == 0x1000F230u);
-    g_counters.clear();
-}
-
-TEST_CASE("Machine: sif_boundary_text names syscalls by ps2sdk number and sign") {
-    CHECK(sif_boundary_text(SifKind::Syscall, 0x77) == "syscall SifSetDma (0x77)");
-    CHECK(sif_boundary_text(SifKind::Syscall, static_cast<u32>(-0x77)) == "syscall iSifSetDma (-0x77)");
-    CHECK(sif_boundary_text(SifKind::Register, 0x1000F2F0u) == "register SIF+0xf0 (0x1000f2f0)");
 }
 
 TEST_CASE("Machine: run after reset() starts over") {
@@ -409,40 +326,20 @@ TEST_CASE("Machine: run after reset() starts over") {
     CHECK(m.elf_sha256_hex().empty());
 }
 
-TEST_CASE("Machine: the first Sif* syscall is the boundary under stop_at_sif and is not executed") {
+TEST_CASE("Machine: a Sif* syscall is implemented and never counts as unimplemented") {
     // addiu v1, zero, 0x79 (SifSetReg); syscall; then an infinite loop.
     const std::vector<u32> prog = {as::addiu(mips::kV1, 0, 0x79), as::syscall(), as::beq(0, 0, -1), as::nop()};
     FILE* old = g_log.sink();
     g_log.set_sink(nullptr);
-    {
-        MachineConfig cfg = quiet_cfg();
-        cfg.stop_at_sif = true;
-        Machine m(cfg);
-        std::string err;
-        REQUIRE(m.load_elf(make_elf(prog), "sifsys.elf", &err));
-        g_counters.clear();
-        RunBudget b;
-        b.cycles = 100'000;
-        RunResult r = m.run(b);
-        CHECK(r.reason == StopReason::SifBoundary);
-        CHECK(r.first_sif_kind == SifKind::Syscall);
-        CHECK(r.first_sif == 0x79u);
-        // Rewound onto the SYSCALL: nothing past the boundary ran or was counted.
-        CHECK(m.core().s.pc == kBase + 4);
-        CHECK(r.first_sif_pc == kBase + 4);
-        CHECK(g_counters.total(Cat::syscall) == 0);
-    }
-    {
-        // Without stop_at_sif the call is an ordinary unimplemented syscall.
-        Machine m(quiet_cfg());
-        std::string err;
-        REQUIRE(m.load_elf(make_elf(prog), "sifsys.elf", &err));
-        g_counters.clear();
-        RunBudget b;
-        b.cycles = 1'000;
-        RunResult r = m.run(b);
-        CHECK(r.reason == StopReason::BudgetCycles);
-        CHECK(g_counters.get(Cat::syscall, 0x79u) == 1);
-    }
+    Machine m(quiet_cfg());
+    std::string err;
+    REQUIRE(m.load_elf(make_elf(prog), "sifsys.elf", &err));
+    g_counters.clear();
+    RunBudget b;
+    b.cycles = 1'000;
+    RunResult r = m.run(b);
     g_log.set_sink(old);
+    CHECK(r.reason == StopReason::BudgetCycles);
+    CHECK(g_counters.get(Cat::syscall, 0x79u) == 0);
+    CHECK(!g_counters.any_unimpl());
 }

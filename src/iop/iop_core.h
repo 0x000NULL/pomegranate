@@ -83,4 +83,12 @@ private:
     void check_interrupt();
 };
 
+/// Reserved/unknown opcode (mirrors ee::reserved_instruction): counts under
+/// Cat::iop_op (id = op_signature(instr)), logs once, then raises RI (fatal
+/// per IopCore::raise()'s policy - see iop_core.cpp).
+void reserved_instruction(IopCore& core, u32 instr);
+/// The stable counter id for an instruction word: opcode + function field
+/// only, operands stripped (mirrors ee::op_signature).
+u32 op_signature(u32 instr);
+
 }  // namespace ps2::iop

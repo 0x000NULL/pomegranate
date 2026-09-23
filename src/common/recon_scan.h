@@ -17,6 +17,7 @@
 
 #include "common/elf.h"
 #include "common/types.h"
+#include "iop/irx.h"
 
 namespace ps2 {
 
@@ -114,5 +115,26 @@ struct MpegSignature {
 /// Byte-granularity scan (MPEG start codes are not word-aligned in general)
 /// for MPEG-2 program-stream / PSS start codes in `data`.
 MpegSignature scan_mpeg(std::span<const u8> data);
+
+// ===========================================================================
+// Embedded IRX scan (DECISIONS #41(a): packed module archives like
+// Disgaea's \SYSTEM\MODIRX.PAK don't show up as loose *.IRX disc files)
+// ===========================================================================
+
+struct EmbeddedIrxHit {
+    u32 offset = 0;  // byte offset of the IRX's ELF header within the scanned blob
+    std::string name;
+    u16 version = 0;  // (major << 8) | minor
+};
+
+struct EmbeddedIrxScan {
+    std::vector<EmbeddedIrxHit> hits;  // in ascending offset order
+};
+
+/// Runs iop::find_embedded_irx() over `data` and parses each hit's .iopmod
+/// name/version (iop::irx_parse on the sub-span starting at the hit). A hit
+/// whose iopmod header itself fails to parse is skipped (find_embedded_irx()
+/// already validated the ELF/phdr framing; this only adds the name/version).
+EmbeddedIrxScan scan_embedded_irx(std::span<const u8> data);
 
 }  // namespace ps2

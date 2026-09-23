@@ -11,19 +11,23 @@
 #include <doctest.h>
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "common/counters.h"
 #include "common/log.h"
 #include "common/savestate.h"
+#include "ee/ee_dmac.h"
 #include "ee/ee_regs.h"
 #include "ee/hle_kernel/hle_kernel.h"
 #include "ee/hle_kernel/hle_slots.h"
 #include "machine/machine.h"
+#include "sif/sif.h"
 #include "support/mips_asm.h"
 
 using namespace ps2;
+using ps2::ee::EeDmac;
 using ps2::ee::HleKernel;
 using ps2::ee::Site;
 namespace as = ps2::test::mips_asm;
@@ -806,15 +810,18 @@ TEST_CASE("HLE calls: _EnableIntc/_DisableIntc and the DMAC twins report whether
     CHECK(f.sys(0x15, T1_LINE) == 0);
     CHECK(!f.m.intc().enabled(T1_LINE));
     CHECK(f.sys(-0x1A, T1_LINE) == 1);
+    // _EnableDmac/_DisableDmac now toggle a real D_STAT CIM bit.
+    const u32 cim2 = 1u << (16 + 2);
     CHECK(f.sys(0x16, 2) == 1);
+    CHECK((f.m.dmac().stat() & cim2) != 0);
     CHECK(f.sys(-0x1C, 2) == 0);
     CHECK(f.sys(0x17, 2) == 1);
+    CHECK((f.m.dmac().stat() & cim2) == 0);
     CHECK(f.sys(-0x1D, 2) == 0);
-    CHECK(g_counters.total(Cat::stub) >= 1);
     CHECK(!g_counters.any_unimpl());
 }
 
-// --- DMAC chains (structural until a DMAC exists) --------------------------------------------------
+// --- DMAC chains --------------------------------------------------------------------------------------
 
 TEST_CASE("HLE calls: start_dmac_chain walks the DMAC table with the same rules") {
     Fx f;
@@ -838,6 +845,102 @@ TEST_CASE("HLE calls: start_dmac_chain walks the DMAC table with the same rules"
     CHECK(f.sys(0x13, 2, 1) == -1);
     CHECK(f.k().dmac_chain_head(2) == 0);
     CHECK(f.k().frame_depth() == 0);
+}
+
+// --- SIF0 -> ch5 -> DMAC interrupt delivery (real hardware, lane S) ------------------------------------
+
+TEST_CASE("HLE calls: SIF0 lands in EE RAM, raises CIS5, and on_interrupt runs the ch5 handler chain") {
+    Fx f;
+    f.boot_thread();
+    const u32 h = f.install(1, handler(7, 0));
+    CHECK(f.sys(0x12, EeDmac::kChSif0, h, kNext) == 0);  // AddDmacHandler(ch5, h, append)
+    CHECK(f.sys(0x16, EeDmac::kChSif0) == 1);            // _EnableDmac(ch5): CIM5 newly set
+    CHECK(f.sys(0x78) == 0);                             // SifSetDChain: ch5 CHCR = 0x184
+    CHECK(f.m.dmac().chcr(EeDmac::kChSif0) == 0x184u);
+
+    // The fake IOP side (DECISIONS.md M3 f): raw bytes at IOP RAM offset 0,
+    // queued directly through Sif::iop_set_dma with the EE tag's IRQ bit
+    // (INT_O) set.
+    u8 payload[16];
+    for (unsigned i = 0; i < 16; ++i) payload[i] = static_cast<u8>(0x10 + i);
+    std::memcpy(f.m.iop_mem().ram, payload, sizeof payload);
+    sif::Transfer t;
+    t.src = 0;
+    t.dest = kScratch;
+    t.bytes = 16;
+    t.attr = sif::kAttrIntO;
+    CHECK(f.m.sif_hw().iop_set_dma(&t, 1) == 1);
+    CHECK(f.m.sif_hw().iop_dma_stat(1) == 0);  // moving: at the head
+
+    // A save state mid-transfer (the DmaStep event is pending, nothing has
+    // landed yet) reloads to the same hash and finishes identically.
+    std::vector<u8> blob;
+    std::string err;
+    REQUIRE_MESSAGE(f.m.save_state(blob, &err), err);
+    Fx g;
+    REQUIRE_MESSAGE(g.m.load_state(blob, &err), err);
+    CHECK(g.m.state_hash() == f.m.state_hash());
+
+    RunBudget b;
+    b.cycles = 10'000;
+    CHECK(f.m.run(b).reason == StopReason::BudgetCycles);
+    CHECK(g.m.run(b).reason == StopReason::BudgetCycles);
+    CHECK(g.m.state_hash() == f.m.state_hash());
+
+    // Data landed, the id is done, the handler ran, and ch5 stopped.
+    u8 landed[16];
+    for (unsigned i = 0; i < 16; ++i) landed[i] = f.m.bus().read<u8>(kScratch + i);
+    CHECK(std::memcmp(landed, payload, sizeof payload) == 0);
+    CHECK(f.m.sif_hw().iop_dma_stat(1) == -1);
+    CHECK(f.results() == std::vector<u32>{7});
+    CHECK((f.m.dmac().chcr(EeDmac::kChSif0) & ee::dmac::chcr::STR) == 0);  // stopped until re-armed
+    CHECK(f.k().frame_depth() == 0);
+    CHECK(!g_counters.any_unimpl());
+
+    // Re-arming with SifSetDChain (what the guest handler does via
+    // isceSifSetDChain) sets STR again.
+    CHECK(f.sys(0x78) == 0);
+    CHECK(f.m.dmac().chcr(EeDmac::kChSif0) == 0x184u);
+}
+
+TEST_CASE("HLE calls: SifSetDma copies EE -> IOP RAM, notifies the IopSink after the delay, and SifDmaStat transitions") {
+    Fx f;
+    f.boot_thread();
+    struct Seen {
+        int calls = 0;
+        u32 dest = 0;
+        u32 bytes = 0;
+    } seen;
+    f.m.sif_hw().set_iop_sink(sif::IopSink{&seen, [](void* self, const sif::Transfer& t) {
+                                   auto* s = static_cast<Seen*>(self);
+                                   ++s->calls;
+                                   s->dest = t.dest;
+                                   s->bytes = t.bytes;
+                               }});
+    // A guest SifDmaTransfer_t {src, dest, size, attr} at kScratch.
+    const u32 kPayload = kScratch + 0x100;
+    const u32 kIopDest = 0x1000;
+    for (unsigned i = 0; i < 20; ++i) f.bus().write<u8>(kPayload + i, static_cast<u8>(0x30 + i));
+    f.wr(kScratch, kPayload);
+    f.wr(kScratch + 4, kIopDest);
+    f.wr(kScratch + 8, 20);  // rounds up to 32 bytes
+    f.wr(kScratch + 12, sif::kAttrIntO);
+
+    const s32 id = f.sys(0x77, kScratch, 1);  // SifSetDma(list, 1)
+    CHECK(id > 0);
+    CHECK(f.sys(0x76, static_cast<u32>(id)) == id);  // SifDmaStat: still in flight
+
+    RunBudget b;
+    b.cycles = 10'000;
+    CHECK(f.m.run(b).reason == StopReason::BudgetCycles);
+
+    CHECK(seen.calls == 1);
+    CHECK(seen.dest == kIopDest);
+    CHECK(seen.bytes == 32);
+    CHECK(f.sys(0x76, static_cast<u32>(id)) == -1);
+    CHECK(f.sys(-0x76, static_cast<u32>(id)) == -1);
+    for (unsigned i = 0; i < 20; ++i) CHECK(f.m.iop_mem().ram[kIopDest + i] == static_cast<u8>(0x30 + i));
+    CHECK(!g_counters.any_unimpl());
 }
 
 // --- thread return slot, idle context ----------------------------------------------------------------

@@ -171,9 +171,28 @@ inline constexpr unsigned EXCCODE_SHIFT = 2;
 inline constexpr u32 EXCCODE_MASK = 0x1Fu << EXCCODE_SHIFT;
 inline constexpr unsigned IP_SHIFT = 8;
 inline constexpr u32 IP_MASK = 0xFFu << IP_SHIFT;
+inline constexpr u32 IP0 = 1u << 8;   ///< software interrupt 0 (writable via MTC0)
+inline constexpr u32 IP1 = 1u << 9;   ///< software interrupt 1 (writable via MTC0)
 inline constexpr u32 IP2 = 1u << 10;  ///< hardware interrupt pending (INTC)
 inline constexpr u32 BD = 1u << 31;
 }  // namespace cause
+/// R3000A/MIPS I exception codes (Cause.ExcCode, bits 6..2). Same numbering
+/// as the EE's R5900 (ee_regs.h cop0::exc): both are MIPS-derived cores and
+/// the low ExcCode values are architectural, not vendor-specific. The IOP
+/// (MIPS I) never raises TLB or coprocessor-2/3 codes (no MMU, no COP2/3),
+/// so only the rows lane I's interpreter can actually produce are listed.
+namespace exc {
+inline constexpr u32 INTERRUPT = 0x00;
+inline constexpr u32 ADDRESS_ERROR_LOAD = 0x04;
+inline constexpr u32 ADDRESS_ERROR_STORE = 0x05;
+inline constexpr u32 BUS_ERROR_INSTRUCTION = 0x06;
+inline constexpr u32 BUS_ERROR_DATA = 0x07;
+inline constexpr u32 SYSCALL = 0x08;
+inline constexpr u32 BREAKPOINT = 0x09;
+inline constexpr u32 RESERVED_INSTRUCTION = 0x0A;
+inline constexpr u32 COPROCESSOR_UNUSABLE = 0x0B;
+inline constexpr u32 OVERFLOW = 0x0C;
+}  // namespace exc
 }  // namespace cop0
 
 // ---------------------------------------------------------------------------
@@ -945,6 +964,56 @@ inline constexpr u32 DMA_CORE1_BASE = 0x1F801500;
 inline constexpr u32 DMA_STRIDE = 0x440;
 constexpr u32 dma_base(unsigned core) { return DMA_CORE0_BASE + core * DMA_STRIDE; }
 }  // namespace spu2
+
+// ---------------------------------------------------------------------------
+// USB (OHCI host controller)                                    [tek][ohci]
+// ---------------------------------------------------------------------------
+/// ps2tek only gives the base address (0x1F801600) and NDP=2; the register
+/// layout is the generic OHCI 1.0a operational register block (Open Host
+/// Controller Interface spec, a public USB-IF/Compaq/Microsoft/National
+/// Semiconductor standard, not any emulator's code) - every USB host
+/// controller with an OHCI core exposes this same 32-bit register file.
+/// Lane I stubs it register-honest: HcRevision fixed, HCR self-clears,
+/// two root-hub ports permanently "not connected", everything else plain
+/// store/readback (STUB-counted once).
+namespace usb {
+inline constexpr u32 BASE = 0x1F801600;
+inline constexpr u32 SIZE = 0x100;  ///< operational registers through HcRhPortStatus[2]
+namespace ohci {
+inline constexpr u32 HC_REVISION = 0x00;
+inline constexpr u32 HC_CONTROL = 0x04;
+inline constexpr u32 HC_COMMAND_STATUS = 0x08;
+inline constexpr u32 HC_INTERRUPT_STATUS = 0x0C;
+inline constexpr u32 HC_INTERRUPT_ENABLE = 0x10;
+inline constexpr u32 HC_INTERRUPT_DISABLE = 0x14;
+inline constexpr u32 HC_HCCA = 0x18;
+inline constexpr u32 HC_PERIOD_CURRENT_ED = 0x1C;
+inline constexpr u32 HC_CONTROL_HEAD_ED = 0x20;
+inline constexpr u32 HC_CONTROL_CURRENT_ED = 0x24;
+inline constexpr u32 HC_BULK_HEAD_ED = 0x28;
+inline constexpr u32 HC_BULK_CURRENT_ED = 0x2C;
+inline constexpr u32 HC_DONE_HEAD = 0x30;
+inline constexpr u32 HC_FM_INTERVAL = 0x34;
+inline constexpr u32 HC_FM_REMAINING = 0x38;
+inline constexpr u32 HC_FM_NUMBER = 0x3C;
+inline constexpr u32 HC_PERIODIC_START = 0x40;
+inline constexpr u32 HC_LS_THRESHOLD = 0x44;
+inline constexpr u32 HC_RH_DESCRIPTOR_A = 0x48;
+inline constexpr u32 HC_RH_DESCRIPTOR_B = 0x4C;
+inline constexpr u32 HC_RH_STATUS = 0x50;
+inline constexpr u32 HC_RH_PORT_STATUS1 = 0x54;
+inline constexpr u32 HC_RH_PORT_STATUS2 = 0x58;
+
+inline constexpr u32 REVISION_1_0 = 0x10;
+/// HcCommandStatus bit 0: HostControllerReset, self-clears once the (instant,
+/// in emulation) reset completes.
+inline constexpr u32 COMMAND_STATUS_HCR = 1u << 0;
+/// HcRhDescriptorA bits 7..0: NDP (number of downstream ports). ps2tek: 2.
+inline constexpr u32 RH_DESCRIPTOR_A_NDP = 2u;
+/// HcRhPortStatus: bit 0 CCS (CurrentConnectStatus) stays 0 - nothing
+/// plugged in - so every other change/status bit derived from it is also 0.
+}  // namespace ohci
+}  // namespace usb
 
 // ---------------------------------------------------------------------------
 // SIF (IOP side)                                                       [tek]

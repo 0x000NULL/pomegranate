@@ -171,6 +171,21 @@ VuSignature scan_vu_microcode(const ElfFile& elf) {
     return out;
 }
 
+EmbeddedIrxScan scan_embedded_irx(std::span<const u8> data) {
+    EmbeddedIrxScan out;
+    for (u32 off : iop::find_embedded_irx(data)) {
+        iop::IrxModule mod;
+        std::string err;
+        if (!iop::irx_parse(data.subspan(off), mod, &err)) continue;
+        EmbeddedIrxHit hit;
+        hit.offset = off;
+        hit.name = mod.name;
+        hit.version = mod.version;
+        out.hits.push_back(std::move(hit));
+    }
+    return out;
+}
+
 MpegSignature scan_mpeg(std::span<const u8> data) {
     MpegSignature out;
     const size_t n = data.size();

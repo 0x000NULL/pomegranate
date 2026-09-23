@@ -62,9 +62,24 @@ struct IopState {
     bool branch_pending = false;
     bool in_delay_slot = false;
 
-    /// Pending load (MIPS I load-delay slot). load_reg == 0: none.
+    /// Pending load (MIPS I load-delay slot). load_reg == 0: none. Set by a
+    /// load instruction; committed into gpr[] by IopCore::step() only after
+    /// the NEXT instruction has fully executed (see iop_core.cpp / lane I's
+    /// runs/laneI-notes.md for the hardware rows this encodes).
     u8 load_reg = 0;
     u32 load_val = 0;
+    /// Transient scratch IopCore::step() uses to detect a load-delay-slot
+    /// instruction that writes the same register the pending load targets
+    /// (that write wins; the load is simply dropped - a hardware-recorded
+    /// row, see lsudelay.expected). Always 0 between instructions, so it is
+    /// never observed by a save (not serialized, like EeState::irq_recheck).
+    u8 load_delay_watch = 0;
+    /// The value of the load being resolved while load_delay_watch != 0
+    /// (transient like load_delay_watch). Kept in the state rather than in
+    /// a local so IopCore::commit_load() can resolve it from inside a hook:
+    /// an HLE import trap whose argument was loaded in the caller's `jal`
+    /// delay slot must see the loaded value.
+    u32 load_delay_val = 0;
 
     /// Absolute time in EE cycles (+kEeCyclesPerInstr per instruction).
     Cycles cycles = 0;

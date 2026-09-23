@@ -1222,8 +1222,7 @@ enum : u16 {
 };
 }  // namespace thvpool
 namespace thrdman {
-enum : u16 {
-};
+// (no named exports: every entry is a stub)
 }  // namespace thrdman
 namespace vblank {
 enum : u16 {
@@ -1453,8 +1452,7 @@ enum : u16 {
 };
 }  // namespace secrman
 namespace eesync {
-enum : u16 {
-};
+// (no named exports: every entry is a stub)
 }  // namespace eesync
 namespace romdrv {
 enum : u16 {

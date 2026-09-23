@@ -32,7 +32,6 @@
 #include "ee/ee_dmac.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_io_hub.h"
-#include "ee/ee_sif_boundary.h"
 #include "ee/ee_sio.h"
 #include "ee/ee_timers.h"
 #include "ee/ee_vblank.h"
@@ -57,10 +56,6 @@ struct MachineConfig {
     /// Scan the loaded ELF for the ps2sdk libc fioWrite prologue and
     /// intercept it (ps2autotests print path). `ps2emu elf` only.
     bool libc_fio_hook = true;
-    /// Stop at the first SIF interaction (a SIF/SBUS register access at
-    /// 0x1000F200.. or a Sif* syscall): the IOP side is M3, so `ps2emu run`
-    /// reports how far the EE got instead of spinning on a flag.
-    bool stop_at_sif = false;
 };
 
 struct RunBudget {
@@ -78,20 +73,9 @@ enum class StopReason : u8 {
     Fatal,         // EE fatal exception (dump on the log sink)
     Trampoline,    // a trampoline slot no HLE frame was waiting for (fatal)
     Unimpl,        // stop_on_unimpl and a counter fired
-    SifBoundary,   // stop_at_sif and the guest touched the SIF (M3 starts here)
 };
 
 const char* stop_reason_name(StopReason r);
-
-/// What the first SIF interaction was (RunResult::first_sif_kind).
-enum class SifKind : u8 {
-    None,      // no SIF interaction observed
-    Register,  // a load/store in 0x1000F200..0x1000F2FF: first_sif = register address
-    Syscall,   // a Sif* syscall: first_sif = the $v1 number as the kernel recorded it
-};
-
-/// "register SIF_MSCOM (0x1000f200)" / "syscall SifSetDma (0x77)" / "none".
-std::string sif_boundary_text(SifKind kind, u32 id);
 
 /// ps2autotests-style output normalization (their gentest.py): CRLF -> LF,
 /// drop everything before "-- TEST BEGIN" and everything after the
@@ -108,9 +92,6 @@ struct RunResult {
     int exit_code = 0;       // valid when reason == GuestExit
     Cycles idle_cycles = 0;  // cycles skipped while the EE was parked (cumulative)
     Cycles iop_idle_cycles = 0;  // EE-clock cycles skipped while the IOP was parked (cumulative)
-    u32 first_sif = 0;       // valid when reason == SifBoundary: register address or syscall id
-    SifKind first_sif_kind = SifKind::None;
-    u32 first_sif_pc = 0;    // pc of the accessing instruction (register) or of the slice end (syscall)
 };
 
 class Machine {
@@ -160,7 +141,6 @@ public:
     ee::VblankSource& vblank() { return vblank_; }
     ee::HleKernel& kernel() { return kernel_; }
     ee::DebugExit& debug_exit() { return exit_; }
-    ee::SifBoundary& sif() { return sif_; }
     iop::IopCore& iop_core() { return iop_core_; }
     iop::hle::IopHle& iop_hle() { return iop_hle_; }
     iop::IopIntc& iop_intc() { return iop_intc_; }
@@ -180,8 +160,6 @@ public:
     int exit_code() const { return exit_code_; }
     StopReason last_stop() const { return last_stop_; }
     u32 elf_entry() const { return elf_entry_; }
-    SifKind first_sif_kind() const { return first_sif_kind_; }
-    u32 first_sif() const { return first_sif_; }
     /// Lowercase hex SHA-256 of the loaded ELF ("" before load_elf).
     std::string elf_sha256_hex() const;
     /// pc of the intercepted fioWrite, 0 if none was found/enabled.
@@ -190,15 +168,12 @@ public:
 private:
     static void irq_sink(void* self, bool level);
     static void stop_sink(void* self, int code);
-    static void sif_sink(void* self, u32 addr, bool write);
     static void iop_irq_sink(void* self, bool level);
     static void dmac_irq_sink(void* self, bool level);
     static void iop_stop_sink(void* self, int code);
     void install_maps();
     /// Run the IOP to EE-clock time `t` (skipping while it is parked).
     void run_iop_to(Cycles t);
-    /// Record the first SIF interaction (once) and log the boundary line.
-    void note_sif(SifKind kind, u32 id, u32 pc);
 
     MachineConfig cfg_;
     ee::VideoTiming timing_;
@@ -216,11 +191,16 @@ private:
     ee::EeTimers timers_;
     ee::Sio sio_;
     ee::DebugExit exit_;
-    ee::SifBoundary sif_;
+    // sif_hw_ and dmac_ are constructed here (rather than down with the rest
+    // of the IOP-side devices) because hub_ needs sif_hw_.ee_view() and
+    // dmac_ as IoDevice references, and members construct in declaration
+    // order.
+    sif::Sif sif_hw_;
+    ee::EeDmac dmac_;
     ee::VblankSource vblank_;
     ee::EeIoHub hub_;
 
-    // M3: the IOP, its devices, the SIF and the EE DMAC.
+    // M3: the IOP and its devices.
     iop::IopCore iop_core_;
     iop::IopIntc iop_intc_;
     iop::IopDmac iop_dmac_;
@@ -229,8 +209,6 @@ private:
     iop::Spu2 spu2_;
     iop::UsbOhci usb_;
     iop::IopDebugExit iop_exit_;
-    sif::Sif sif_hw_;
-    ee::EeDmac dmac_;
     iop::hle::IopHle iop_hle_;
     iop::IopIoHub iop_hub_;
 
@@ -240,9 +218,6 @@ private:
     int exit_code_ = 0;
     Cycles idle_cycles_ = 0;
     Cycles iop_idle_cycles_ = 0;
-    u32 first_sif_ = 0;
-    SifKind first_sif_kind_ = SifKind::None;
-    u32 first_sif_pc_ = 0;
     StopReason last_stop_ = StopReason::None;
 };
 

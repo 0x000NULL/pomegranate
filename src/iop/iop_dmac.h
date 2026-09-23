@@ -64,6 +64,14 @@ public:
 
 private:
     static void on_step(void* self, u64 param, Cycles now);
+    void start_channel(unsigned ch);
+    void do_transfer(unsigned ch);
+    void complete_channel(unsigned ch);
+    bool channel_enabled(unsigned ch) const;
+    u32 dicr_master() const;
+    void recompute();
+    void write_dicr(u32 v);
+    void write_dicr2(u32 v);
 
     Scheduler* sched_;
     IopIntc& intc_;
@@ -73,7 +81,12 @@ private:
     u32 bcr_[kChannels]{};
     u32 chcr_[kChannels]{};
     u32 tadr_[kChannels]{};
+    /// Word count frozen at start_channel() time, so a later register write
+    /// (which shouldn't happen while CHCR.START is set, but is not itself
+    /// bounds-checked against the guest) can't corrupt an in-flight transfer.
+    u32 pending_words_[kChannels]{};
     u32 dpcr_ = 0, dpcr2_ = 0, dicr_ = 0, dicr2_ = 0, dmacen_ = 0, dmacinten_ = 0;
+    bool master_level_ = false;
     EventId step_[kChannels]{};
 };
 

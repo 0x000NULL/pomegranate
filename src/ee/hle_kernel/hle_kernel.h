@@ -39,11 +39,16 @@ class Stream;
 class EeBus;
 }  // namespace ps2
 
+namespace ps2::sif {
+class Sif;
+}  // namespace ps2::sif
+
 namespace ps2::ee {
 
 class Intc;
 class Sio;
 class EeTimers;
+class EeDmac;
 
 /// Thread status bits (ps2sdk kernel.h THS_*; hardware-recorded values).
 namespace ths {
@@ -174,7 +179,8 @@ public:
     HleKernel() = default;
 
     /// Construction-time binding; none of it is saved.
-    void attach(EeCore& core, Intc& intc, EeBus& bus, Sio& sio, EeTimers& timers);
+    void attach(EeCore& core, Intc& intc, EeBus& bus, Sio& sio, EeTimers& timers, EeDmac& dmac,
+                ::ps2::sif::Sif& sif);
     /// Binds EventKind::Alarm on `sched` (call after the scheduler is (re)created).
     void bind(Scheduler& sched);
     /// Forget every thread/semaphore/handler/alarm/frame/heap record (fio hook included).
@@ -210,6 +216,7 @@ public:
     bool dispatch_boot(EeCore& core, s32 number, Site site);      // hle_kernel.cpp
     bool dispatch_threads(EeCore& core, s32 number, Site site);   // hle_threads.cpp
     bool dispatch_calls(EeCore& core, s32 number, Site site);     // hle_calls.cpp
+    bool dispatch_sif(EeCore& core, s32 number, Site site);       // hle_sif.cpp
     bool dispatch_misc(EeCore& core, s32 number, Site site);      // hle_misc.cpp
 
     // threads (hle_threads.cpp)
@@ -276,14 +283,11 @@ public:
     u64 syscalls_seen() const { return syscalls_seen_; }
     u64 thread_switches() const { return thread_switches_; }
     u32 threads_created() const { return threads_created_; }
-    bool sif_boundary_hit() const { return sif_boundary_hit_; }
-    /// Machine::run with MachineConfig::stop_at_sif: the first Sif* syscall
-    /// is not executed - the core is rewound onto it and stopped, so the
-    /// syscall histogram shows only what ran before the boundary and a
-    /// state saved there re-executes it on resume (M3). Construction-time
-    /// configuration, not saved.
-    void set_stop_at_sif(bool on) { stop_at_sif_ = on; }
-    u32 first_sif_syscall() const { return first_sif_syscall_; }
+
+    // --- sif (hle_sif.cpp) ---
+    u32 sif_sysreg_subaddr() const { return sif_sysreg_subaddr_; }
+    u32 sif_sysreg_mainaddr() const { return sif_sysreg_mainaddr_; }
+    u32 sif_sysreg_rpcinit() const { return sif_sysreg_rpcinit_; }
 
     // --- lane P ---
     u32 gs_crt_interlace() const { return gs_crt_interlace_; }
@@ -312,11 +316,11 @@ private:
     void serialize_threads(Stream& st);  // hle_threads.cpp
     void serialize_calls(Stream& st);    // hle_calls.cpp
     void serialize_misc(Stream& st);     // hle_misc.cpp
+    void serialize_sif(Stream& st);      // hle_sif.cpp
+    void reset_sif();                    // hle_sif.cpp
     static void on_alarm_event(void* self, u64 param, Cycles now);  // hle_calls.cpp
 
     // --- lane C --- (hle_calls.cpp)
-    /// _EnableDmac/_DisableDmac record until a DMAC exists (bit per channel).
-    u32 dmac_mask_ = 0;
     /// Enter chain handler `id` of `table` inside the top frame: a0 = cause
     /// (+ a1 = arg, a2 = 0 for the AddIntcHandler2 form), ra = the
     /// kHandlerReturn slot, redirect to fn.
@@ -358,6 +362,8 @@ private:
     EeBus* bus_ = nullptr;
     Sio* sio_ = nullptr;
     EeTimers* timers_ = nullptr;
+    EeDmac* dmac_ = nullptr;
+    ::ps2::sif::Sif* sif_ = nullptr;
     Scheduler* sched_ = nullptr;
 
     // threads
@@ -389,9 +395,12 @@ private:
     u32 cpu_timer_handler_ = 0;
     u32 osd_config_ = kOsdConfigDefault;
     u32 osd_config2_ = 0x00010200u;  // Config2Param: format 0, version 2, language 1 (English)
-    bool sif_boundary_hit_ = false;
-    u32 first_sif_syscall_ = 0;
-    bool stop_at_sif_ = false;
+
+    // sif (hle_sif.cpp): ps2sdk libkernel software registers behind
+    // SifSetReg/SifGetReg 0x80000000..0x80000002 - no hardware behind them.
+    u32 sif_sysreg_subaddr_ = 0;   // SIF_SYSREG_SUBADDR
+    u32 sif_sysreg_mainaddr_ = 0;  // SIF_SYSREG_MAINADDR
+    u32 sif_sysreg_rpcinit_ = 0;   // SIF_SYSREG_RPCINIT
     // --- lane P ---
     u32 gs_hparam_[4]{};          // SetGsHParam(a, b, c, d) / GetGsHParam(int*, int*, int*, int*)
     u32 gs_vparam_ = 0;           // SetGsVParam / GetGsVParam

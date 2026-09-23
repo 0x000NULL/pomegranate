@@ -1,6 +1,7 @@
 // `ps2emu run <image>`: boot a disc image's SYSTEM.CNF boot ELF on the HLE
-// kernel and run until the EE's first SIF interaction (the M2 fence: the
-// IOP side is M3), a fatal exception, a guest exit, or the budget.
+// kernel and run to a fatal exception, a guest exit, or the budget (the SIF
+// boundary is gone as of M3: the IOP side now exists, so there is nothing
+// left to fence at).
 //
 //   ps2emu run <image> [--frames N | --cycles N] [--trace ch,..]
 //                      [--save-state F] [--load-state F] [--stop-on-unimpl]
@@ -13,10 +14,10 @@
 // "cdrom0:\SLUS_206.66;1"). The region follows VMODE (PAL when VMODE=PAL,
 // NTSC otherwise). Default budget: 300 frames.
 //
-// Exit codes: 0 = SIF boundary reached with zero unimplemented syscalls (the
-// M2 exit criterion); 6 = SIF boundary reached with unimplemented syscalls
-// in the histogram, or --stop-on-unimpl fired; otherwise `ps2emu elf`'s
-// codes: 1 guest exit != 0, 2 usage, 3 fatal, 4 budget, 7 host error.
+// Exit codes: without a guest exit or a fatal exception, `run` ends on its
+// frame/cycle budget - 0 if the unimplemented-syscall histogram is empty,
+// 6 if it is not (or --stop-on-unimpl fired). Otherwise `ps2emu elf`'s
+// codes: 1 guest exit != 0, 2 usage, 3 fatal, 7 host error.
 //
 // --input and --dump-frames are parsed and STUB-logged (M6 / M4).
 #include <cinttypes>
@@ -46,7 +47,6 @@ enum ExitCode : int {
     kGuestExitNonZero = 1,
     kUsage = 2,
     kFatal = 3,
-    kBudget = 4,
     kUnimpl = 6,
     kHostError = 7,
 };
@@ -201,7 +201,6 @@ int cmd_run(int argc, char** argv) {
     cfg.region = is_pal(boot.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
     cfg.stop_on_unimpl = opt.stop_on_unimpl;
     cfg.libc_fio_hook = false;
-    cfg.stop_at_sif = true;
     Machine m(cfg);
     if (!m.load_elf(boot.elf, boot.boot2, &err)) return host_error(boot.boot2.c_str(), err);
     if (!opt.load_state.empty()) {
@@ -230,7 +229,6 @@ int cmd_run(int argc, char** argv) {
     }
 
     const u64 unimpl_syscalls = g_counters.total(Cat::syscall);
-    const std::string first_sif = sif_boundary_text(r.first_sif_kind, r.first_sif);
 
     if (!opt.summary.empty()) {
         FILE* f = opt.summary == "-" ? stdout : std::fopen(opt.summary.c_str(), "w");
@@ -238,14 +236,14 @@ int cmd_run(int argc, char** argv) {
         std::fprintf(f,
                      "image: %s\nboot: %s\nboot_id: %s\nregion: %s\nelf_sha256: %s\nstop: %s\nexit_code: %d\n"
                      "cycles: %" PRId64 "\nframes: %" PRIu64 "\ninstructions: %" PRIu64 "\npc: %08x\nidle_cycles: %" PRId64
-                     "\nthreads_created: %u\nthread_switches: %" PRIu64 "\nfirst_sif: %s\nfirst_sif_pc: %08x\n"
+                     "\nthreads_created: %u\nthread_switches: %" PRIu64 "\n"
                      "unimplemented_syscalls: %" PRIu64 "\nsio_bytes: %zu\nstate_hash: %016" PRIx64 "\n",
                      opt.image.empty() ? "-" : opt.image.c_str(), boot.boot2.c_str(),
                      boot.boot_id.empty() ? "?" : boot.boot_id.c_str(), cfg.region == ee::Region::Pal ? "pal" : "ntsc",
                      m.elf_sha256_hex().c_str(), stop_reason_name(r.reason), r.exit_code, r.cycles, r.frames,
                      m.core().s.instructions, m.core().s.pc, r.idle_cycles, m.kernel().threads_created(),
                      m.kernel().thread_switches(),
-                     first_sif.c_str(), r.first_sif_pc, unimpl_syscalls, m.sio().captured().size(), m.state_hash());
+                     unimpl_syscalls, m.sio().captured().size(), m.state_hash());
         g_counters.print_ranked(f);
         if (f != stdout)
             std::fclose(f);
@@ -254,18 +252,17 @@ int cmd_run(int argc, char** argv) {
     }
 
     if (!opt.quiet)
-        std::fprintf(stderr, "ps2emu run: %s after %" PRId64 " cycles, %" PRIu64 " frames (idle %" PRId64
-                             "); first_sif: %s at pc %08x; unimplemented syscalls: %" PRIu64 "\n",
-                     stop_reason_name(r.reason), r.cycles, r.frames, r.idle_cycles, first_sif.c_str(), r.first_sif_pc,
-                     unimpl_syscalls);
+        std::fprintf(stderr,
+                     "ps2emu run: %s after %" PRId64 " cycles, %" PRIu64 " frames (idle %" PRId64
+                     "); unimplemented syscalls: %" PRIu64 "\n",
+                     stop_reason_name(r.reason), r.cycles, r.frames, r.idle_cycles, unimpl_syscalls);
 
     switch (r.reason) {
-        case StopReason::SifBoundary: return unimpl_syscalls == 0 ? kOk : kUnimpl;
         case StopReason::Unimpl: return kUnimpl;
         case StopReason::Fatal:
         case StopReason::Trampoline: return kFatal;
         case StopReason::BudgetCycles:
-        case StopReason::BudgetFrames: return kBudget;
+        case StopReason::BudgetFrames: return unimpl_syscalls == 0 ? kOk : kUnimpl;
         case StopReason::None:
         case StopReason::GuestExit: break;
     }

@@ -11,6 +11,8 @@
 
 using namespace ps2;
 using ps2::test::build_elf32;
+using ps2::test::build_iopmod;
+using ps2::test::build_irx;
 using ps2::test::ElfBuilderSegment;
 using ps2::test::words_to_bytes;
 
@@ -229,4 +231,40 @@ TEST_CASE("scan_mpeg starts_with_pack_header is false when the stream opens with
     CHECK(mpeg.starts_with_pack_header == false);
     CHECK(mpeg.sequence_header_count == 1);
     CHECK(mpeg.pack_header_count == 0);
+}
+
+TEST_CASE("scan_embedded_irx finds every IRX packed into a synthetic blob (Disgaea MODIRX.PAK shape)") {
+    auto make_irx = [](std::string_view name, u16 version) {
+        auto iopmod = build_iopmod(0xFFFFFFFFu, 0, 0, 4, 0, 0, version, name);
+        return build_irx(0, iopmod, {0, 0, 0, 0}, 4);
+    };
+    const auto irx_a = make_irx("sio2man", 0x0102);
+    const auto irx_b = make_irx("mcman", 0x0203);
+    auto align_up = [](size_t n, size_t a) { return (n + a - 1) / a * a; };
+
+    // Emulate a PAK: entry 0 is non-ELF filler, then the two modules at
+    // 0x40-aligned offsets (matching real PAK/IOPRP conventions, and -- more
+    // importantly for find_embedded_irx()'s 4-byte-stride scan -- always a
+    // multiple of 4).
+    std::vector<u8> blob(0x40, 0xAB);  // entry 0: not an ELF at all
+    const size_t off_a = blob.size();
+    blob.insert(blob.end(), irx_a.begin(), irx_a.end());
+    blob.resize(align_up(blob.size(), 0x40), 0);
+    const size_t off_b = blob.size();
+    blob.insert(blob.end(), irx_b.begin(), irx_b.end());
+    blob.resize(align_up(blob.size(), 0x40), 0);  // trailing padding
+
+    const EmbeddedIrxScan scan = scan_embedded_irx(blob);
+    REQUIRE(scan.hits.size() == 2);
+    CHECK(scan.hits[0].offset == static_cast<u32>(off_a));
+    CHECK(scan.hits[0].name == "sio2man");
+    CHECK(scan.hits[0].version == 0x0102u);
+    CHECK(scan.hits[1].offset == static_cast<u32>(off_b));
+    CHECK(scan.hits[1].name == "mcman");
+    CHECK(scan.hits[1].version == 0x0203u);
+}
+
+TEST_CASE("scan_embedded_irx finds nothing in a blob with no embedded IRX") {
+    const std::vector<u8> blob(256, 0x00);
+    CHECK(scan_embedded_irx(blob).hits.empty());
 }

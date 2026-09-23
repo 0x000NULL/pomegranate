@@ -186,6 +186,31 @@ bool recon_image(const std::string& path, const Options& opt, ReconReport& r) {
         }
         for (const auto& m : mods) r.ioprp_modules.push_back(p + " " + m.name + " " + std::to_string(m.size));
     }
+
+    // Embedded IRX (DECISIONS #41(a)): packed archives such as Disgaea's
+    // \SYSTEM\MODIRX.PAK don't show up as loose *.IRX disc entries. Heuristic:
+    // scan every disc file <= 64 MB whose extension is .PAK/.IMG/.BIN/.DAT
+    // (case-insensitive) for embedded ELF/IRX headers via scan_embedded_irx().
+    // (IOPRP*.IMG files are covered here too, in addition to the ROMDIR parse
+    // above -- the two checks validate each other.)
+    {
+        constexpr u64 kEmbeddedIrxMaxSize = 64ull * 1024 * 1024;
+        for (const auto& e : iso.entries()) {
+            if (e.is_dir || e.size == 0 || e.size > kEmbeddedIrxMaxSize) continue;
+            const bool candidate = ends_with_ci(e.path, ".PAK") || ends_with_ci(e.path, ".IMG") ||
+                                    ends_with_ci(e.path, ".BIN") || ends_with_ci(e.path, ".DAT");
+            if (!candidate) continue;
+            std::vector<u8> blob;
+            if (!iso.read_file(e, blob)) continue;
+            for (const auto& hit : scan_embedded_irx(blob).hits) {
+                char buf[512];
+                std::snprintf(buf, sizeof(buf), "%s+0x%x: %s %u.%02u", e.path.c_str(), hit.offset,
+                              hit.name.empty() ? "?" : hit.name.c_str(), hit.version >> 8, hit.version & 0xFF);
+                r.embedded_irx.push_back(buf);
+            }
+        }
+    }
+
     if (!r.video_files.empty()) {
         // Sniff the largest video file's first 64 sectors.
         const disc::DirEntry* best = nullptr;

@@ -130,6 +130,8 @@ void write_text(const ReconReport& r, FILE* out) {
     std::fprintf(out, "IOPRP images (%zu):\n", r.disc_ioprp.size());
     for (const auto& s : r.disc_ioprp) std::fprintf(out, "  %s\n", s.c_str());
     for (const auto& s : r.ioprp_modules) std::fprintf(out, "    module: %s\n", s.c_str());
+    std::fprintf(out, "embedded IRX (%zu):\n", r.embedded_irx.size());
+    for (const auto& s : r.embedded_irx) std::fprintf(out, "  %s\n", s.c_str());
     std::fprintf(out, "video files (%zu):\n", r.video_files.size());
     for (const auto& s : r.video_files) std::fprintf(out, "  %s\n", s.c_str());
     for (const auto& s : r.chd_tracks) std::fprintf(out, "  chd track: %s\n", s.c_str());
@@ -290,6 +292,7 @@ void write_json(const ReconReport& r, FILE* out) {
     json_str_array("disc_irx", r.disc_irx);
     json_str_array("disc_ioprp", r.disc_ioprp);
     json_str_array("ioprp_modules", r.ioprp_modules);
+    json_str_array("embedded_irx", r.embedded_irx);
     json_str_array("video_files", r.video_files);
     json_str_array("notes", r.notes);
     json_str_array("chd_tracks", r.chd_tracks);

@@ -73,6 +73,16 @@ public:
 private:
     static void on_step(void* self, u64 param, Cycles now);
     void recompute();
+    /// Channel register block (offset 0x00..0xFF from the channel base).
+    u32 read_channel(unsigned ch, u32 off) const;
+    void write_channel(unsigned ch, u32 off, u32 v);
+    /// Control block (D_CTRL.. D_STADR, offset 0x00..0xFF from D_CTRL).
+    u32 read_ctrl(u32 off) const;
+    void write_ctrl(u32 off, u32 v);
+    /// Sets D_STAT CIS bit `ch` and recomputes INT1.
+    void set_cis(unsigned ch);
+    /// The scheduled DmaStep event fired: consume the head SIF0 transfer.
+    void step_sif0(Cycles now);
 
     Scheduler* sched_;
     IrqLine int1_;

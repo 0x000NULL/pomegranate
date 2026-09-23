@@ -63,7 +63,8 @@ bool ElfFile::parse(std::span<const u8> data, std::string* err) {
     const u16 e_shstrndx = rd16(data, 50);
 
     if (e_machine != kEmMips) return fail("e_machine is not EM_MIPS");
-    if (e_type != kEtExec && e_type != kEtIrxRelocatable) return fail("e_type is neither ET_EXEC nor the IRX 0xFF80 type");
+    if (e_type != kEtExec && e_type != kEtIrxRelocatable && e_type != kEtIrxRelocatableAlt)
+        return fail("e_type is neither ET_EXEC nor an IRX 0xFF80/0xFF81 type");
 
     entry_ = e_entry;
     type_ = e_type;
@@ -100,6 +101,7 @@ bool ElfFile::parse(std::span<const u8> data, std::string* err) {
         if (need <= data.size()) {
             struct RawShdr {
                 u32 name = 0, type = 0, flags = 0, addr = 0, offset = 0, size = 0;
+                u32 link = 0, info = 0, addralign = 0, entsize = 0;
             };
             std::vector<RawShdr> raw;
             raw.reserve(e_shnum);
@@ -112,6 +114,10 @@ bool ElfFile::parse(std::span<const u8> data, std::string* err) {
                 r.addr = rd32(data, base + 12);
                 r.offset = rd32(data, base + 16);
                 r.size = rd32(data, base + 20);
+                r.link = rd32(data, base + 24);
+                r.info = rd32(data, base + 28);
+                r.addralign = rd32(data, base + 32);
+                r.entsize = rd32(data, base + 36);
                 raw.push_back(r);
             }
 
@@ -129,6 +135,10 @@ bool ElfFile::parse(std::span<const u8> data, std::string* err) {
                 sec.addr = r.addr;
                 sec.offset = r.offset;
                 sec.size = r.size;
+                sec.link = r.link;
+                sec.info = r.info;
+                sec.addralign = r.addralign;
+                sec.entsize = r.entsize;
                 if (!shstrtab.empty() && r.name < shstrtab.size()) {
                     size_t end = r.name;
                     while (end < shstrtab.size() && shstrtab[end] != 0) ++end;
@@ -156,6 +166,49 @@ const ElfSection* ElfFile::find_section(std::string_view name) const {
         if (std::string_view(s.name) == name) return &s;
     }
     return nullptr;
+}
+
+std::vector<ElfSymbol> ElfFile::read_symtab(const ElfSection& symtab, const ElfSection& strtab) const {
+    std::vector<ElfSymbol> out;
+    constexpr size_t kSymSize = 16;  // Elf32_Sym: name(4) value(4) size(4) info(1) other(1) shndx(2)
+    const auto data = section_data(symtab);
+    const auto strs = section_data(strtab);
+    const size_t n = data.size() / kSymSize;
+    out.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        const size_t base = i * kSymSize;
+        ElfSymbol sym;
+        const u32 name_off = rd32(data, base + 0);
+        sym.value = rd32(data, base + 4);
+        sym.size = rd32(data, base + 8);
+        sym.info = data[base + 12];
+        sym.shndx = rd16(data, base + 14);
+        if (!strs.empty() && name_off < strs.size()) {
+            size_t end = name_off;
+            while (end < strs.size() && strs[end] != 0) ++end;
+            sym.name.assign(reinterpret_cast<const char*>(strs.data() + name_off), end - name_off);
+        }
+        out.push_back(std::move(sym));
+    }
+    return out;
+}
+
+std::vector<ElfRel> ElfFile::read_rel(const ElfSection& sec) const {
+    std::vector<ElfRel> out;
+    constexpr size_t kRelSize = 8;  // Elf32_Rel: offset(4) info(4)
+    const auto data = section_data(sec);
+    const size_t n = data.size() / kRelSize;
+    out.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        const size_t base = i * kRelSize;
+        ElfRel r;
+        r.offset = rd32(data, base + 0);
+        const u32 info = rd32(data, base + 4);
+        r.sym = info >> 8;
+        r.type = static_cast<u8>(info & 0xFFu);
+        out.push_back(r);
+    }
+    return out;
 }
 
 bool ElfFile::load(const std::function<u8*(u32 vaddr, u32 bytes)>& map) const {

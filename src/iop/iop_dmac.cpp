@@ -1,12 +1,55 @@
-// STEP 0 STUB (M3): registers store and read back; lane I adds the transfer
-// engine, DICR/DICR2 semantics and the DMA interrupt.
+// IOP DMAC (ps2tek "IOP DMA"): register file, DPCR/DPCR2 channel enables,
+// DICR/DICR2 flag/mask/master semantics and a transfer engine for the
+// channels that have a device port attached (SPU2 core 0/1 -> ch 4/7, SIO2
+// in/out -> ch 11/12; Machine wires these in machine.cpp). SIF0/SIF1 (ch
+// 9/10) intentionally have no port (the HLE sifman moves SIF data through
+// sif::Sif directly, DECISIONS.md "M3 interface amendments"); every other
+// channel (MDEC in/out, SIF2, CDVD, PIO, OTC, DEV9) also has none at M3.
+//
+// Engine shape: one scheduler event per started channel
+// (EventKind::IopDmaStep, param = channel number), fired after a duration
+// proportional to the word count (see kCyclesPerWord below - TODO(verify):
+// no cycle-accurate IOP DMA rate is documented by any allowed source, this
+// is a plausible placeholder, not a hardware-measured number). The whole
+// block moves in one shot when the event fires (no per-slice bus
+// arbitration modelled): burst mode moves BCR's word count, slice mode
+// moves count*size; linked-list/chain mode (only meaningful for SIF0/1's
+// tag lists, which have no port here, and the task's scope excludes chain
+// mode for ch4/7) is STUB-counted and treated as a single best-effort block.
+//
+// DICR/DICR2 (ps2tek): FLAG bits are write-1-to-clear; a channel's flag is
+// only ever latched if its MASK bit is enabled at completion time ("INTRMAN
+// relies on this" per the register doc in iop_regs.h); the MASTER bit
+// (DICR.31, computed, never stored) is
+//   bus_error | (DMACINTEN.CHANNEL_IRQ_ENABLE && MASTER_ENABLE && (DICR.FLAG || DICR2.FLAG))
+// and DMACINTEN.SUPPRESS_INTC gates the actual wire to INTC line DMA (3)
+// without touching the reported MASTER bit (both per iop_regs.h's DMACINTEN
+// doc). DMACEN and each channel's DPCR/DPCR2 enable bit gate whether a
+// started channel actually transfers at all, independent of DICR/DMACINTEN.
 #include "iop/iop_dmac.h"
 
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
+#include "common/log.h"
 #include "common/memory.h"
 #include "common/savestate.h"
 #include "iop/iop_intc.h"
+#include "iop/iop_regs.h"
 
 namespace ps2::iop {
+
+namespace {
+/// EE cycles per word moved. TODO(verify): no hardware rate is documented by
+/// ps2tek/ps2sdk; one IOP cycle (8 EE cycles) per word is a simple,
+/// deterministic placeholder pending a measured value.
+constexpr Cycles kCyclesPerWord = 8;
+/// Defensive cap on a single transfer's byte count (a guest-controlled BCR
+/// in slice mode can nominally request up to 0xFFFF * 0x10000 words): never
+/// move more than one IOP RAM's worth of bytes in one block.
+constexpr u32 kMaxTransferBytes = IopMemory::kRamSize;
+}  // namespace
 
 IopDmac::IopDmac(Scheduler& sched, IopIntc& intc, IopMemory& mem) : sched_(&sched), intc_(intc), mem_(mem) {}
 
@@ -16,13 +59,13 @@ void IopDmac::bind(Scheduler& sched) {
 }
 
 void IopDmac::reset() {
-    (void)intc_;
-    (void)mem_;
     for (unsigned c = 0; c < kChannels; ++c) {
-        madr_[c] = bcr_[c] = chcr_[c] = tadr_[c] = 0;
+        madr_[c] = bcr_[c] = chcr_[c] = tadr_[c] = pending_words_[c] = 0;
+        sched_->cancel(step_[c]);
         step_[c] = EventId{};
     }
     dpcr_ = dpcr2_ = dicr_ = dicr2_ = dmacen_ = dmacinten_ = 0;
+    master_level_ = false;
 }
 
 void IopDmac::attach_port(unsigned ch, IopDmaPort* port) {
@@ -32,7 +75,133 @@ void IopDmac::attach_port(unsigned ch, IopDmaPort* port) {
 u32 IopDmac::madr(unsigned ch) const { return ch < kChannels ? madr_[ch] : 0; }
 u32 IopDmac::bcr(unsigned ch) const { return ch < kChannels ? bcr_[ch] : 0; }
 u32 IopDmac::chcr(unsigned ch) const { return ch < kChannels ? chcr_[ch] : 0; }
-bool IopDmac::busy(unsigned ch) const { return ch < kChannels && (chcr_[ch] & 0x01000000u) != 0; }
+bool IopDmac::busy(unsigned ch) const { return ch < kChannels && (chcr_[ch] & dma::chcr::START) != 0; }
+
+// --- DICR/DICR2/master ---------------------------------------------------------
+
+bool IopDmac::channel_enabled(unsigned ch) const {
+    if (!(dmacen_ & dma::dmacen::ENABLE)) return false;
+    return (dma::uses_dpcr2(ch) ? dpcr2_ : dpcr_) & dma::dpcr_enable_bit(ch);
+}
+
+u32 IopDmac::dicr_master() const {
+    const bool bus_error = (dicr_ & dma::dicr::BUS_ERROR) != 0;  // never set at M3: no real bus errors modelled
+    if (!(dmacinten_ & dma::dmacinten::CHANNEL_IRQ_ENABLE)) return bus_error;
+    const bool en = (dicr_ & dma::dicr::MASTER_ENABLE) != 0;
+    const bool any_flag = (dicr_ & dma::dicr::FLAG_MASK) != 0 || (dicr2_ & dma::dicr2::FLAG_MASK) != 0;
+    return bus_error || (en && any_flag);
+}
+
+void IopDmac::recompute() {
+    const bool level = dicr_master();
+    if (level == master_level_) return;
+    master_level_ = level;
+    if (level && !(dmacinten_ & dma::dmacinten::SUPPRESS_INTC)) intc_.raise(intc::DMA);
+}
+
+void IopDmac::write_dicr(u32 v) {
+    const u32 flags = (dicr_ & dma::dicr::FLAG_MASK) & ~(v & dma::dicr::FLAG_MASK);  // write 1 clears
+    const u32 plain_mask = dma::dicr::SLICE_IRQ_MASK | dma::dicr::MASK_MASK | dma::dicr::MASTER_ENABLE;
+    dicr_ = (v & plain_mask) | flags;  // BUS_ERROR (15) and MASTER (31) are never stored: read()-computed
+    recompute();
+}
+
+void IopDmac::write_dicr2(u32 v) {
+    const u32 flags = (dicr2_ & dma::dicr2::FLAG_MASK) & ~(v & dma::dicr2::FLAG_MASK);
+    const u32 plain_mask = dma::dicr2::TAG_IRQ_MASK | dma::dicr2::MASK_MASK;
+    dicr2_ = (v & plain_mask) | flags;
+    recompute();
+}
+
+void IopDmac::complete_channel(unsigned ch) {
+    chcr_[ch] &= ~dma::chcr::START;
+    if (ch < 7) {
+        if (dicr_ & dma::dicr::mask_bit(ch)) dicr_ |= dma::dicr::flag_bit(ch);
+    } else {
+        if (dicr2_ & dma::dicr2::mask_bit(ch)) dicr2_ |= dma::dicr2::flag_bit(ch);
+    }
+    if (ports_[ch]) ports_[ch]->dma_done();
+    LOG(iop_dma, "iop dmac ch%u complete", ch);
+    recompute();
+}
+
+// --- transfer engine -------------------------------------------------------------
+
+void IopDmac::start_channel(unsigned ch) {
+    if (!channel_enabled(ch)) {
+        // TODO(verify): DPCR/DMACEN are not re-polled once a channel is
+        // already started, so a channel enabled after the fact never
+        // resumes here. No ps2sdk driver is expected to rely on that order.
+        STUB("iop.dmac", "channel start with DPCR/DMACEN disabled");
+        return;
+    }
+    IopDmaPort* port = ports_[ch];
+    if (!port) {
+        STUB("iop.dmac", "channel start with no attached device port");
+        complete_channel(ch);
+        return;
+    }
+    u32 words;
+    switch (dma::chcr_mode(chcr_[ch])) {
+        case 0: words = dma::bcr::size_words(bcr_[ch]); break;  // burst
+        case 1: {                                                // slice: count * size
+            u32 count = dma::bcr::count(bcr_[ch]);
+            if (count == 0) count = 1;
+            words = dma::bcr::size_words(bcr_[ch]) * count;
+            break;
+        }
+        default:  // linked-list / chain: not modelled for the ported channels
+            STUB("iop.dmac", "linked-list/chain DMA mode not modelled");
+            words = dma::bcr::size_words(bcr_[ch]);
+            break;
+    }
+    if (static_cast<u64>(words) * 4u > kMaxTransferBytes) {
+        STUB("iop.dmac", "transfer size clamped to one IOP RAM");
+        words = kMaxTransferBytes / 4u;
+    }
+    pending_words_[ch] = words;
+    sched_->cancel(step_[ch]);
+    step_[ch] = sched_->schedule_in(EventKind::IopDmaStep, static_cast<Cycles>(words) * kCyclesPerWord, ch);
+}
+
+void IopDmac::do_transfer(unsigned ch) {
+    const u32 words = pending_words_[ch];
+    const u32 bytes = words * 4u;
+    const bool from_ram = (chcr_[ch] & dma::chcr::DIR) != 0;  // 1 = memory -> device
+    const bool dec = (chcr_[ch] & dma::chcr::STEP) != 0;      // MADR step -4 instead of +4
+    const u32 step = dec ? static_cast<u32>(0u - 4u) : 4u;
+    IopDmaPort* port = ports_[ch];
+    const u32 base = madr_[ch] & dma::MADR_MASK;
+
+    if (from_ram) {
+        std::vector<u8> buf(bytes);
+        u32 a = base;
+        for (u32 i = 0; i < words; ++i) {
+            std::memcpy(&buf[i * 4u], mem_.ram + (a & mem::RAM_MASK), 4);
+            a += step;
+        }
+        // TODO(verify): partial acceptance (accepted < bytes) is not fed
+        // back into a stall/retry at M3; every port lane I owns always
+        // accepts in full.
+        const u32 accepted = port->dma_to_device(buf.data(), bytes);
+        (void)accepted;
+    } else {
+        std::vector<u8> buf(bytes, 0);
+        const u32 produced = std::min(port->dma_from_device(buf.data(), bytes), bytes);
+        const u32 produced_words = produced / 4u;
+        u32 a = base;
+        for (u32 i = 0; i < produced_words; ++i) {
+            std::memcpy(mem_.ram + (a & mem::RAM_MASK), &buf[i * 4u], 4);
+            a += step;
+        }
+    }
+    madr_[ch] = (base + step * words) & dma::MADR_MASK;
+    complete_channel(ch);
+}
+
+void IopDmac::on_step(void* self, u64 param, Cycles) { static_cast<IopDmac*>(self)->do_transfer(static_cast<unsigned>(param)); }
+
+// --- register file -----------------------------------------------------------
 
 namespace {
 /// Channel index and register offset for a channel register address, or
@@ -65,12 +234,12 @@ u32 IopDmac::read(u32 addr, unsigned bytes) {
         }
     }
     switch (a) {
-        case 0x1F8010F0u: return dpcr_;
-        case 0x1F8010F4u: return dicr_;
-        case 0x1F801570u: return dpcr2_;
-        case 0x1F801574u: return dicr2_;
-        case 0x1F801578u: return dmacen_;
-        case 0x1F80157Cu: return dmacinten_;
+        case dma::DPCR: return dpcr_;
+        case dma::DICR: return dicr_ | (dicr_master() ? dma::dicr::MASTER_FLAG : 0u);
+        case dma::DPCR2: return dpcr2_;
+        case dma::DICR2: return dicr2_;
+        case dma::DMACEN: return dmacen_;
+        case dma::DMACINTEN: return dmacinten_;
         default: return 0;
     }
 }
@@ -81,25 +250,28 @@ void IopDmac::write(u32 addr, unsigned bytes, u32 value) {
     unsigned ch = 0, reg = 0;
     if (channel_reg(a, ch, reg)) {
         switch (reg) {
-            case 0x0: madr_[ch] = value; break;
+            case 0x0: madr_[ch] = value & dma::MADR_MASK; break;
             case 0x4: bcr_[ch] = value; break;
-            case 0x8: chcr_[ch] = value; break;
-            default: tadr_[ch] = value; break;
+            case 0x8: {
+                const bool was_busy = (chcr_[ch] & dma::chcr::START) != 0;
+                chcr_[ch] = value;
+                if (!was_busy && (value & dma::chcr::START)) start_channel(ch);
+                break;
+            }
+            default: tadr_[ch] = value & dma::TADR_MASK; break;
         }
         return;
     }
     switch (a) {
-        case 0x1F8010F0u: dpcr_ = value; break;
-        case 0x1F8010F4u: dicr_ = value; break;
-        case 0x1F801570u: dpcr2_ = value; break;
-        case 0x1F801574u: dicr2_ = value; break;
-        case 0x1F801578u: dmacen_ = value; break;
-        case 0x1F80157Cu: dmacinten_ = value; break;
+        case dma::DPCR: dpcr_ = value; break;
+        case dma::DICR: write_dicr(value); break;
+        case dma::DPCR2: dpcr2_ = value; break;
+        case dma::DICR2: write_dicr2(value); break;
+        case dma::DMACEN: dmacen_ = value; break;
+        case dma::DMACINTEN: dmacinten_ = value; break;
         default: break;
     }
 }
-
-void IopDmac::on_step(void*, u64, Cycles) {}
 
 void IopDmac::serialize(Stream& s) {
     if (s.section_begin("IDMA", 1)) {
@@ -107,12 +279,20 @@ void IopDmac::serialize(Stream& s) {
         s.array(bcr_);
         s.array(chcr_);
         s.array(tadr_);
+        s.array(pending_words_);
         s.value(dpcr_);
         s.value(dpcr2_);
         s.value(dicr_);
         s.value(dicr2_);
         s.value(dmacen_);
         s.value(dmacinten_);
+        u8 ml = master_level_ ? 1 : 0;
+        s.value(ml);
+        master_level_ = ml != 0;
+        for (auto& ev : step_) {
+            s.value(ev.slot);
+            s.value(ev.gen);
+        }
         s.section_end();
     }
 }
