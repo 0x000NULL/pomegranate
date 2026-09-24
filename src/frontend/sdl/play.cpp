@@ -3,7 +3,11 @@
 //
 //   ps2emu play <image> [--input F | live keyboard/controller] [--record-input F]
 //                       [--frames N] [--scale N] [--mute] [--wav F]
-//                       [--boot-elf FILE] [--quiet]
+//                       [--boot-elf FILE] [--quiet] [--no-jit] [--gs-threads N]
+//
+// M7: the window runs with the EE JIT on and the threaded GS (half the
+// logical CPUs, at most 6) by default - both bit-identical to the plain
+// paths (DECISIONS #66/#67); --no-jit / --gs-threads 0 give the plain paths.
 //
 // Boot is `ps2emu run`'s (cli::boot_from_image + attach_disc + load_elf).
 // The loop runs Machine::run({frames: 1}), then shows Machine::last_frame()
@@ -26,12 +30,14 @@
 // quit. The title bar shows the frame index and the emulation speed.
 #include <SDL.h>
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "cli_util.h"
@@ -68,6 +74,8 @@ struct Options {
     std::string wav;
     std::string boot_elf;
     bool quiet = false;
+    bool jit = true;       ///< M7: the EE JIT is on in the window (--no-jit)
+    s64 gs_threads = -1;   ///< M7: -1 = half the logical CPUs, at most 6 (--gs-threads N)
 };
 
 int usage() {
@@ -204,6 +212,10 @@ int cmd_play(int argc, char** argv) {
             opt.wav = argv[++i];
         } else if (a == "--boot-elf" && i + 1 < argc) {
             opt.boot_elf = argv[++i];
+        } else if (a == "--no-jit") {
+            opt.jit = false;
+        } else if (a == "--gs-threads" && i + 1 < argc) {
+            if (!parse_s64(argv[++i], opt.gs_threads) || opt.gs_threads > 64) return usage();
         } else if (a == "--quiet") {
             opt.quiet = true;
         } else if (!a.empty() && a[0] == '-') {
@@ -233,6 +245,15 @@ int cmd_play(int argc, char** argv) {
     MachineConfig cfg;
     cfg.region = cli::is_pal(boot.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
     cfg.libc_fio_hook = false;
+    // M7: full speed needs the JIT and the threaded GS; both are
+    // bit-identical to the plain interpreter / single-threaded GS.
+    cfg.jit = opt.jit;
+    if (opt.gs_threads < 0) {
+        const unsigned hw = std::thread::hardware_concurrency();
+        cfg.gs_threads = std::clamp(hw / 2u, 1u, 6u);
+    } else {
+        cfg.gs_threads = static_cast<unsigned>(opt.gs_threads);
+    }
     Machine m(cfg);
     if (!opt.image.empty()) {
         std::unique_ptr<disc::BlockDevice> dev = disc::open_image(opt.image, &err);
