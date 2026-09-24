@@ -90,6 +90,18 @@ std::string irx_version(std::span<const u8> img) {
     return buf;
 }
 
+/// The iopmod version word (0xMMmm) of an IRX image, 0 if it has none.
+u32 irx_version_word(std::span<const u8> img) {
+    if (img.size() < 0x34 || img[0] != 0x7F || img[1] != 'E' || img[2] != 'L' || img[3] != 'F') return 0;
+    const u32 phoff = le32(&img[0x1C]);
+    const u32 phnum = static_cast<u32>(img[0x2C]) | (static_cast<u32>(img[0x2D]) << 8);
+    if (phnum == 0 || phoff > img.size() || img.size() - phoff < 32) return 0;
+    if (le32(&img[phoff]) != 0x70000080u) return 0;
+    const u32 off = le32(&img[phoff + 4]);
+    if (off > img.size() || img.size() - off < 26) return 0;
+    return static_cast<u32>(img[off + 24]) | (static_cast<u32>(img[off + 25]) << 8);
+}
+
 /// Whole file `e` of the attached disc (host bytes), bounded by `limit`.
 bool read_disc_file(const disc::Iso9660& iso, const disc::DirEntry& e, u32 limit, std::vector<u8>& out) {
     disc::BlockDevice* dev = iso.device();
@@ -469,12 +481,19 @@ void list_ioprp(IopHle& h, const std::string& path) {
     if (slash != std::string::npos) label.erase(0, slash + 1);
     const size_t dot = label.find('.');
     if (dot != std::string::npos) label.erase(dot);
+    // Versions come from this image only (not a previous reboot's).
+    h.r.lf_version = h.r.fio_version = 0;
     for (const disc::RomDirEntry& d : dir) {
         if (d.name.empty() || d.name == "RESET" || d.name == "ROMDIR" || d.name == "EXTINFO") continue;
         std::span<const u8> body;
         if (d.offset <= img.size() && d.size <= img.size() - d.offset)
             body = std::span<const u8>(img.data() + d.offset, d.size);
         const std::string ver = irx_version(body);
+        // M6: the EE libcdvd checks cdvdfsv's init reply against the
+        // release it was built for (Star Wars Battlefront needs major >= 2
+        // after its DNAS280 reboot), so answer with the image's own modules.
+        if (d.name == "CDVDFSV") h.r.cdvdfsv_ver = irx_version_word(body);
+        if (d.name == "CDVDMAN") h.r.cdvdman_ver = irx_version_word(body);
         if (d.name == "LOADFILE" || d.name == "FILEIO") {
             const u32 v = rpc_version_word(body);
             if (v) {
@@ -492,6 +511,11 @@ void list_ioprp(IopHle& h, const std::string& path) {
             STUB("iop.sif", "IOPRP module without an HLE counterpart");
         }
     }
+    // An image whose LOADFILE carries no version string (DNAS280) answers
+    // with its FILEIO's, and vice versa: both belong to the same SDK release
+    // (TODO(verify)).
+    if (!h.r.lf_version && h.r.fio_version) h.r.lf_version = h.r.fio_version;
+    if (!h.r.fio_version && h.r.lf_version) h.r.fio_version = h.r.lf_version;
 }
 
 void do_reboot(IopHle& h) {
@@ -505,6 +529,7 @@ void do_reboot(IopHle& h) {
     const disc::Iso9660* disc = h.disc();
     const u32 sectors = h.r.cd_sectors, opens = h.r.fio_opens, binds = h.r.binds;
     const u32 lf_version = h.r.lf_version, fio_version = h.r.fio_version;
+    const u32 cdvdfsv_ver = h.r.cdvdfsv_ver, cdvdman_ver = h.r.cdvdman_ver;
     h.reset();  // K: threads, modules, memory, libraries; R: reset_r()
     h.set_disc(disc);
     h.event_log_ = log;
@@ -515,6 +540,8 @@ void do_reboot(IopHle& h) {
     h.r.binds = binds;
     h.r.lf_version = lf_version;
     h.r.fio_version = fio_version;
+    h.r.cdvdfsv_ver = cdvdfsv_ver;
+    h.r.cdvdman_ver = cdvdman_ver;
     h.note_event("IOP reboot \"%s\"", arg.c_str());
     const std::string udnl = "rom0:UDNL ";
     if (arg.compare(0, udnl.size(), udnl) == 0) {

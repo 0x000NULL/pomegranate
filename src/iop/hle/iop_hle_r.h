@@ -196,6 +196,11 @@ struct RState {
     u32 stm_lsn;
     u32 stm_bufsec;
     u32 stm_on;
+    /// M6: iopmod versions (0xMMmm) of the rebooted IOPRP image's CDVDFSV /
+    /// CDVDMAN, answered by cdvdfsv's init call and sceCdSC(0xFFFFFFF7);
+    /// 0 = none (the M3 default 1.01 answers). Survive reboots.
+    u32 cdvdfsv_ver;
+    u32 cdvdman_ver;
 };
 
 static_assert(std::is_trivially_copyable_v<RState>);

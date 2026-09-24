@@ -256,7 +256,7 @@ TEST_CASE("IOP RPC: an HLE call with rmode 1 answers END + the reply data in rec
     CHECK(word(ends[1], 7) == kEeCd);
     // cdvdfsv init: {retres 1, cdvdfsv version, cdvdman version, debug 0}
     CHECK(e.ee32(kEeRecv) == 1);
-    CHECK(e.ee32(kEeRecv + 4) == 0x0101);
+    CHECK(e.ee32(kEeRecv + 4) == 0x0200);  // boot-ROM default (M6: Battlefront needs major >= 2)
     CHECK(e.ee32(kEeRecv + 12) == 0);
 }
 

@@ -326,7 +326,7 @@ bool IopHle::on_interrupt(IopCore& core) {
 // --- save state ---------------------------------------------------------------------------------
 
 void IopHle::serialize(Stream& st) {
-    if (st.section_begin("IOPK", 5)) {
+    if (st.section_begin("IOPK", 6)) {
         u32 n = static_cast<u32>(stdout_.size());
         st.value(n);
         if (st.loading()) {

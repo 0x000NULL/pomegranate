@@ -54,17 +54,21 @@ constexpr u32 kScratch = 0x00020000u;  // free RAM for guest-side structs
 
 TEST_CASE("HLE kernel: SetupThread returns the initial stack pointer") {
     KernelFixture f;
-    // ps2sdk crt0: stack = -1 -> ps2tek "end of RDRAM - stack_size" (pinned
-    // by memory/ee/default: malloc(30 MB) succeeds with a 128 KB stack).
+    // ps2sdk crt0: stack = -1 -> the stack region is the last stack_size
+    // bytes of RDRAM (ps2tek "end of RDRAM - stack_size"; the heap ends at
+    // its base, pinned by memory/ee/default: malloc(30 MB) succeeds with a
+    // 128 KB stack). M6: $sp is near the region's top (RAM end - 0x200,
+    // TODO(verify)), not its base - Tales of Legendia clears its heap and
+    // would wipe a stack that started at the base.
     s32 sp = f.sys(0x3C, 0x00123450, 0xFFFFFFFFu, 0x20000, 0x00110000, 0x00100254);
-    CHECK(static_cast<u32>(sp) == 0x02000000u - 0x20000u);
+    CHECK(static_cast<u32>(sp) == 0x02000000u - 0x200u);
     CHECK((static_cast<u32>(sp) & 0xF) == 0);
     CHECK(f.k().stack_top() == 0x01FE0000u);
     CHECK(f.k().root_func() == 0x00100254u);
     CHECK(f.k().thread_args() == 0x00110000u);
     CHECK(f.k().thread(1).root == 0x00100254u);
     // The result is a sign-extended 32-bit value like every $v0.
-    CHECK(f.v0_64() == 0x0000000001FE0000ull);
+    CHECK(f.v0_64() == 0x0000000001FFFE00ull);
     // Explicit stack: top = stack + size, 16-byte aligned.
     sp = f.sys(0x3C, 0, 0x00200000, 0x1008, 0, 0);
     CHECK(static_cast<u32>(sp) == 0x00201000u);
@@ -74,7 +78,7 @@ TEST_CASE("HLE kernel: SetupHeap / EndOfHeap") {
     KernelFixture f;
     f.sys(0x3C, 0, 0xFFFFFFFFu, 0x20000, 0, 0);
     // size == -1: ps2tek "the end of the heap resides at the thread's stack
-    // pointer" (the value SetupThread returned).
+    // pointer" - the base of the stack region (see above).
     s32 end = f.sys(0x3D, 0x00180000, 0xFFFFFFFFu);
     CHECK(static_cast<u32>(end) == 0x01FE0000u);
     CHECK(f.k().heap_start() == 0x00180000u);

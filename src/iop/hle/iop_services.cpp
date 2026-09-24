@@ -86,7 +86,11 @@ constexpr u64 kMinJobDelay = 256;
 constexpr u32 kFioResultCmd = 0x80000011u;
 constexpr u32 kFioVersion = 0x30303732u;  ///< "2700" (IOPRP270's FILEIO; the EE compares it)
 constexpr u32 kLoadfileVersion = 0x30303732u;
-constexpr u32 kCdvdfsvVer = 0x0101u, kCdvdmanVer = 0x0101u;  ///< TODO(verify)
+/// Boot-ROM cdvdfsv / cdvdman versions for the init reply before any IOPRP
+/// reboot (after one, the image's own modules answer). TODO(verify): the real
+/// BIOS values; 2.00 because Star Wars Battlefront's loader (sceCdInit before
+/// its DNAS280 reboot) rejects a major version below 2 (M6).
+constexpr u32 kCdvdfsvVer = 0x0200u, kCdvdmanVer = 0x0200u;
 
 // cdvdman constants (libcdvd-common.h)
 constexpr s32 kDiskPs2Cd = 0x12, kDiskPs2Dvd = 0x14, kNoDisc = 0x00;
@@ -1067,7 +1071,8 @@ void run_call(IopHle& h, unsigned server, const RCall& c, Site site) {
         case kIopinfo: iopinfo_call(h, c); return;
         case kCd592: {
             // cbrpc_rpc1_cdinit {retres 1, cdvdfsv_ver, cdvdman_ver, debug_mode 0}
-            reply_words(h, c, {1, kCdvdfsvVer, kCdvdmanVer, 0});
+            reply_words(h, c, {1, h.r.cdvdfsv_ver ? h.r.cdvdfsv_ver : kCdvdfsvVer,
+                               h.r.cdvdman_ver ? h.r.cdvdman_ver : kCdvdmanVer, 0});
             return;
         }
         case kCd59A:
@@ -1240,7 +1245,9 @@ bool rint::call_io_impl(IopHle& h, Lib lib, u16 ord, Site) {
                 const u32 code = h.arg(0), param = h.arg(1);
                 s32 r = 0;
                 switch (code) {
-                    case 0xFFFFFFF7u: r = 0x0101; break;  // cdvdman's IRX version (HLE cdvdman 1.01)
+                    case 0xFFFFFFF7u:  // cdvdman's IRX version
+                        r = static_cast<s32>(h.r.cdvdman_ver ? h.r.cdvdman_ver : kCdvdmanVer);
+                        break;
                     case 0xFFFFFFF5u:
                     case 0xFFFFFFE7u: {
                         // The HLE drive is always idle, so the flags keep

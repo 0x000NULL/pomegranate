@@ -227,18 +227,28 @@ void HleKernel::sys_setup_thread(EeCore& core) {
     thread_args_ = args;
     root_func_ = root;
     hle_active_ = true;
-    u32 top;
+    // stack == -1: the stack region is the last `stack_size` bytes of RDRAM
+    // (ps2tek: "end of RDRAM - stack_size"); that base is also where
+    // SetupHeap(-1) ends the heap (stack_top_). The returned $sp is near the
+    // TOP of the region - M1..M5 returned the base, so a crt that clears its
+    // heap (Tales of Legendia) wiped its own live stack. TODO(verify): the
+    // exact offset below RAM end (0x200 here, room for an argument/context
+    // area).
+    u32 base, top;
     if (stack == 0xFFFFFFFFu) {
-        top = kRamSize - stack_size;  // ps2tek: "end of RDRAM - stack_size" (memory/ee/default)
+        base = kRamSize - stack_size;
+        top = kRamSize - 0x200u;
     } else {
+        base = stack;
         top = stack + stack_size;
     }
+    base &= ~0xFu;
     top &= ~0xFu;
-    stack_top_ = top;
+    stack_top_ = base;
     Tcb& main = threads_[1];
     main.gp = gp;
     main.root = root;
-    main.stack = stack == 0xFFFFFFFFu ? top : stack;
+    main.stack = base;
     main.stack_size = stack_size;
     LOG(ee_kernel, "SetupThread(gp=%08x stack=%08x size=%08x args=%08x root=%08x) -> sp %08x", gp, stack, stack_size,
         args, root, top);
