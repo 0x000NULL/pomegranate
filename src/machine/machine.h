@@ -75,6 +75,14 @@ struct MachineConfig {
     /// diagnostic only - never saved, never affects emulation - and off by
     /// default so `bench` and the tests don't pay for it.
     bool pc_histograms = false;
+    /// M7: run the EE through the x86-64 block JIT (lane J) where supported;
+    /// results must be bit-identical to the interpreter (ledger). Off =
+    /// interpreter only. Not part of the saved state or the config hash.
+    bool jit = false;
+    /// M7: GS rasterization threads (lane T): 0 = everything on the emulation
+    /// thread; N >= 1 = a GS front thread plus N raster workers splitting
+    /// each primitive into screen bands. Bit-identical for every N (ledger).
+    unsigned gs_threads = 0;
 };
 
 struct RunBudget {

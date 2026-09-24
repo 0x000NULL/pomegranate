@@ -2,7 +2,7 @@
 """Determinism ledger (M7): every speed change must reproduce these state
 hashes bit for bit.
 
-    python3 tools/bench/ledger.py --ps2emu build/release/ps2emu [--record] [--jobs 4]
+    python3 tools/bench/ledger.py --ps2emu build/release/ps2emu [--record] [--jobs 4] [--extra '--jit']
 
 tests/determinism/ledger.txt rows:  <rom file> | <input script or -> | <frames> | <state_hash or ?>
 Without --record, prints ok/FAIL per row and exits 1 on any mismatch. With
@@ -23,6 +23,7 @@ def run_row(args, row):
     cmd = [args.ps2emu, 'run', os.path.join(args.roms, rom), '--frames', frames, '--quiet', '--summary', '-']
     if inp != '-':
         cmd += ['--input', inp]
+    cmd += args.extra.split()
     out = subprocess.run(cmd, capture_output=True, text=True).stdout
     m = re.search(r'^state_hash: ([0-9a-f]+)$', out, re.M)
     c = re.search(r'^last_frame: .* crc ([0-9a-f]+)$', out, re.M)
@@ -35,6 +36,7 @@ def main():
     ap.add_argument('--roms', default='roms')
     ap.add_argument('--record', action='store_true')
     ap.add_argument('--jobs', type=int, default=4)
+    ap.add_argument('--extra', default='', help="extra run flags, e.g. '--jit' or '--gs-threads 4'")
     args = ap.parse_args()
     lines = open(LEDGER, encoding='utf-8').read().splitlines()
     rows = []

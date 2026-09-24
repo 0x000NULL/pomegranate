@@ -56,6 +56,8 @@ int fail(const char* what, const std::string& detail) {
 int cmd_bench(int argc, char** argv) {
     std::string image, input_path, load_state, save_state;
     s64 frames = 600, warmup = 0;
+    bool jit = false;
+    unsigned gs_threads = 0;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--frames" && i + 1 < argc) {
@@ -68,6 +70,12 @@ int cmd_bench(int argc, char** argv) {
             load_state = argv[++i];
         } else if (a == "--save-state" && i + 1 < argc) {
             save_state = argv[++i];
+        } else if (a == "--jit") {
+            jit = true;
+        } else if (a == "--gs-threads" && i + 1 < argc) {
+            s64 n = 0;
+            if (!parse_s64(argv[++i], n) || n > 64) return usage();
+            gs_threads = static_cast<unsigned>(n);
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (image.empty()) {
@@ -92,6 +100,8 @@ int cmd_bench(int argc, char** argv) {
     MachineConfig cfg;
     cfg.region = cli::is_pal(boot.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
     cfg.libc_fio_hook = false;
+    cfg.jit = jit;
+    cfg.gs_threads = gs_threads;
     Machine m(cfg);
     std::unique_ptr<disc::BlockDevice> dev = disc::open_image(image, &err);
     if (!dev || !m.attach_disc(std::move(dev), &err)) return fail(image.c_str(), err);

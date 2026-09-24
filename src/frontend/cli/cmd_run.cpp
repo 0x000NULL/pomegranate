@@ -83,6 +83,8 @@ struct Options {
     s64 dump_every = 1;
     std::string boot_elf;
     std::string wav;
+    bool jit = false;           ///< M7 --jit
+    unsigned gs_threads = 0;    ///< M7 --gs-threads N
 };
 
 int usage() {
@@ -159,6 +161,12 @@ int cmd_run(int argc, char** argv) {
             opt.boot_elf = argv[++i];
         } else if (a == "--wav" && i + 1 < argc) {
             opt.wav = argv[++i];
+        } else if (a == "--jit") {
+            opt.jit = true;
+        } else if (a == "--gs-threads" && i + 1 < argc) {
+            s64 n = 0;
+            if (!parse_s64(argv[++i], n) || n > 64) return usage();
+            opt.gs_threads = static_cast<unsigned>(n);
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (opt.image.empty()) {
@@ -197,6 +205,8 @@ int cmd_run(int argc, char** argv) {
     cfg.stop_on_unimpl = opt.stop_on_unimpl;
     cfg.libc_fio_hook = false;
     cfg.pc_histograms = !opt.summary.empty();
+    cfg.jit = opt.jit;
+    cfg.gs_threads = opt.gs_threads;
     Machine m(cfg);
     if (!opt.image.empty()) {
         std::unique_ptr<disc::BlockDevice> dev = disc::open_image(opt.image, &err);
