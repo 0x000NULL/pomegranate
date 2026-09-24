@@ -1,0 +1,14 @@
+# M7 determinism ledger (tools/bench/ledger.py, `make ledger`): state_hash of
+# a headless `ps2emu run <rom> --frames N [--input F]`. Recorded from the M6
+# code (M6, 7d97ef9 binary) before any M7 change.
+# Every speed change must reproduce every row; change a row only with a
+# DECISIONS entry saying why.
+# rom | input | frames | state_hash
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 600 | 4eed0422e84cfa00
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 1680 | 27150c0e5d02b31e
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 2400 | 046b229d38728d34
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 5550 | 595d9f6e2327b6f4
+Fantavision (USA).iso | - | 600 | d9d912e527c995f4
+Fantavision (USA).iso | - | 1200 | e731325e8e4ee3cf
+God of War II .chd | - | 1800 | 80115f76e93df2ab
+Kingdom Hearts II.chd | - | 1200 | d9475d333996f73f

@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Determinism ledger (M7): every speed change must reproduce these state
+hashes bit for bit.
+
+    python3 tools/bench/ledger.py --ps2emu build/release/ps2emu [--record] [--jobs 4]
+
+tests/determinism/ledger.txt rows:  <rom file> | <input script or -> | <frames> | <state_hash or ?>
+Without --record, prints ok/FAIL per row and exits 1 on any mismatch. With
+--record, rewrites the hashes (only when the change is intended - DECISIONS).
+"""
+import argparse
+import concurrent.futures as cf
+import os
+import re
+import subprocess
+import sys
+
+LEDGER = 'tests/determinism/ledger.txt'
+
+
+def run_row(args, row):
+    rom, inp, frames = row[0], row[1], row[2]
+    cmd = [args.ps2emu, 'run', os.path.join(args.roms, rom), '--frames', frames, '--quiet', '--summary', '-']
+    if inp != '-':
+        cmd += ['--input', inp]
+    out = subprocess.run(cmd, capture_output=True, text=True).stdout
+    m = re.search(r'^state_hash: ([0-9a-f]+)$', out, re.M)
+    c = re.search(r'^last_frame: .* crc ([0-9a-f]+)$', out, re.M)
+    return (m.group(1) if m else 'none'), (c.group(1) if c else 'none')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--ps2emu', required=True)
+    ap.add_argument('--roms', default='roms')
+    ap.add_argument('--record', action='store_true')
+    ap.add_argument('--jobs', type=int, default=4)
+    args = ap.parse_args()
+    lines = open(LEDGER, encoding='utf-8').read().splitlines()
+    rows = []
+    for i, line in enumerate(lines):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        parts = [p.strip() for p in line.split('|')]
+        rows.append((i, parts))
+    with cf.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        results = list(ex.map(lambda r: run_row(args, r[1]), rows))
+    bad = 0
+    for (i, parts), (h, crc) in zip(rows, results):
+        want = parts[3]
+        name = f'{parts[0]} @{parts[2]}'
+        if args.record:
+            parts[3] = h
+            lines[i] = ' | '.join(parts)
+            print(f'{name}: recorded {h} (crc {crc})')
+        elif want == h:
+            print(f'{name}: ok {h}')
+        else:
+            print(f'{name}: FAIL {h}, ledger {want} (crc {crc})')
+            bad += 1
+    if args.record:
+        open(LEDGER, 'w', encoding='utf-8', newline='\n').write('\n'.join(lines) + '\n')
+    print(f'ledger: {len(rows) - bad}/{len(rows)} identical')
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

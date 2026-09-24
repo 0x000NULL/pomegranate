@@ -14,6 +14,7 @@ static int usage() {
         "                          [--summary F|-] [--quiet] [--boot-elf FILE]\n"
         "  ps2emu elf  <file.elf>  [same flags] [--expect F]\n"
         "  ps2emu regress <dir>    [--roms-dir DIR]\n"
+        "  ps2emu bench <image>    [--frames N] [--warmup W] [--input F] [--load-state S] [--save-state S]\n"
 #ifdef PS2EMU_HAVE_SDL
         "  ps2emu play <image>     [--input F] [--record-input F] [--frames N] [--scale N]\n"
         "                          [--mute] [--wav F] [--boot-elf FILE] [--quiet]\n"
@@ -32,6 +33,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(cmd, "run")) return cmd_run(rest, rest_argv);
     if (!std::strcmp(cmd, "elf")) return cmd_elf(rest, rest_argv);
     if (!std::strcmp(cmd, "regress")) return cmd_regress(rest, rest_argv);
+    if (!std::strcmp(cmd, "bench")) return cmd_bench(rest, rest_argv);
 #ifdef PS2EMU_HAVE_SDL
     if (!std::strcmp(cmd, "play")) return cmd_play(rest, rest_argv);
 #endif

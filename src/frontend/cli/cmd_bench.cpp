@@ -1,0 +1,144 @@
+// `ps2emu bench <image>`: wall-clock speed of a headless run (M7).
+//
+//   ps2emu bench <image> [--frames N] [--warmup W] [--input F]
+//                        [--load-state S] [--save-state S] [--pal-rate]
+//
+// Boots like `run`, optionally loads a state, runs W untimed warm-up frames,
+// then times N frames and reports emulated frames per second, % of real
+// time (NTSC 59.94 / PAL 50 fields per second), EE/IOP MIPS, VU1 Mpairs/s
+// and GS Mpixels/s, plus the final state_hash and frame CRC so every speed
+// change can be checked for bit-identical results. --save-state writes the
+// state at the end (tools/bench makes the Disgaea 3D-scene start state this
+// way). Host time is read here, in the frontend only; the Machine never sees
+// it (determinism rule, PS2EMU_PROMPT.md rule 6).
+#include <chrono>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "cli_util.h"
+#include "commands.h"
+#include "common/input.h"
+#include "common/log.h"
+#include "disc/block_device.h"
+#include "machine/machine.h"
+
+using namespace ps2;
+
+namespace {
+
+int usage() {
+    std::fputs(
+        "usage: ps2emu bench <image> [--frames N] [--warmup W] [--input F] [--load-state S]\n"
+        "                    [--save-state S]\n",
+        stderr);
+    return 2;
+}
+
+bool parse_s64(const char* s, s64& out) {
+    char* end = nullptr;
+    const long long v = std::strtoll(s, &end, 0);
+    if (!end || *end != '\0' || end == s || v < 0) return false;
+    out = static_cast<s64>(v);
+    return true;
+}
+
+int fail(const char* what, const std::string& detail) {
+    std::fprintf(stderr, "ps2emu bench: %s%s%s\n", what, detail.empty() ? "" : ": ", detail.c_str());
+    return 7;
+}
+
+}  // namespace
+
+int cmd_bench(int argc, char** argv) {
+    std::string image, input_path, load_state, save_state;
+    s64 frames = 600, warmup = 0;
+    for (int i = 0; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--frames" && i + 1 < argc) {
+            if (!parse_s64(argv[++i], frames) || frames == 0) return usage();
+        } else if (a == "--warmup" && i + 1 < argc) {
+            if (!parse_s64(argv[++i], warmup)) return usage();
+        } else if (a == "--input" && i + 1 < argc) {
+            input_path = argv[++i];
+        } else if (a == "--load-state" && i + 1 < argc) {
+            load_state = argv[++i];
+        } else if (a == "--save-state" && i + 1 < argc) {
+            save_state = argv[++i];
+        } else if (!a.empty() && a[0] == '-') {
+            return usage();
+        } else if (image.empty()) {
+            image = a;
+        } else {
+            return usage();
+        }
+    }
+    if (image.empty()) return usage();
+
+    cli::Boot boot;
+    std::string err;
+    if (!cli::boot_from_image(image, true, boot, &err)) return fail(image.c_str(), err);
+    input::InputScript script;
+    if (!input_path.empty()) {
+        std::vector<u8> text;
+        if (!cli::read_whole_file(input_path, text)) return fail("cannot read", input_path);
+        if (!script.parse(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), &err))
+            return fail(input_path.c_str(), err);
+    }
+
+    MachineConfig cfg;
+    cfg.region = cli::is_pal(boot.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
+    cfg.libc_fio_hook = false;
+    Machine m(cfg);
+    std::unique_ptr<disc::BlockDevice> dev = disc::open_image(image, &err);
+    if (!dev || !m.attach_disc(std::move(dev), &err)) return fail(image.c_str(), err);
+    if (!m.load_elf(boot.elf, boot.boot2, &err)) return fail(boot.boot2.c_str(), err);
+    if (!load_state.empty()) {
+        std::vector<u8> st;
+        if (!cli::read_whole_file(load_state, st)) return fail("cannot read state", load_state);
+        if (!m.load_state(st, &err)) return fail(load_state.c_str(), err);
+    }
+    if (!input_path.empty()) m.set_input(&script);
+
+    if (warmup > 0) {
+        RunBudget w;
+        w.frames = warmup;
+        m.run(w);
+    }
+
+    const u64 f0 = m.frames(), ee0 = m.core().s.instructions, iop0 = m.iop_core().s.instructions;
+    const u64 vu0 = m.vu(1).pairs(), px0 = m.raster().stats.pixels;
+    RunBudget b;
+    b.frames = frames;
+    const auto t0 = std::chrono::steady_clock::now();
+    const RunResult r = m.run(b);
+    const auto t1 = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(t1 - t0).count();
+
+    const u64 df = m.frames() - f0;
+    const double rate = cfg.region == ee::Region::Pal ? 50.0 : 59.94;
+    const double fps = secs > 0 ? static_cast<double>(df) / secs : 0.0;
+    auto per_s = [&](u64 d) { return secs > 0 ? static_cast<double>(d) / secs / 1e6 : 0.0; };
+
+    if (!save_state.empty()) {
+        std::vector<u8> st;
+        if (!m.save_state(st, &err) || !cli::write_whole_file(save_state, st.data(), st.size()))
+            return fail("cannot write state", save_state);
+    }
+
+    std::printf("bench: %s\n", boot.boot_id.empty() ? image.c_str() : boot.boot_id.c_str());
+    std::printf("frames: %" PRIu64 " (to %" PRIu64 ", stop %s)\n", df, m.frames(), stop_reason_name(r.reason));
+    std::printf("seconds: %.3f\n", secs);
+    std::printf("fps: %.2f\n", fps);
+    std::printf("speed: %.1f%%\n", fps / rate * 100.0);
+    std::printf("ee_mips: %.1f\n", per_s(m.core().s.instructions - ee0));
+    std::printf("iop_mips: %.1f\n", per_s(m.iop_core().s.instructions - iop0));
+    std::printf("vu1_mpairs: %.2f\n", per_s(m.vu(1).pairs() - vu0));
+    std::printf("gs_mpixels: %.2f\n", per_s(m.raster().stats.pixels - px0));
+    std::printf("state_hash: %016" PRIx64 "\n", m.state_hash());
+    std::printf("last_frame: %" PRIu64 " crc %08x\n", m.last_frame_index(), m.last_frame().crc());
+    return 0;
+}

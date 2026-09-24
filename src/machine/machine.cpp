@@ -380,8 +380,10 @@ std::string Machine::elf_sha256_hex() const {
 // --- run loop -------------------------------------------------------------------------
 
 void Machine::PcHist::add(u32 v) {
-    u32 i = (v >> 2) * 2654435761u % kSlots;
-    for (unsigned probe = 0; probe < kSlots; ++probe, i = (i + 1) % kSlots) {
+    // kSlots is a power of two; a full table drops new PCs after 64 probes.
+    static_assert((kSlots & (kSlots - 1)) == 0);
+    u32 i = ((v >> 2) * 2654435761u) & (kSlots - 1);
+    for (unsigned probe = 0; probe < 64; ++probe, i = (i + 1) & (kSlots - 1)) {
         if (n[i] == 0) {
             pc[i] = v;
             n[i] = 1;
@@ -465,12 +467,12 @@ RunResult Machine::run(const RunBudget& budget) {
             continue;
         }
         const ee::StopReason sr = core_.run_to(target);
-        if (!core_.s.idle) {
+        if (cfg_.pc_histograms && !core_.s.idle) {
             ee_hist_.add(core_.s.pc);
             ee_ra_hist_.add(static_cast<u32>(core_.s.gpr[31].d[0]));
         }
         run_iop_to(core_.s.cycles);
-        if (!iop_core_.s.idle) iop_hist_.add(iop_core_.s.pc);
+        if (cfg_.pc_histograms && !iop_core_.s.idle) iop_hist_.add(iop_core_.s.pc);
         vu_host_.sync(core_.s.cycles);
         spu2_.run_to(core_.s.cycles);
         sched_.advance_to(core_.s.cycles);

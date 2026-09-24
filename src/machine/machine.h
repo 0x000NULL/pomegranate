@@ -70,6 +70,11 @@ struct MachineConfig {
     /// Scan the loaded ELF for the ps2sdk libc fioWrite prologue and
     /// intercept it (ps2autotests print path). `ps2emu elf` only.
     bool libc_fio_hook = true;
+    /// M7: sample the EE/IOP hot-PC and EE $ra histograms at every slice end
+    /// (the run summary's ee_hot_pcs / ee_hot_ra / iop_hot_pcs lines). A
+    /// diagnostic only - never saved, never affects emulation - and off by
+    /// default so `bench` and the tests don't pay for it.
+    bool pc_histograms = false;
 };
 
 struct RunBudget {

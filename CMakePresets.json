@@ -3,15 +3,16 @@
   "configurePresets": [
     {
       "name": "release",
-      "displayName": "Release (gcc -O2)",
+      "displayName": "Release (gcc -O3 + LTO; M7)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "gcc",
         "CMAKE_CXX_COMPILER": "g++",
-        "CMAKE_C_FLAGS_RELEASE": "-O2 -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG",
+        "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON",
         "CMAKE_C_COMPILER_LAUNCHER": "ccache",
         "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"
       }
@@ -35,15 +36,32 @@
       }
     },
     {
+      "name": "profile",
+      "displayName": "Profile (gcc -O2 -pg, frame pointers; M7 gprof)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/profile",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_C_FLAGS_RELEASE": "-O2 -DNDEBUG -g -pg -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG -g -pg -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-pg",
+        "CMAKE_C_COMPILER_LAUNCHER": "ccache",
+        "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"
+      }
+    },
+    {
       "name": "win",
-      "displayName": "Windows x64 (mingw-w64 cross, -O2, SDL2 window)",
+      "displayName": "Windows x64 (mingw-w64 cross, -O3 + LTO, SDL2 window)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/win",
       "toolchainFile": "${sourceDir}/cmake/mingw-w64.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_FLAGS_RELEASE": "-O2 -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG",
+        "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON",
         "CMAKE_C_COMPILER_LAUNCHER": "ccache",
         "CMAKE_CXX_COMPILER_LAUNCHER": "ccache",
         "PS2EMU_SDL": "ON"
@@ -53,6 +71,7 @@
   "buildPresets": [
     { "name": "release", "configurePreset": "release" },
     { "name": "check", "configurePreset": "check" },
+    { "name": "profile", "configurePreset": "profile" },
     { "name": "win", "configurePreset": "win" }
   ]
 }

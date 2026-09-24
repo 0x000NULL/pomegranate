@@ -196,6 +196,7 @@ int cmd_run(int argc, char** argv) {
     cfg.region = cli::is_pal(boot.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
     cfg.stop_on_unimpl = opt.stop_on_unimpl;
     cfg.libc_fio_hook = false;
+    cfg.pc_histograms = !opt.summary.empty();
     Machine m(cfg);
     if (!opt.image.empty()) {
         std::unique_ptr<disc::BlockDevice> dev = disc::open_image(opt.image, &err);
