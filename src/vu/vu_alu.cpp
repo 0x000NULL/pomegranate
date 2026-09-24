@@ -33,19 +33,40 @@ constexpr bool is_zero_after_flush(u32 x) { return ((x >> 23) & 0xFFu) == 0u; }
 Vec4 rot_yzx(const Vec4& v) { return Vec4{{v.c[1], v.c[2], v.c[0], v.c[3]}}; }
 Vec4 rot_zxy(const Vec4& v) { return Vec4{{v.c[2], v.c[0], v.c[1], v.c[3]}}; }
 
-/// Applies a per-lane ps2f op to the selected lanes, writes fd and the flags.
+/// ps2f Z/S/U/O (bits 0..3) of one lane -> its MAC bits for lane x (Z at
+/// 3, S at 7, U at 11, O at 15); shift right by c for lane c.
+constexpr u32 mac_bits_x(u32 f) {
+    return ((f & 1u) << 3) | ((f & 2u) << 6) | ((f & 4u) << 9) | ((f & 8u) << 12);
+}
+static_assert(mac_bits_x(Flag::Z) == mac::z_bit(0) && mac_bits_x(Flag::S) == mac::s_bit(0) &&
+              mac_bits_x(Flag::U) == mac::u_bit(0) && mac_bits_x(Flag::O) == mac::o_bit(0));
+// The ps2f Z/S/U/O bits are the status register's current bits 0..3.
+static_assert(u32{Flag::Z} == stat::Z && u32{Flag::S} == stat::S && u32{Flag::U} == stat::U &&
+              u32{Flag::O} == stat::O);
+
+/// Applies a per-lane ps2f op to the selected lanes, writes fd and the flags
+/// (the same effect as write_vf + update_mac_status, with the MAC and status
+/// bits gathered in the lane loop).
 template <class Op>
-void fmac_apply(VuRegs& r, unsigned fd, unsigned dest, Op op) {
-    Vec4 out{};
-    u8 flags[4] = {0, 0, 0, 0};
+inline void fmac_apply(VuRegs& r, unsigned fd, unsigned dest, Op op) {
+    u32 out[4] = {0, 0, 0, 0};
+    u32 mac = 0;
+    u32 cur = 0;
     for (unsigned c = 0; c < 4; ++c) {
         if (!dest_has(dest, c)) continue;
         const Result res = op(c);
-        out.c[c] = res.v;
-        flags[c] = res.flags;
+        out[c] = res.v.bits;
+        const u32 f = res.flags & 0xFu;
+        cur |= f;
+        mac |= mac_bits_x(f) >> c;
     }
-    write_vf(r, fd, out, dest);
-    update_mac_status(r, flags, dest);
+    if (fd != 0) {
+        u128& dst = (fd == kAcc) ? r.acc : r.vf[fd & 31u];
+        for (unsigned c = 0; c < 4; ++c)
+            if (dest_has(dest, c)) dst.w[c] = out[c];
+    }
+    r.mac = mac;
+    r.status = (r.status & ~(stat::Z | stat::S | stat::U | stat::O)) | cur | (cur << 6);
 }
 
 /// FDIV status update: current I/D (bits 4..5) replaced, sticky IS/DS
@@ -60,59 +81,9 @@ void fdiv_commit(VuRegs& r, const Result& res) {
 
 }  // namespace
 
-// --- register access -----------------------------------------------------------
-
-Vec4 read_vf(const VuRegs& r, unsigned n) {
-    if (n == 0) return Vec4{{ps2float{0}, ps2float{0}, ps2float{0}, ps2float{kVf0W}}};
-    const u128& v = r.vf[n & 31u];
-    return Vec4{{ps2float{v.w[0]}, ps2float{v.w[1]}, ps2float{v.w[2]}, ps2float{v.w[3]}}};
-}
-
-Vec4 read_acc(const VuRegs& r) {
-    return Vec4{{ps2float{r.acc.w[0]}, ps2float{r.acc.w[1]}, ps2float{r.acc.w[2]}, ps2float{r.acc.w[3]}}};
-}
-
-void write_vf(VuRegs& r, unsigned fd, const Vec4& v, unsigned dest) {
-    if (fd == 0) return;
-    u128& dst = (fd == kAcc) ? r.acc : r.vf[fd & 31u];
-    for (unsigned c = 0; c < 4; ++c)
-        if (dest_has(dest, c)) dst.w[c] = v.c[c].bits;
-}
-
-Vec4 broadcast(const Vec4& v, unsigned bc) {
-    const ps2float s = v.c[bc & 3u];
-    return Vec4{{s, s, s, s}};
-}
-
-Vec4 broadcast(const Vec4& v, Bc bc) { return broadcast(v, static_cast<unsigned>(bc)); }
-
-Vec4 splat(u32 bits) {
-    const ps2float s{bits};
-    return Vec4{{s, s, s, s}};
-}
-
 // --- scalar rules shared with the EE FPU ------------------------------------
-
-/// Z and S describe the final sum; U is carried over from the product (a
-/// flushed product is an underflow the MAC flags should report even when
-/// the sum is not); a product's Z/S never leak into the sum's flags.
-Result fmadd(ps2float acc, ps2float a, ps2float b) {
-    const Result m = ps2f::mul(a, b);
-    if (m.flags & Flag::O) return m;
-    const Result s = ps2f::add(acc, m.v);
-    return Result{s.v, static_cast<u8>(s.flags | (m.flags & Flag::U))};
-}
-
-Result fmsub(ps2float acc, ps2float a, ps2float b) {
-    const Result m = ps2f::mul(a, b);
-    if (m.flags & Flag::O) {
-        const ps2float neg{m.v.bits ^ ps2f::kSignBit};
-        const u8 flags = static_cast<u8>(Flag::O | ((neg.bits & ps2f::kSignBit) ? Flag::S : 0));
-        return Result{neg, flags};
-    }
-    const Result s = ps2f::sub(acc, m.v);
-    return Result{s.v, static_cast<u8>(s.flags | (m.flags & Flag::U))};
-}
+// (read_vf / write_vf / broadcast / splat and fmadd / fmsub are inline in
+// the header.)
 
 u32 fmax_bits(u32 a, u32 b) { return minmax_key(a) >= minmax_key(b) ? a : b; }
 u32 fmin_bits(u32 a, u32 b) { return minmax_key(a) <= minmax_key(b) ? a : b; }
@@ -253,11 +224,9 @@ void update_mac_status(VuRegs& r, const u8 lane_flags[4], unsigned dest) {
     u32 cur = 0;
     for (unsigned c = 0; c < 4; ++c) {
         if (!dest_has(dest, c)) continue;
-        const u8 f = lane_flags[c];
-        if (f & Flag::Z) { mac |= mac::z_bit(c); cur |= stat::Z; }
-        if (f & Flag::S) { mac |= mac::s_bit(c); cur |= stat::S; }
-        if (f & Flag::U) { mac |= mac::u_bit(c); cur |= stat::U; }
-        if (f & Flag::O) { mac |= mac::o_bit(c); cur |= stat::O; }
+        const u32 f = lane_flags[c] & 0xFu;  // Z/S/U/O
+        cur |= f;
+        mac |= mac_bits_x(f) >> c;
     }
     r.mac = mac;
     r.status = (r.status & ~(stat::Z | stat::S | stat::U | stat::O)) | cur | (cur << 6);

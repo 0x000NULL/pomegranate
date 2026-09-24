@@ -60,6 +60,12 @@
 //     sign rule (sign(a) xor sign(b)) since sqrt(+-0) == +-0 makes the b==0
 //     rsqrt case reduce to a divide-by-signed-zero; the spec does not spell
 //     out that sign rule explicitly, so this is the documented resolution.
+//   - M7 speed: add/sub/mul are inline 64-bit fast paths in this header
+//     (add falls back to the 128-bit general core only for exponent gaps
+//     above 39), div divides in 64 bits. Results and flags are identical
+//     to the M6 implementation for every input; tests/unit/
+//     ps2float_diff_test.cpp keeps that implementation frozen and compares
+//     both over edge-case classes and random operands.
 //   - Host `float`/`double` are used only as scratch inside these
 //     functions; guest state is always the `ps2float` POD.
 #pragma once
@@ -173,11 +179,96 @@ constexpr s32 ftoi(ps2float x, unsigned shift) {
 /// and goes through the same narrowing step as the arithmetic ops.
 ps2float itof(s32 i, unsigned shift);
 
-/// Sanitizes inputs, adds in host double precision, narrows to float under
-/// RZ. See the file header comment for the full rationale.
-Result add(ps2float a, ps2float b);
-Result sub(ps2float a, ps2float b);
-Result mul(ps2float a, ps2float b);
+namespace detail {
+/// The general add core (128-bit, 64 guard bits; see the file header) on raw
+/// bits, `b` already carrying the operand sign the add should use (sub
+/// passes b with its sign flipped). Out of line: add() below handles the
+/// common cases itself and hands this only exponent gaps above 39.
+Result add_general(u32 a, u32 b);
+
+/// Fast add on raw bits (M7, lane F). Same results and flags as
+/// add_general for every input, proved by tests/unit/ps2float_diff_test.cpp
+/// against the frozen pre-M7 implementation:
+///   - operands ordered by raw magnitude (x >= y): the result sign is x's
+///     (add_general takes the sign of the larger aligned mantissa, the same
+///     thing), and x's exponent is the larger one. A denormal encoding
+///     orders below every normal, so y is the one that reads as zero.
+///   - both exponent fields 0: +0 unless both are -0 (Z).
+///   - y reads as zero: x's bits unchanged (normalize() of an already-normal
+///     value is the value itself).
+///   - exponent gap <= 39: the 64-guard-bit sum of add_general scaled down
+///     by 2^25 still holds every bit exactly (X = mx << 39 < 2^63, Y = my <<
+///     (39 - gap)), and truncation depends only on the value, so a 64-bit
+///     sum / difference (never negative, x being the larger) gives the same
+///     24 result bits. Gaps above 39 with a nonzero y go to add_general.
+///   - the sum is normalized by shifting its top bit to bit 63 and keeping
+///     bits 63..40: the same bits as normalize()'s right or left shift.
+constexpr Result add_bits(u32 a, u32 b) {
+    constexpr u32 kMag = 0x7FFFFFFFu;
+    const bool swap = (a & kMag) < (b & kMag);
+    const u32 x = swap ? b : a;
+    const u32 y = swap ? a : b;
+    const u32 ex = (x >> 23) & 0xFFu;
+    const u32 ey = (y >> 23) & 0xFFu;
+    const u32 sign = x & kSignBit;
+    const u8 sflag = static_cast<u8>(sign ? Flag::S : 0);
+    if (ex == 0u) {  // |y| <= |x| < 2^-126: both read as zero
+        const u32 s = a & b & kSignBit;
+        return Result{ps2float{s}, static_cast<u8>(Flag::Z | (s ? Flag::S : 0))};
+    }
+    const u32 gap = ex - ey;
+    const u64 X = static_cast<u64>((x & 0x7FFFFFu) | 0x800000u) << 39;
+    u64 Y = 0;
+    if (gap <= 39u) {
+        const u32 my = ey ? ((y & 0x7FFFFFu) | 0x800000u) : 0u;
+        Y = static_cast<u64>(my) << (39u - gap);
+    } else if (ey != 0u) {
+        return add_general(a, b);
+    }
+    // Opposite signs: X - Y (>= 0); same signs: X + Y (< 2^64).
+    const u64 neg = u64{0} - static_cast<u64>((x ^ y) >> 31);
+    const u64 R = X + ((Y ^ neg) - neg);
+    if (R == 0u) return Result{ps2float{0u}, static_cast<u8>(Flag::Z)};
+    // value = R * 2^(ex - 127 - 39 - 23); top bit 63 - lz -> biased exponent ex + 1 - lz.
+    const int lz = std::countl_zero(R);
+    const s32 biased = static_cast<s32>(ex) + 1 - lz;
+    if (static_cast<u32>(biased - 1) >= 255u) {
+        if (biased >= 256) return Result{ps2float{sign | kMaxPos}, static_cast<u8>(Flag::O | sflag)};
+        return Result{ps2float{sign}, static_cast<u8>(Flag::U | Flag::Z | sflag)};
+    }
+    const u32 m = static_cast<u32>((R << lz) >> 40) & 0x7FFFFFu;
+    return Result{ps2float{sign | (static_cast<u32>(biased) << 23) | m}, sflag};
+}
+
+/// Multiply on raw bits: the 48-bit mantissa product fits a u64, its top
+/// bit is 46 or 47, so the exponent and the truncated mantissa come out
+/// directly (identical to normalize() of the same product).
+constexpr Result mul_bits(u32 a, u32 b) {
+    const u32 ea = (a >> 23) & 0xFFu;
+    const u32 eb = (b >> 23) & 0xFFu;
+    const u32 sign = (a ^ b) & kSignBit;
+    const u8 sflag = static_cast<u8>(sign ? Flag::S : 0);
+    if (ea == 0u || eb == 0u) return Result{ps2float{sign}, static_cast<u8>(Flag::Z | sflag)};
+    const u64 P = static_cast<u64>((a & 0x7FFFFFu) | 0x800000u) * ((b & 0x7FFFFFu) | 0x800000u);
+    const u32 hi = static_cast<u32>(P >> 47);
+    const s32 biased = static_cast<s32>(ea + eb + hi) - 127;
+    if (static_cast<u32>(biased - 1) >= 255u) {
+        if (biased >= 256) return Result{ps2float{sign | kMaxPos}, static_cast<u8>(Flag::O | sflag)};
+        return Result{ps2float{sign}, static_cast<u8>(Flag::U | Flag::Z | sflag)};
+    }
+    const u32 m = static_cast<u32>(P >> (23u + hi)) & 0x7FFFFFu;
+    return Result{ps2float{sign | (static_cast<u32>(biased) << 23) | m}, sflag};
+}
+}  // namespace detail
+
+/// Sanitizes inputs (exponent field 0 reads as a signed zero), adds exactly
+/// and truncates toward zero. See the file header comment for the rules.
+/// Inline fast paths (detail::add_bits / mul_bits) so every caller -- COP1,
+/// the COP2 macro ops, the VU interpreters -- gets them without a call.
+inline Result add(ps2float a, ps2float b) { return detail::add_bits(a.bits, b.bits); }
+/// a + (-b): exactly add with b's sign flipped (sanitize keeps the sign).
+inline Result sub(ps2float a, ps2float b) { return detail::add_bits(a.bits, b.bits ^ kSignBit); }
+inline Result mul(ps2float a, ps2float b) { return detail::mul_bits(a.bits, b.bits); }
 /// b == 0 && a != 0 -> D flag, result +-MAX, sign = sign(a) xor sign(b).
 /// a == 0 && b == 0 -> I flag, result +-MAX, same sign rule.
 Result div(ps2float a, ps2float b);

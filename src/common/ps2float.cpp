@@ -130,22 +130,10 @@ constexpr Result add_core(Unpacked a, Unpacked b, bool negate_b) {
 
 }  // namespace detail
 
-Result add(ps2float a, ps2float b) {
-    return detail::add_core(detail::unpack(sanitize(a)), detail::unpack(sanitize(b)), false);
-}
-
-Result sub(ps2float a, ps2float b) {
-    return detail::add_core(detail::unpack(sanitize(a)), detail::unpack(sanitize(b)), true);
-}
-
-Result mul(ps2float a, ps2float b) {
-    const auto ua = detail::unpack(sanitize(a));
-    const auto ub = detail::unpack(sanitize(b));
-    const bool neg = ua.neg != ub.neg;
-    if (detail::is_zero(ua) || detail::is_zero(ub)) return detail::zero_result(neg, 0);
-    // (ma * 2^(ea-127-23)) * (mb * 2^(eb-127-23)) = (ma*mb) * 2^(ea+eb-254-23-23)
-    const detail::u128i R = detail::u128i{ua.mant} * ub.mant;
-    return detail::normalize(neg, R, static_cast<s64>(ua.exp) + ub.exp - 254 - 23);
+// add / sub / mul are inline in the header (fast paths); this is the general
+// add core they fall back to.
+Result detail::add_general(u32 a, u32 b) {
+    return add_core(unpack(sanitize(ps2float{a})), unpack(sanitize(ps2float{b})), false);
 }
 
 Result div(ps2float a, ps2float b) {
@@ -157,11 +145,14 @@ Result div(ps2float a, ps2float b) {
         return Result{ps2float{neg ? kMaxNeg : kMaxPos}, f};
     }
     if (detail::is_zero(ua)) return detail::zero_result(neg, 0);
-    // (ma / mb) * 2^(ea-eb): integer division of ma<<64 by mb floors, and a
+    // (ma / mb) * 2^(ea-eb): integer division of ma<<39 by mb floors, and a
     // floor followed by the truncating shift in normalize() equals the floor
-    // of the exact quotient, so the result is the exact truncation.
-    const detail::u128i R = (detail::u128i{ua.mant} << 64) / ub.mant;
-    return detail::normalize(neg, R, static_cast<s64>(ua.exp) - ub.exp - 64 + 23);
+    // of the exact quotient, so the result is the exact truncation. The
+    // quotient exceeds 2^38, so normalize() always shifts it right. (Until
+    // M7 this scaled by 2^64 in 128 bits: same result, proved by
+    // tests/unit/ps2float_diff_test.cpp, without the 128-bit divide.)
+    const u64 R = (u64{ua.mant} << 39) / ub.mant;
+    return detail::normalize(neg, R, static_cast<s64>(ua.exp) - ub.exp - 39 + 23);
 }
 
 Result sqrt(ps2float a) {

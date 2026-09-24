@@ -60,25 +60,61 @@ constexpr bool dest_has(unsigned dest, unsigned c) { return ((dest >> (3u - c)) 
 
 // --- register access ----------------------------------------------------------
 
+// (Inline: these run around every FMAC op of the COP2 macro path and the VU
+// interpreters, M7.)
+
 /// vf[n]; vf0 reads the constant (0, 0, 0, 1.0) whatever the array holds.
-Vec4 read_vf(const VuRegs& r, unsigned n);
-Vec4 read_acc(const VuRegs& r);
+inline Vec4 read_vf(const VuRegs& r, unsigned n) {
+    if (n == 0) return Vec4{{ps2float{0}, ps2float{0}, ps2float{0}, ps2float{kVf0W}}};
+    const u128& v = r.vf[n & 31u];
+    return Vec4{{ps2float{v.w[0]}, ps2float{v.w[1]}, ps2float{v.w[2]}, ps2float{v.w[3]}}};
+}
+inline Vec4 read_acc(const VuRegs& r) {
+    return Vec4{{ps2float{r.acc.w[0]}, ps2float{r.acc.w[1]}, ps2float{r.acc.w[2]}, ps2float{r.acc.w[3]}}};
+}
 /// Writes the lanes selected by `dest` of vf[fd] (fd == kAcc: the
 /// accumulator). fd == 0 is ignored.
-void write_vf(VuRegs& r, unsigned fd, const Vec4& v, unsigned dest);
+inline void write_vf(VuRegs& r, unsigned fd, const Vec4& v, unsigned dest) {
+    if (fd == 0) return;
+    u128& dst = (fd == kAcc) ? r.acc : r.vf[fd & 31u];
+    for (unsigned c = 0; c < 4; ++c)
+        if (dest_has(dest, c)) dst.w[c] = v.c[c].bits;
+}
 /// All four lanes = v.c[bc] (the "bc" instruction forms).
-Vec4 broadcast(const Vec4& v, Bc bc);
-Vec4 broadcast(const Vec4& v, unsigned bc);
+inline Vec4 broadcast(const Vec4& v, unsigned bc) {
+    const ps2float s = v.c[bc & 3u];
+    return Vec4{{s, s, s, s}};
+}
+inline Vec4 broadcast(const Vec4& v, Bc bc) { return broadcast(v, static_cast<unsigned>(bc)); }
 /// All four lanes = the same bit pattern (the Q / I forms).
-Vec4 splat(u32 bits);
+inline Vec4 splat(u32 bits) {
+    const ps2float s{bits};
+    return Vec4{{s, s, s, s}};
+}
 
 // --- scalar rules shared with the EE FPU ------------------------------------
 
 /// acc + a * b with the product truncated first; an overflowing product
-/// dominates (see the header comment).
-ps2f::Result fmadd(ps2float acc, ps2float a, ps2float b);
-/// acc - a * b, same rules.
-ps2f::Result fmsub(ps2float acc, ps2float a, ps2float b);
+/// dominates (see the header comment). Z and S describe the final sum; U
+/// is carried over from the product (a flushed product is an underflow
+/// the MAC flags should report even when the sum is not); a product's Z/S
+/// never leak into the sum's flags.
+inline ps2f::Result fmadd(ps2float acc, ps2float a, ps2float b) {
+    const ps2f::Result m = ps2f::mul(a, b);
+    if (m.flags & ps2f::O) return m;
+    const ps2f::Result s = ps2f::add(acc, m.v);
+    return ps2f::Result{s.v, static_cast<u8>(s.flags | (m.flags & ps2f::U))};
+}
+/// acc - a * b, same rules (an overflowing product gives -product).
+inline ps2f::Result fmsub(ps2float acc, ps2float a, ps2float b) {
+    const ps2f::Result m = ps2f::mul(a, b);
+    if (m.flags & ps2f::O) {
+        const u32 neg = m.v.bits ^ ps2f::kSignBit;
+        return ps2f::Result{ps2float{neg}, static_cast<u8>(ps2f::O | ((neg & ps2f::kSignBit) ? ps2f::S : 0))};
+    }
+    const ps2f::Result s = ps2f::sub(acc, m.v);
+    return ps2f::Result{s.v, static_cast<u8>(s.flags | (m.flags & ps2f::U))};
+}
 /// MAX/MIN on raw bits: sign-magnitude order, -0 < +0, result unsanitized.
 u32 fmax_bits(u32 a, u32 b);
 u32 fmin_bits(u32 a, u32 b);
