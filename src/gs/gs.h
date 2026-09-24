@@ -58,6 +58,7 @@ class Intc;
 namespace ps2::gs {
 
 class Rasterizer;
+class GsThread;
 
 class Gs final : public MmioHandler {
 public:
@@ -66,6 +67,12 @@ public:
     static constexpr u64 kCsrRevId = 0x551Bull << 16;
 
     Gs(GsMemory& mem, Rasterizer& raster, ee::Intc& intc);
+
+    /// M7 (lane T): hand the work that touches GS memory (draws, transfers,
+    /// copies, CLUT loads) to a GS thread instead of doing it here; every
+    /// register stays on this side (gs_thread.h). nullptr = synchronous.
+    /// Construction-time wiring, not saved.
+    void set_async(GsThread* t) { async_ = t; }
 
     void reset();  ///< power-on: general + privileged registers, queue, transfer
 
@@ -121,6 +128,7 @@ private:
     GsMemory& mem_;
     Rasterizer& raster_;
     ee::Intc& intc_;
+    GsThread* async_ = nullptr;
     GsRegs regs_;
     GsPriv priv_;
     GsMemory::Trx trx_;

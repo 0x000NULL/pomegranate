@@ -19,6 +19,7 @@
 // between their two corners; the right and bottom edges are exclusive.
 #pragma once
 #include "common/types.h"
+#include "gs/gs_mem.h"
 #include "gs/gs_state.h"
 
 namespace ps2 {
@@ -27,7 +28,9 @@ class Stream;
 
 namespace ps2::gs {
 
-class GsMemory;
+namespace detail {
+struct State;
+}
 
 /// Cumulative drawing counters (never reset by the GS; the Machine takes
 /// per-frame deltas). Indexed by prim_type POINT/LINE/TRIANGLE/SPRITE.
@@ -37,13 +40,44 @@ struct RasterStats {
     u64 texels = 0;   ///< texture fetches
 };
 
+/// The pixel rows one raster worker draws (M7 lane T): rows y with
+/// ((y >> shift) % n) == k, i.e. blocks of 2^shift rows dealt round-robin to
+/// n workers. n == 1 is every row. Rows never interact inside a prim, so a
+/// prim drawn by n workers with k = 0..n-1 writes exactly what one pass does.
+struct RowSel {
+    u32 shift = 0, n = 1, k = 0;
+    bool owns(s64 y) const { return n == 1 || static_cast<u32>((static_cast<u64>(y) >> shift) % n) == k; }
+    /// The first owned row after `y` (y itself not owned; y >= 0).
+    s64 next_owned(s64 y) const {
+        const u64 b = static_cast<u64>(y) >> shift;
+        const u64 add = (k + n - b % n) % n;
+        return static_cast<s64>((b + (add ? add : n)) << shift);
+    }
+    /// True if some row in [y0, y1] is owned.
+    bool any(s64 y0, s64 y1) const { return y0 <= y1 && (owns(y0) || next_owned(y0) <= y1); }
+};
+
 class Rasterizer {
 public:
     virtual ~Rasterizer();
     /// Draws `p` with `regs` (the context from p.ctx(), plus the global
     /// registers TEXA, FOGCOL, DIMX, DTHE, COLCLAMP, PABE, SCANMSK).
     /// Virtual so GS front-end tests can record prims with a fake.
+    /// = stats.prims[type]++, precheck(), then draw_rows() of every row.
     virtual void draw(const Prim& p, const GsRegs& regs, GsMemory& mem);
+
+    /// The guest-error counters and one-time logs of a prim (invalid
+    /// FRAME.PSM: false, the prim draws nothing; invalid TEX0.PSM: counted,
+    /// texels read 0). Split out so the GS thread's emulation side counts
+    /// them at the moment the prim is kicked (g_counters is not shared).
+    static bool precheck(const Prim& p, const GsRegs& regs);
+    /// The pixels of a prepared prim (detail::decode_state, XYOFFSET, the
+    /// decoded CLUT when TexKind::Clut) in the rows `rows` selects: pixel and
+    /// texel counts go to `stats`, cross-format reads to `xlog` (nullptr: to
+    /// GsMemory at once). Touches nothing else, so workers with disjoint
+    /// rows may run it on one prim at the same time.
+    static void draw_rows(const Prim& p, const detail::State& st, s64 ofx, s64 ofy, const u32* clut, GsMemory& mem,
+                          const RowSel& rows, RasterStats& stats, GsMemory::CrossLog* xlog);
 
     RasterStats stats;
 

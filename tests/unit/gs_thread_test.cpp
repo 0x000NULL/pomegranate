@@ -1,0 +1,338 @@
+// GS threading (M7 lane T, gs_thread.h): the GS thread + N raster workers
+// must leave GS memory, page classes, the CLUT, the cross-format counters
+// and every RasterStats counter exactly as the synchronous GS does, for any
+// N. Two drivers:
+//   * random register streams (draws with random contexts over overlapping
+//     frame / Z / texture pages, CLUT loads, host->local transfers in random
+//     chunks, local->local copies) fed to a synchronous Gs and to threaded
+//     ones with N = 1, 2, 4, 8, compared after each sync, repeatedly;
+//   * the GS golden programs (tests/golden/ENABLED) on a Machine with
+//     gs_threads 1, 2, 4, 8 against gs_threads 0: output, frame CRC, the
+//     non-black frame count, raster statistics and state_hash.
+// Run under TSan as well (DECISIONS #67): the workers share GS memory.
+#define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
+#include <doctest.h>
+
+#include <algorithm>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "common/counters.h"
+#include "common/savestate.h"
+#include "ee/ee_intc.h"
+#include "ee/ee_regs.h"
+#include "gs/gs.h"
+#include "gs/gs_mem.h"
+#include "gs/gs_raster.h"
+#include "gs/gs_thread.h"
+#include "machine/machine.h"
+#include "support/mips_bin.h"
+
+using namespace ps2;
+using namespace ps2::gs;
+
+namespace {
+
+namespace RG = ::ps2::ee::gs::reg;
+
+struct Rng {
+    u64 s;
+    u32 next() {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        return static_cast<u32>(s >> 33);
+    }
+    u32 below(u32 n) { return next() % n; }
+    bool chance(u32 pct) { return below(100) < pct; }
+    template <size_t N>
+    u32 pick(const u32 (&a)[N]) { return a[below(N)]; }
+};
+
+constexpr u32 kFramePsm[] = {psm::CT32, psm::CT32, psm::CT32, psm::CT24, psm::CT16, psm::CT16S, psm::Z32, 0x05u};
+constexpr u32 kZPsm[] = {0u, 1u, 2u, 0xAu, 3u};  // ZBUF.PSM field: Z32, Z24, Z16, Z16S, invalid
+constexpr u32 kTexPsm[] = {psm::CT32, psm::CT24, psm::CT16, psm::CT16S, psm::T8,  psm::T8,
+                           psm::T4,   psm::T4,   psm::T8H,  psm::T4HL,  psm::T4HH, psm::Z32};
+constexpr u32 kCpsm[] = {psm::CT32, psm::CT32, psm::CT16, psm::CT16S};
+
+u32 rfloat(Rng& r) {
+    const u32 e = 127u - 6u + r.below(13);
+    return (e << 23) | (r.next() & 0x7FFFFFu);
+}
+
+/// One synchronous and several threaded GS front ends fed the same writes.
+struct Rig {
+    struct One {
+        GsMemory mem;
+        Rasterizer rast;
+        ee::Intc intc{ee::IrqLine{}};
+        Gs gs{mem, rast, intc};
+        std::unique_ptr<GsThread> th;
+        explicit One(unsigned workers) {
+            intc.reset();
+            gs.reset();
+            if (workers) {
+                th = std::make_unique<GsThread>(mem, rast, workers);
+                gs.set_async(th.get());
+            }
+        }
+        ~One() {
+            gs.set_async(nullptr);
+            th.reset();
+        }
+    };
+    std::vector<std::unique_ptr<One>> v;
+    explicit Rig(std::initializer_list<unsigned> workers) {
+        for (unsigned w : workers) v.push_back(std::make_unique<One>(w));
+    }
+    void reg(u32 r, u64 val) {
+        for (auto& o : v) o->gs.write_reg(r, val);
+    }
+    void image(const std::vector<u8>& bytes) {
+        size_t n0 = 0;
+        for (size_t i = 0; i < v.size(); ++i) {
+            const size_t n = v[i]->gs.image_write(bytes);
+            if (i == 0) n0 = n;
+            CHECK(n == n0);
+        }
+    }
+    void fill(Rng& r) {
+        std::vector<u32> w(GsMemory::kWords);
+        for (u32& x : w) x = r.next();
+        for (auto& o : v) std::memcpy(o->mem.words(), w.data(), GsMemory::kBytes);
+    }
+    static std::vector<u8> saved(GsMemory& m) {
+        MemoryStream s;
+        m.serialize(s);
+        return s.data();
+    }
+    /// Syncs every threaded GS and compares it with v[0]; false on a mismatch.
+    bool same(const char* where) {
+        for (auto& o : v)
+            if (o->th) o->th->sync();
+        const One& a = *v[0];
+        bool all = true;
+        for (size_t i = 1; i < v.size(); ++i) {
+            One& b = *v[i];
+            INFO(where << ": workers " << b.th->workers());
+            const bool mem = std::memcmp(a.mem.words(), b.mem.words(), GsMemory::kBytes) == 0;
+            CHECK(mem);
+            CHECK(a.rast.stats.pixels == b.rast.stats.pixels);
+            CHECK(a.rast.stats.texels == b.rast.stats.texels);
+            for (unsigned t = 0; t < 7; ++t) CHECK(a.rast.stats.prims[t] == b.rast.stats.prims[t]);
+            CHECK(a.mem.cross_format_reads() == b.mem.cross_format_reads());
+            const bool st = saved(v[0]->mem) == saved(b.mem);  // page classes, CLUT, CBP0/1, cross_seen
+            CHECK(st);
+            all = all && mem && st && a.rast.stats.pixels == b.rast.stats.pixels &&
+                  a.rast.stats.texels == b.rast.stats.texels;
+        }
+        return all;
+    }
+};
+
+/// calm: a game-like layout - one 640-wide frame at page 0, Z at page 200,
+/// textures and transfers from page 300 on - so most prims run in parallel
+/// in long epochs; otherwise everything overlaps everything.
+void random_context(Rng& r, Rig& g, unsigned c, bool calm) {
+    const u32 off = c;
+    const u32 ofx = 2048u * 16u - 16u * r.below(8), ofy = 2048u * 16u - 16u * r.below(8);
+    g.reg(RG::XYOFFSET_1 + off, u64{ofx} | (u64{ofy} << 32));
+    // Mostly a screen-sized scissor so boxes span many worker row blocks.
+    const u32 sx0 = r.below(24), sy0 = r.below(24);
+    const u32 sx1 = r.chance(70) ? 100u + r.below(200) : sx0 + r.below(64);
+    const u32 sy1 = r.chance(70) ? 60u + r.below(200) : sy0 + r.below(64);
+    g.reg(RG::SCISSOR_1 + off, u64{sx0} | (u64{sx1 & 2047u} << 16) | (u64{sy0} << 32) | (u64{sy1 & 2047u} << 48));
+    const u32 tpsm = r.pick(kTexPsm);
+    const u32 tw = 3u + r.below(6), th = 3u + r.below(6);
+    const u32 cld = r.chance(40) ? r.below(6) : 0u;
+    // TBP0 over the first 48 pages: often the frame's or the Z buffer's own
+    // pages (render to texture / feedback), often clear of both.
+    const u32 tbase = calm ? 300u * 32u : 0u;
+    const u64 tex0 = u64{tbase + r.below(48 * 32)} | (u64{1u + r.below(8)} << 14) | (u64{tpsm} << 20) | (u64{tw} << 26) |
+                     (u64{th} << 30) | (u64{r.below(2)} << 34) | (u64{r.below(4)} << 35) |
+                     (u64{tbase + r.below(48 * 32)} << 37) | (u64{r.pick(kCpsm)} << 51) | (u64{r.chance(20) ? 1u : 0u} << 55) |
+                     (u64{r.below(32)} << 56) | (u64{cld} << 61);
+    g.reg(RG::TEX0_1 + off, tex0);
+    g.reg(RG::TEX1_1 + off, (u64{r.below(2)} << 5) | (u64{r.below(6)} << 6) | (u64{1} << 0));
+    const u64 cl = u64{r.below(16)} | (u64{r.below(64)} << 4) | (u64{r.below(128)} << 14) | (u64{r.below(64)} << 24) |
+                   (u64{r.below(128)} << 34);
+    g.reg(RG::CLAMP_1 + off, cl);
+    g.reg(RG::ALPHA_1 + off, u64{r.below(256)} | (u64{r.below(256)} << 32));
+    u64 test = u64{r.next()} & 0x7FFFFu;
+    if (r.chance(70)) {
+        test &= ~u64{0x4001u};
+        test = (test & ~(u64{3} << 17)) | (u64{1u + r.below(3)} << 17) | (u64{1} << 16);
+    }
+    g.reg(RG::TEST_1 + off, test);
+    g.reg(RG::FBA_1 + off, r.below(2));
+    // FRAME in pages 0..23 (widths 1..10 x 64, sometimes 0 or narrow so rows
+    // alias), ZBUF in pages 8..39: overlapping each other and the textures.
+    const u32 fbw = calm ? 10u : (r.chance(8) ? 0u : (r.chance(10) ? 1u : 2u + r.below(9)));
+    const u32 fbmsk = r.chance(80) ? 0u : r.next();
+    const u32 fbp = calm ? 0u : r.below(24), zbp = calm ? 200u : 8u + r.below(32);
+    const u32 fpsm = calm ? (r.chance(80) ? psm::CT32 : psm::CT16S) : r.pick(kFramePsm);
+    g.reg(RG::FRAME_1 + off, u64{fbp} | (u64{fbw} << 16) | (u64{fpsm} << 24) | (u64{fbmsk} << 32));
+    g.reg(RG::ZBUF_1 + off, u64{zbp} | (u64{r.pick(kZPsm)} << 24) | (u64{r.chance(25) ? 1u : 0u} << 32));
+}
+
+void random_globals(Rng& r, Rig& g) {
+    g.reg(RG::PRMODECONT, 1);
+    g.reg(RG::TEXA, u64{r.below(256)} | (u64{r.below(2)} << 15) | (u64{r.below(256)} << 32));
+    g.reg(RG::FOGCOL, r.next() & 0xFFFFFFu);
+    g.reg(RG::DIMX, (u64{r.next()} << 32) | r.next());
+    g.reg(RG::DTHE, r.below(2));
+    g.reg(RG::COLCLAMP, r.chance(70) ? 1u : 0u);
+    g.reg(RG::PABE, r.chance(20) ? 1u : 0u);
+    g.reg(RG::SCANMSK, r.chance(85) ? 0u : r.below(4));
+    g.reg(RG::TEXCLUT, r.next() & 0x3FFFFFu);
+}
+
+void random_prim(Rng& r, Rig& g) {
+    static constexpr u32 kTypes[] = {prim_type::POINT,    prim_type::LINE,           prim_type::LINE_STRIP,
+                                     prim_type::TRIANGLE, prim_type::TRIANGLE_STRIP, prim_type::TRIANGLE_FAN,
+                                     prim_type::SPRITE,   prim_type::SPRITE};
+    const u32 type = r.pick(kTypes);
+    const u32 attr = r.next() & 0x7F8u;
+    g.reg(RG::PRIM, type | attr);
+    const bool big = r.chance(30);
+    const unsigned nv = 1u + r.below(6);
+    const u32 cx = 2048u * 16u + r.below(200 * 16), cy = 2048u * 16u + r.below(200 * 16);
+    for (unsigned i = 0; i < nv; ++i) {
+        const u32 span = big ? 300u * 16u : 40u * 16u;
+        const u32 x = cx + r.below(span) - span / 2, y = cy + r.below(span) - span / 2;
+        g.reg(RG::RGBAQ, u64{r.next()} | (u64{rfloat(r)} << 32));
+        g.reg(RG::ST, u64{rfloat(r)} | (u64{rfloat(r)} << 32));
+        g.reg(RG::UV, u64{r.below(0x3FFF)} | (u64{r.below(0x3FFF)} << 16));
+        g.reg(RG::FOG, u64{r.below(256)} << 56);
+        g.reg(RG::XYZ2, u64{x & 0xFFFFu} | (u64{y & 0xFFFFu} << 16) | (u64{r.next()} << 32));
+    }
+}
+
+void random_transfer(Rng& r, Rig& g, bool calm) {
+    static constexpr u32 kPsm[] = {psm::CT32, psm::CT24, psm::CT16, psm::T8, psm::T4, psm::T4HH, psm::Z32};
+    const u32 p = r.pick(kPsm), sp = r.pick(kPsm);
+    const u32 w = 1u + r.below(80), h = 1u + r.below(40);
+    const u32 tbase = calm ? 300u * 32u : 0u;
+    const u64 bitblt = u64{tbase + r.below(48 * 32)} | (u64{1u + r.below(6)} << 16) | (u64{sp} << 24) |
+                       (u64{tbase + r.below(48 * 32)} << 32) | (u64{1u + r.below(6)} << 48) | (u64{p} << 56);
+    // Near the 2048 wrap sometimes.
+    const u32 dx = r.chance(10) ? 2048u - r.below(40) : r.below(200), dy = r.chance(10) ? 2048u - r.below(20) : r.below(200);
+    const u64 pos = u64{r.below(200)} | (u64{r.below(200)} << 16) | (u64{dx & 2047u} << 32) | (u64{dy & 2047u} << 48) |
+                    (u64{r.below(4)} << 59);
+    g.reg(RG::BITBLTBUF, bitblt);
+    g.reg(RG::TRXPOS, pos);
+    g.reg(RG::TRXREG, u64{w} | (u64{h} << 32));
+    if (r.chance(30)) {
+        g.reg(RG::TRXDIR, 2);
+        return;
+    }
+    g.reg(RG::TRXDIR, 0);
+    const unsigned bits = psm::bpp(p);
+    size_t left = (static_cast<size_t>(w) * h * bits + 7) / 8 + r.below(24);
+    while (left > 0) {
+        const size_t n = std::min<size_t>(left, 1u + r.below(700));
+        std::vector<u8> bytes(n);
+        for (u8& b : bytes) b = static_cast<u8>(r.next());
+        g.image(bytes);
+        left -= n;
+    }
+}
+
+void run_stream(u64 seed, unsigned steps, bool calm) {
+    Rng r{seed};
+    Rig g({0u, 1u, 2u, 4u, 8u});
+    g.fill(r);
+    random_globals(r, g);
+    random_context(r, g, 0, calm);
+    random_context(r, g, 1, calm);
+    for (unsigned n = 0; n < steps; ++n) {
+        const u32 k = r.below(100);
+        if (k < 4) {
+            random_context(r, g, r.below(2), calm);
+        } else if (k < 6) {
+            random_globals(r, g);
+        } else if (k < 10) {
+            random_transfer(r, g, calm);
+        } else {
+            random_prim(r, g);
+        }
+        if (n % 97 == 96 && !g.same("mid-stream")) {
+            MESSAGE("seed " << seed << " diverged by step " << n);
+            g_counters.clear();
+            return;
+        }
+    }
+    g.same("end");
+    g_counters.clear();  // the invalid FRAME/TEX0 counters other tests count
+}
+
+}  // namespace
+
+TEST_CASE("GS thread: random register streams match the synchronous GS for N = 1, 2, 4, 8") {
+    for (u64 seed = 1; seed <= 6; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1500, false);
+    for (u64 seed = 7; seed <= 10; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1500, true);
+}
+
+TEST_CASE("GS thread: repeated runs of one stream stay identical (scheduling never shows)") {
+    for (unsigned rep = 0; rep < 3; ++rep) {
+        run_stream(0x5EED0000u + 17u, 1200, false);
+        run_stream(0x5EED0000u + 18u, 1200, true);
+    }
+}
+
+TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8") {
+    using ps2::test::find_repo_file;
+    const auto list = find_repo_file("tests/golden/ENABLED");
+    const auto bin = find_repo_file("tests/mips/bin");
+    if (list.empty() || bin.empty()) {
+        MESSAGE("tests/golden/ENABLED or tests/mips/bin not found; skipping");
+        return;
+    }
+    std::string text;
+    REQUIRE(ps2::test::read_file_text(list, text));
+    for (const ps2::test::EnabledRow& row : ps2::test::parse_enabled_list(text)) {
+        if (row.xfail) continue;
+        std::vector<u8> bytes;
+        REQUIRE(ps2::test::read_file_bytes(bin / row.name, bytes));
+        struct Result {
+            std::string out;
+            u32 crc = 0;
+            u64 frame = 0, nonblack = 0, hash = 0, pixels = 0, texels = 0, cross = 0;
+        };
+        auto run = [&](unsigned threads) {
+            MachineConfig cfg;
+            cfg.libc_fio_hook = false;
+            cfg.gs_threads = threads;
+            Machine m(cfg);
+            std::string err;
+            REQUIRE_MESSAGE(m.load_elf(bytes, row.name, &err), err);
+            RunBudget b;
+            b.cycles = 400'000'000;
+            m.run(b);
+            Result res;
+            res.out = m.sio().captured();
+            res.crc = m.last_frame().crc();
+            res.frame = m.last_frame_index();
+            res.nonblack = m.frames_nonblack();
+            res.hash = m.state_hash();
+            res.pixels = m.raster().stats.pixels;
+            res.texels = m.raster().stats.texels;
+            res.cross = m.gs_mem().cross_format_reads();
+            g_counters.clear();
+            return res;
+        };
+        const Result ref = run(0);
+        for (unsigned threads : {1u, 2u, 4u, 8u, 4u}) {
+            INFO(row.name << " gs_threads " << threads);
+            const Result got = run(threads);
+            CHECK(got.out == ref.out);
+            CHECK(got.crc == ref.crc);
+            CHECK(got.frame == ref.frame);
+            CHECK(got.nonblack == ref.nonblack);
+            CHECK(got.hash == ref.hash);
+            CHECK(got.pixels == ref.pixels);
+            CHECK(got.texels == ref.texels);
+            CHECK(got.cross == ref.cross);
+        }
+    }
+}

@@ -11,6 +11,7 @@
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
 #include "gs/gs_raster.h"
+#include "gs/gs_thread.h"
 
 namespace ps2::gs {
 
@@ -124,7 +125,10 @@ void Gs::write_reg(u32 reg, u64 value) {
                 reg - R::TEX0_1 + 1, static_cast<unsigned long long>(value), f::tex0_tbp0(value),
                 f::tex0_tbw(value), f::tex0_psm(value), f::tex0_tw(value), f::tex0_th(value), f::tex0_cbp(value),
                 f::tex0_cpsm(value), f::tex0_csm(value), f::tex0_cld(value));
-            mem_.clut_maybe_load(value, regs_.r[R::TEXCLUT]);
+            if (async_)
+                async_->clut_load(value, regs_.r[R::TEXCLUT]);
+            else
+                mem_.clut_maybe_load(value, regs_.r[R::TEXCLUT]);
             return;
         case R::TEX2_1:
         case R::TEX2_2: {
@@ -136,7 +140,10 @@ void Gs::write_reg(u32 reg, u64 value) {
             LOG(gs, "TEX2_%u %016llx -> TEX0 PSM %02x CBP %04x CPSM %x CLD %u", reg - R::TEX2_1 + 1,
                 static_cast<unsigned long long>(value), f::tex0_psm(merged), f::tex0_cbp(merged),
                 f::tex0_cpsm(merged), f::tex0_cld(merged));
-            mem_.clut_maybe_load(merged, regs_.r[R::TEXCLUT]);
+            if (async_)
+                async_->clut_load(merged, regs_.r[R::TEXCLUT]);
+            else
+                mem_.clut_maybe_load(merged, regs_.r[R::TEXCLUT]);
             return;
         }
         case R::TRXDIR: {
@@ -158,7 +165,10 @@ void Gs::write_reg(u32 reg, u64 value) {
                     return;
                 case 2:
                     trx_ = GsMemory::Trx{};
-                    mem_.copy_local(regs_.r[R::BITBLTBUF], regs_.r[R::TRXPOS], regs_.r[R::TRXREG]);
+                    if (async_)
+                        async_->copy_local(regs_.r[R::BITBLTBUF], regs_.r[R::TRXPOS], regs_.r[R::TRXREG]);
+                    else
+                        mem_.copy_local(regs_.r[R::BITBLTBUF], regs_.r[R::TRXPOS], regs_.r[R::TRXREG]);
                     return;
                 default: trx_ = GsMemory::Trx{}; return;
             }
@@ -228,7 +238,10 @@ void Gs::vertex_kick(bool draw) {
     if (draw) {
         LOG(gs_prim, "%s attr %03x ctx %u v0 (%04x,%04x) rgba %02x%02x%02x%02x", prim_name(p.type), p.attr, p.ctx(),
             p.v[0].x, p.v[0].y, p.v[0].r, p.v[0].g, p.v[0].b, p.v[0].a);
-        raster_.draw(p, regs_, mem_);
+        if (async_)
+            async_->draw(p, regs_, Rasterizer::precheck(p, regs_));
+        else
+            raster_.draw(p, regs_, mem_);
         ++prims_drawn_;
     }
     // Advance the queue.
@@ -252,6 +265,14 @@ void Gs::vertex_kick(bool draw) {
 
 size_t Gs::image_write(std::span<const u8> bytes) {
     if (!trx_active()) return 0;
+    if (async_) {
+        // The cursor advances here (the GIF needs the count now); the GS
+        // thread stores the same bytes from the same starting cursor.
+        const GsMemory::Trx before = trx_;
+        const size_t n = mem_.trx_write(trx_, bytes, false);
+        async_->image(before, bytes.first(n));
+        return n;
+    }
     return mem_.trx_write(trx_, bytes);
 }
 

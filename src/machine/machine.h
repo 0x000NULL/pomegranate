@@ -47,6 +47,7 @@
 #include "gs/gs_crtc.h"
 #include "gs/gs_mem.h"
 #include "gs/gs_raster.h"
+#include "gs/gs_thread.h"
 #include "iop/hle/iop_hle.h"
 #include "iop/iop_core.h"
 #include "iop/iop_devices.h"
@@ -191,9 +192,16 @@ public:
     IopMemory& iop_mem() { return iop_mem_; }
     sif::Sif& sif_hw() { return sif_hw_; }
     ee::EeDmac& dmac() { return dmac_; }
-    // M4: graphics.
-    gs::GsMemory& gs_mem() { return gs_mem_; }
-    gs::Rasterizer& raster() { return raster_; }
+    // M4: graphics. With gs_threads (M7) gs_mem() / raster() first wait for
+    // the GS threads to finish every command (their contents are final).
+    gs::GsMemory& gs_mem() {
+        gs_sync();
+        return gs_mem_;
+    }
+    gs::Rasterizer& raster() {
+        gs_sync();
+        return raster_;
+    }
     gs::Gs& gs() { return gs_; }
     gs::Gif& gif() { return gif_; }
     vu::Vif& vif(unsigned n) { return n ? vif1_ : vif0_; }
@@ -260,6 +268,17 @@ private:
     static void vu_end_hook(void* self, unsigned n);
     static void gif_free_hook(void* self, unsigned path);
     void install_maps();
+    /// M7 (lane T): with a GS thread, wait until it has done every command
+    /// and collect its captures; a no-op without one. Called before anything
+    /// reads GS memory or the raster statistics (serialize, reset, run()
+    /// returning, the accessors).
+    void gs_sync();
+    /// Collect the GS thread's finished captures (all: after gs_sync) and
+    /// keep at most kCaptureLag of them in flight.
+    void retire_captures();
+    /// Bookkeeping of a new frame_ (non-black counters, the frame sink).
+    void frame_captured();
+    static constexpr u64 kCaptureLag = 2;
     /// Run the IOP to EE-clock time `t` (skipping while it is parked).
     void run_iop_to(Cycles t);
 
@@ -319,6 +338,9 @@ private:
     std::unique_ptr<disc::Iso9660> iso_;
 
     gs::Crtc crtc_;
+    // M7 (lane T): the GS thread (cfg_.gs_threads > 0), else null. Declared
+    // after gs_mem_ / raster_ so it is destroyed (joined) before them.
+    std::unique_ptr<gs::GsThread> gs_thread_;
     gs::Frame frame_;
     u64 frame_index_ = 0;
     u64 frames_nonblack_ = 0;

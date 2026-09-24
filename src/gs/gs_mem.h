@@ -20,7 +20,9 @@
 //       page arithmetic, never out of the 4 MB).
 // Everything wraps inside the 4 MB; nothing here can index out of range.
 #pragma once
+#include <atomic>
 #include <span>
+#include <vector>
 
 #include "common/types.h"
 #include "gs/gs_state.h"
@@ -127,7 +129,10 @@ public:
     /// read()/write()/read_tex() through a Swz (same results and side effects).
     u32 get(const Swz& s, Where w) const { return (words_[w.word] >> w.shift) & s.mask; }
     void put(const Swz& s, Where w, u32 v) {
-        page_class_[w.word >> 11] = s.cls;
+        // Relaxed atomic (a plain byte store on every target): GS raster
+        // workers (gs_thread.h) drawing different rows of one buffer may
+        // stamp the same page with the same class at the same time.
+        std::atomic_ref<u8>(page_class_[w.word >> 11]).store(s.cls, std::memory_order_relaxed);
         const u32 m = s.mask << w.shift;
         words_[w.word] = (words_[w.word] & ~m) | ((v << w.shift) & m);
     }
@@ -143,6 +148,51 @@ public:
             note_cross(w.word >> 11, was, s.cls, s.psm);
         return get(s, w);
     }
+
+    // --- cross-format reads from GS raster workers (M7 lane T) ------------------------------
+    //
+    // A worker drawing some rows of a prim records its cross-format reads in
+    // its own CrossLog instead of the counters above; merge_cross() then
+    // applies every worker's log exactly as the reads would have been counted
+    // one at a time in drawing order (prims in order, rows top to bottom,
+    // pixels left to right): the count is a sum, and the first occurrence of
+    // each (from, to) pair is the one with the smallest (job, y, seq).
+
+    /// Where a cross-format read happened: its order key and the log line.
+    struct CrossNote {
+        u64 job = 0;  ///< GS job sequence number (GsThread)
+        s32 y = 0;    ///< pixel row
+        u32 seq = 0;  ///< the worker's note counter (orders the notes of one row)
+        u32 page = 0;
+        u8 was = 0;
+        u32 psm = 0;
+    };
+    struct CrossLog {
+        u64 reads = 0;
+        u32 seen = 0;  ///< pair bits noted since the last merge
+        u64 job = 0;   ///< the job being drawn (set by the GS thread)
+        s32 y = 0;     ///< the row being drawn (set by the rasterizer)
+        u32 seq = 0;
+        CrossNote first[32];  ///< by pair bit, valid where `seen` has the bit
+    };
+    /// read_tex() noting into `log` (nullptr: the counters above, at once).
+    u32 read_tex(const Swz& s, Where w, CrossLog* log) {
+        const u8 was = page_class_[w.word >> 11];
+        if (was != 0 && was != s.cls) [[unlikely]] {
+            if (log)
+                note_cross_log(*log, w.word >> 11, was, s.cls, s.psm);
+            else
+                note_cross(w.word >> 11, was, s.cls, s.psm);
+        }
+        return get(s, w);
+    }
+    /// Applies `n` worker logs (and clears them). The first occurrences that
+    /// are new are appended to `out` in drawing order when `out` is given
+    /// (the caller logs them later with log_cross, from the emulation
+    /// thread), else logged at once.
+    void merge_cross(CrossLog* const* logs, unsigned n, std::vector<CrossNote>* out);
+    /// The "cross-format texture read" log line of one first occurrence.
+    static void log_cross(const CrossNote& c);
 
     /// Changes whenever the CLUT buffer may have changed (a load, reset, a
     /// state load); globally unique, so caches keyed on it never confuse two
@@ -176,7 +226,10 @@ public:
     /// stream, returns how many were consumed (all of them unless the
     /// region completed first; the rest of the qword is discarded by the
     /// caller). Sets t.active = false when the region is complete.
-    size_t trx_write(Trx& t, std::span<const u8> data);
+    /// store = false only advances `t` (the byte count and the cursor never
+    /// depend on memory): with a GS thread the emulation side answers the
+    /// GIF at once and hands the bytes over (GsThread::image).
+    size_t trx_write(Trx& t, std::span<const u8> data, bool store = true);
     /// Local->host: fills up to out.size() bytes, returns how many.
     size_t trx_read(Trx& t, std::span<u8> out) const;
     /// TRXDIR = 2: a local->local copy, done at once (TRXPOS.DIR order,
@@ -203,6 +256,7 @@ public:
 private:
     static constexpr u32 kPages = 512;
     void note_cross(u32 page, u8 was, u8 now, u32 psm);  ///< counts (and logs once) a cross-format read
+    static void note_cross_log(CrossLog& log, u32 page, u8 was, u8 now, u32 psm);
     void bump_clut_gen();
     u32* words_;  ///< kWords, heap-allocated (4 MB)
     u16 clut_[kClutHalfwords]{};

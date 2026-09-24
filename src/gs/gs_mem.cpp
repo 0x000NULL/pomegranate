@@ -60,6 +60,8 @@
 //   32-bit entry uses both halves; CSA & 31 for CT16).
 #include "gs/gs_mem.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include "common/counters.h"
@@ -154,8 +156,10 @@ void GsMemory::reset() {
 }
 
 void GsMemory::bump_clut_gen() {
-    static u64 next = 0;  // one sequence for every instance (no threads touch GS memory)
-    clut_gen_ = ++next;
+    // One sequence for every instance; atomic because the GS threads of
+    // different machines (tests run several) may load CLUTs at once.
+    static std::atomic<u64> next{0};
+    clut_gen_ = next.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
 GsMemory::Loc GsMemory::locate(u32 p, u32 bp, u32 bw, u32 x, u32 y) {
@@ -228,13 +232,75 @@ u8 layout_class(u32 p) {
 
 }  // namespace
 
+namespace {
+unsigned cross_bit(u8 was, u8 now) { return (was - 1u) * 4u % 32u + (now - 1u) % 4u; }
+}  // namespace
+
+void GsMemory::log_cross(const CrossNote& c) {
+    LOG(gs, "cross-format texture read: page %u last written as layout class %u, sampled as psm %02x (TODO(verify) swizzle, DECISIONS #47)",
+        c.page, c.was, c.psm);
+}
+
 void GsMemory::note_cross(u32 page, u8 was, u8 now, u32 p) {
     ++cross_reads_;
-    const u32 bit = 1u << ((was - 1u) * 4u % 32u + (now - 1u) % 4u);
+    const u32 bit = 1u << cross_bit(was, now);
     if (!(cross_seen_ & bit)) {
         cross_seen_ |= bit;
-        LOG(gs, "cross-format texture read: page %u last written as layout class %u, sampled as psm %02x (TODO(verify) swizzle, DECISIONS #47)",
-            page, was, p);
+        CrossNote c;
+        c.page = page;
+        c.was = was;
+        c.psm = p;
+        log_cross(c);
+    }
+}
+
+void GsMemory::note_cross_log(CrossLog& log, u32 page, u8 was, u8 now, u32 p) {
+    ++log.reads;
+    const unsigned b = cross_bit(was, now);
+    const u32 seq = log.seq++;
+    if (log.seen & (1u << b)) return;
+    log.seen |= 1u << b;
+    CrossNote& c = log.first[b];
+    c.job = log.job;
+    c.y = log.y;
+    c.seq = seq;
+    c.page = page;
+    c.was = was;
+    c.psm = p;
+}
+
+void GsMemory::merge_cross(CrossLog* const* logs, unsigned n, std::vector<CrossNote>* out) {
+    auto before = [](const CrossNote& a, const CrossNote& b) {
+        if (a.job != b.job) return a.job < b.job;
+        if (a.y != b.y) return a.y < b.y;
+        return a.seq < b.seq;
+    };
+    struct Cand {
+        unsigned bit;
+        CrossNote note;
+    };
+    Cand cand[32];
+    unsigned nc = 0;
+    for (unsigned b = 0; b < 32; ++b) {
+        const CrossNote* best = nullptr;
+        for (unsigned i = 0; i < n; ++i) {
+            if (!(logs[i]->seen & (1u << b))) continue;
+            if (!best || before(logs[i]->first[b], *best)) best = &logs[i]->first[b];
+        }
+        if (best && !(cross_seen_ & (1u << b))) cand[nc++] = Cand{b, *best};
+    }
+    std::sort(cand, cand + nc, [&](const Cand& a, const Cand& b) { return before(a.note, b.note); });
+    for (unsigned i = 0; i < nc; ++i) {
+        cross_seen_ |= 1u << cand[i].bit;
+        if (out)
+            out->push_back(cand[i].note);
+        else
+            log_cross(cand[i].note);
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        cross_reads_ += logs[i]->reads;
+        logs[i]->reads = 0;
+        logs[i]->seen = 0;
     }
 }
 
@@ -260,7 +326,7 @@ u32 GsMemory::read(u32 p, u32 bp, u32 bw, u32 x, u32 y) const {
 void GsMemory::write(u32 p, u32 bp, u32 bw, u32 x, u32 y, u32 v) {
     const Loc l = locate(p, bp, bw, x, y);
     if (l.bits == 0) return;
-    page_class_[(l.word & (kWords - 1u)) >> 11] = layout_class(p);
+    std::atomic_ref<u8>(page_class_[(l.word & (kWords - 1u)) >> 11]).store(layout_class(p), std::memory_order_relaxed);
     u32& w = words_[l.word & (kWords - 1u)];
     if (l.bits == 32) {
         w = v;
@@ -387,7 +453,7 @@ u32 trx_px(const GsMemory::Trx& t) { return (t.x0 + t.x) % 2048u; }
 u32 trx_py(const GsMemory::Trx& t) { return (t.y0 + t.y) % 2048u; }
 }  // namespace
 
-size_t GsMemory::trx_write(Trx& t, std::span<const u8> data) {
+size_t GsMemory::trx_write(Trx& t, std::span<const u8> data, bool store) {
     if (!t.active || t.dir != 0 || !psm::valid(t.psm)) {
         t.active = false;
         return 0;
@@ -406,16 +472,16 @@ size_t GsMemory::trx_write(Trx& t, std::span<const u8> data) {
                 v |= static_cast<u32>(data[i + k]) << (8u * k);
             }
             i += nb;
-            write(sw, trx_px(t), trx_py(t), v);
+            if (store) write(sw, trx_px(t), trx_py(t), v);
             trx_advance(t);
             continue;
         }
         const u8 b = data[i++];
         if (nb == 0) {
             // Two 4-bit pixels per byte, low nibble first.
-            write(sw, trx_px(t), trx_py(t), b & 0xFu);
+            if (store) write(sw, trx_px(t), trx_py(t), b & 0xFu);
             if (!trx_advance(t)) break;
-            write(sw, trx_px(t), trx_py(t), b >> 4);
+            if (store) write(sw, trx_px(t), trx_py(t), b >> 4);
             trx_advance(t);
             continue;
         }
@@ -424,7 +490,7 @@ size_t GsMemory::trx_write(Trx& t, std::span<const u8> data) {
         u32 v = 0;
         for (u32 k = 0; k < nb; ++k) v |= static_cast<u32>(t.carry[k]) << (8u * k);
         t.carry_n = 0;
-        write(sw, trx_px(t), trx_py(t), v);
+        if (store) write(sw, trx_px(t), trx_py(t), v);
         trx_advance(t);
     }
     return i;

@@ -132,11 +132,46 @@ Machine::Machine(const MachineConfig& cfg)
     dmac_.attach_sink(ee::dmac::CH_TO_IPU, &ipu_);
     dmac_.attach_source(ee::dmac::CH_FROM_IPU, &ipu_);
     ipu_.set_dmac(&dmac_);
+    // M7 (lane T): GS memory work on a GS thread + raster workers.
+    if (cfg_.gs_threads > 0) {
+        gs_thread_ = std::make_unique<gs::GsThread>(gs_mem_, raster_, cfg_.gs_threads);
+        gs_.set_async(gs_thread_.get());
+    }
     reset();
 }
 
 Machine::~Machine() {
+    gs_.set_async(nullptr);
+    gs_thread_.reset();  // finishes the queued work, joins the threads
     g_log.set_clock(nullptr);
+}
+
+void Machine::gs_sync() {
+    if (!gs_thread_) return;
+    gs_thread_->sync();
+    retire_captures();
+}
+
+void Machine::retire_captures() {
+    gs::Frame f;
+    u64 index = 0;
+    for (;;) {
+        while (gs_thread_->take_capture(f, index)) {
+            frame_ = std::move(f);
+            frame_index_ = index;
+            frame_captured();
+        }
+        if (gs_thread_->captures_in_flight() <= kCaptureLag) return;
+        gs_thread_->wait_capture();
+    }
+}
+
+void Machine::frame_captured() {
+    if (frame_.nonblack()) {
+        ++frames_nonblack_;
+        if (first_nonblack_ < 0) first_nonblack_ = static_cast<s64>(frame_index_);
+    }
+    if (frame_sink_) frame_sink_(frame_sink_self_, frame_, frame_index_);
 }
 
 void Machine::vu_end_hook(void* self, unsigned n) { static_cast<Machine*>(self)->vif(n).vu_ended(); }
@@ -160,13 +195,17 @@ void Machine::vblank_start_hook(void* self, u64 field) {
         for (unsigned p = 0; p < input::kPorts; ++p) m->sio2_.pad(p).set_state(m->input_->at(m->vblank_.frames(), p));
     }
     m->gs_.on_vblank_start(field);
+    if (m->gs_thread_) {
+        // Captured by the GS thread in command order; collected (frame_,
+        // the counters, the frame sink) up to kCaptureLag frames later and at
+        // every gs_sync - in the same order, with the same index.
+        m->gs_thread_->capture(m->gs_.priv(), (field & 1u) != 0, m->vblank_.frames());
+        m->retire_captures();
+        return;
+    }
     m->crtc_.readback(m->gs_.priv(), m->gs_mem_, (field & 1u) != 0, m->frame_);
     m->frame_index_ = m->vblank_.frames();
-    if (m->frame_.nonblack()) {
-        ++m->frames_nonblack_;
-        if (m->first_nonblack_ < 0) m->first_nonblack_ = static_cast<s64>(m->frame_index_);
-    }
-    if (m->frame_sink_) m->frame_sink_(m->frame_sink_self_, m->frame_, m->frame_index_);
+    m->frame_captured();
 }
 
 void Machine::vblank_end_hook(void* self, u64 field) { static_cast<Machine*>(self)->gs_.on_vblank_end(field); }
@@ -204,6 +243,7 @@ void Machine::install_maps() {
 }
 
 void Machine::reset() {
+    gs_sync();
     std::memset(ee_mem_.ram, 0, EeMemory::kRamSize);
     std::memset(ee_mem_.spr, 0, EeMemory::kSprSize);
     std::memset(ee_mem_.vu0_micro, 0, EeMemory::kVu0MicroSize);
@@ -419,6 +459,7 @@ unsigned Machine::PcHist::top(unsigned k, u32* pcs, u64* counts) const {
 RunResult Machine::run(const RunBudget& budget) {
     RunResult r;
     auto finish = [&](StopReason why) {
+        gs_sync();  // GS memory, raster stats and last_frame() are final on return
         last_stop_ = why;
         r.reason = why;
         r.cycles = core_.s.cycles;
@@ -539,6 +580,7 @@ void Machine::run_iop_to(Cycles t) {
 // --- save state -------------------------------------------------------------------------
 
 void Machine::serialize(Stream& st) {
+    gs_sync();
     if (st.section_begin("MACH", 9)) {
         u8 region = static_cast<u8>(cfg_.region);
         u64 frames = vblank_.frames();

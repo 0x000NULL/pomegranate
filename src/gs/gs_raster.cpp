@@ -121,6 +121,7 @@
 #include "common/counters.h"
 #include "common/log.h"
 #include "gs/gs_mem.h"
+#include "gs/gs_raster_state.h"
 #include "ee/ee_regs.h"
 
 namespace ps2::gs {
@@ -142,7 +143,10 @@ constexpr s64 floor_div(s64 a, s64 b) {  // b > 0
     return (a % b != 0 && a < 0) ? q - 1 : q;
 }
 constexpr s64 ceil_div(s64 a, s64 b) { return -floor_div(-a, b); }  // b > 0
-constexpr s64 clamp64(s64 v, s64 lo, s64 hi) { return v < lo ? lo : (v > hi ? hi : v); }
+using detail::clamp64;
+using detail::State;
+using detail::TexKind;
+using detail::Wrap;
 constexpr u32 min255(s64 v) { return static_cast<u32>(clamp64(v, 0, 255)); }
 
 /// a / b truncated toward zero for a 128-bit numerator, saturated to +-2^30
@@ -240,65 +244,6 @@ s64 align(const FParts& f, s32 emax) {
 
 // ---- decoded drawing state ---------------------------------------------------------------
 
-/// One axis of CLAMP (WMS/WMT with MIN/MAX) as clamp((i & andm) | orm, lo,
-/// hi): REPEAT i & (W-1); CLAMP clamp(i, 0, W-1); REGION_CLAMP clamp(i, MIN,
-/// max(MIN, MAX)); REGION_REPEAT (i & MIN) | MAX (already in 0..1023).
-struct Wrap {
-    s64 andm = -1, orm = 0, lo = 0, hi = 0;
-    static Wrap of(u32 mode, u32 size_log2, u32 mn, u32 mx) {
-        const s64 w = s64{1} << size_log2;
-        switch (mode) {
-            case 0: return {w - 1, 0, 0, w - 1};
-            case 1: return {-1, 0, 0, w - 1};
-            case 2: return {-1, 0, mn, mx < mn ? mn : mx};
-            default: return {mn, mx, 0, 1023};
-        }
-    }
-    u32 operator()(s64 i) const { return static_cast<u32>(clamp64((i & andm) | orm, lo, hi)); }
-};
-
-/// How a texel's raw value becomes ABGR8888 (from TEX0.PSM).
-enum class TexKind : u8 { None, C32, C24, C16, Clut };
-
-struct State {
-    // frame
-    u32 fpsm = 0, fbp = 0, fbw = 0, fbmsk = 0;
-    unsigned fbits = 0;  // 32, 24, 16; 0 = invalid frame
-    // depth
-    u32 zpsm = 0, zbp = 0;
-    bool zvalid = false, zmsk = false;
-    u32 zmax = 0xFFFFFFFFu;
-    // tests
-    u32 ate = 0, atst = 0, aref = 0, afail = 0, date = 0, datm = 0, zte = 0, ztst = 0;
-    // blend
-    bool blend = false;
-    u32 ba = 0, bb = 0, bc = 0, bd = 0, bfix = 0;
-    bool pabe = false, colclamp = true, fba = false, dthe = false;
-    u64 dimx = 0;
-    u32 scanmsk = 0;
-    // fog
-    bool fge = false;
-    u32 fogr = 0, fogg = 0, fogb = 0;
-    // texture
-    bool tme = false, fst = false;
-    u32 tpsm = 0, tbp = 0, tbw = 0, tw = 0, th = 0, tcc = 0, tfx = 0, cpsm = 0, csa = 0;
-    u32 wms = 0, wmt = 0, minu = 0, maxu = 0, minv = 0, maxv = 0;
-    bool bilinear = false;
-    u32 ta0 = 0, ta1 = 0, aem = 0;
-    // scissor (inclusive, pixels)
-    s32 sx0 = 0, sx1 = 0, sy0 = 0, sy1 = 0;
-    bool iip = false;
-
-    // Derived once per prim (M7 fast path; no effect on results).
-    GsMemory::Swz fsw, zsw, tsw;  ///< frame, Z buffer and texture addressing
-    TexKind tkind = TexKind::None;
-    Wrap wu, wv;  ///< CLAMP for u / v
-    /// The old frame pixel is only read when something uses it: DATE, a
-    /// blend selector on Cd/Ad, FBMSK or the RGB_ONLY mask. Reads have no
-    /// side effects, so skipping an unused one changes nothing.
-    bool need_old = false;
-};
-
 /// Per-pixel inputs produced by the coverage stage.
 struct Frag {
     u32 r = 0, g = 0, b = 0, a = 0;
@@ -316,7 +261,9 @@ unsigned color_bits(u32 p) {
     }
 }
 
-State decode_state(const Prim& p, const GsRegs& regs) {
+}  // namespace
+
+State detail::decode_state(const Prim& p, const GsRegs& regs) {
     State s;
     const GsRegs::Ctx c = regs.ctx(p.ctx());
     s.fpsm = f::frame_psm(c.frame);
@@ -426,6 +373,8 @@ State decode_state(const Prim& p, const GsRegs& regs) {
     return s;
 }
 
+namespace {
+
 bool is_t4(u32 p) { return p == psm::T4 || p == psm::T4HL || p == psm::T4HH; }
 
 // ---- the per-pixel pipeline ----------------------------------------------------------------
@@ -445,8 +394,12 @@ enum class TexMode : u8 { Off, Nearest, Bilinear };
 class Pipe {
 public:
     /// `clut` = the prim's CLUT decoded to ABGR8888 by index (TexKind::Clut).
-    Pipe(const State& st, GsMemory& mem, RasterStats& stats, const u32* clut)
-        : s_(st), m_(mem), stats_(stats), clut_(clut), px_(select(st)) {}
+    Pipe(const State& st, GsMemory& mem, RasterStats& stats, const u32* clut, const RowSel& rows,
+         GsMemory::CrossLog* xlog)
+        : s_(st), m_(mem), stats_(stats), clut_(clut), rows_(rows), xlog_(xlog), px_(select(st)) {}
+
+    /// The rows this pipe draws (GS thread workers draw interleaved rows).
+    const RowSel& rows() const { return rows_; }
 
     /// SCANMSK: true if row y is skipped entirely.
     bool row_masked(s64 y) const { return (s_.scanmsk == 2 && (y & 1) == 0) || (s_.scanmsk == 3 && (y & 1) == 1); }
@@ -465,7 +418,7 @@ public:
     /// With the scissor and SCANMSK checks (lines only clip their major axis).
     void pixel_checked(s32 x, s32 y, const Frag& fr) {
         if (x < s_.sx0 || x > s_.sx1 || y < s_.sy0 || y > s_.sy1) return;
-        if (row_masked(y)) return;
+        if (row_masked(y) || !rows_.owns(y)) return;
         pixel(x, y, fr);
     }
 
@@ -499,7 +452,7 @@ private:
     /// ABGR8888. TK is a valid format.
     template <TexKind TK>
     u32 texel(GsMemory::Swz::Row r, GsMemory::Swz::Col c) const {
-        const u32 raw = m_.read_tex(s_.tsw, s_.tsw.at(r, c));
+        const u32 raw = m_.read_tex(s_.tsw, s_.tsw.at(r, c), xlog_);
         if constexpr (TK == TexKind::C32) {
             return raw;
         } else if constexpr (TK == TexKind::C24) {
@@ -560,6 +513,8 @@ private:
     GsMemory& m_;
     RasterStats& stats_;
     const u32* clut_;
+    RowSel rows_;
+    GsMemory::CrossLog* xlog_;  ///< nullptr: cross-format reads go straight to GsMemory
     PixelFn px_;
 };
 
@@ -570,6 +525,7 @@ void Pipe::pixel_t(s32 x, s32 y, const Frag& fr) {
 
     // Texture + colour function.
     if constexpr (TM != TexMode::Off) {
+        if (xlog_) xlog_->y = y;
         const u32 t = sample<TM, TK>(fr.u, fr.v);
         const u32 tr = t & 0xFFu, tg = (t >> 8) & 0xFFu, tb = (t >> 16) & 0xFFu, ta = t >> 24;
         const u32 av = ca;
@@ -866,7 +822,12 @@ void Drawer::sprite() {
     FloorStep su;
     if (s_.tme) su.init(static_cast<s128>((x0 * 16 - a.x) * (u1 - u0) * dsg), 16 * (u1 - u0) * dsg, dx * dsg);
     const bool fill = pipe_.fill_ok();
+    const RowSel& rows = pipe_.rows();
     for (s64 y = y0; y <= y1; ++y) {
+        if (!rows.owns(y)) {
+            y = rows.next_owned(y) - 1;
+            continue;
+        }
         if (pipe_.row_masked(y)) continue;
         if (!s_.tme) {
             if (fill) {
@@ -1016,7 +977,12 @@ void Drawer::triangle() {
 
     Frag fr;
     if (!s_.iip) flat_colour(fr);
+    const RowSel& rows = pipe_.rows();
     for (s64 y = y0; y <= y1; ++y) {
+        if (!rows.owns(y)) {
+            y = rows.next_owned(y) - 1;
+            continue;
+        }
         if (pipe_.row_masked(y)) continue;
         const s64 sy = y * 16;
         s64 lo = x0, hi = x1;
@@ -1106,40 +1072,65 @@ void Drawer::triangle() {
 
 }  // namespace
 
-void Rasterizer::draw(const Prim& p, const GsRegs& regs, GsMemory& mem) {
-    if (p.type < 7) ++stats.prims[p.type];
-    const State st = decode_state(p, regs);
-    if (st.fbits == 0) {
-        LOG_ONCE(gs, "GS raster: FRAME.PSM %02x is not a colour/Z format: prim dropped", st.fpsm);
+bool Rasterizer::precheck(const Prim& p, const GsRegs& regs) {
+    const GsRegs::Ctx c = regs.ctx(p.ctx());
+    const u32 fpsm = f::frame_psm(c.frame);
+    if (color_bits(fpsm) == 0) {
+        LOG_ONCE(gs, "GS raster: FRAME.PSM %02x is not a colour/Z format: prim dropped", fpsm);
         g_counters.bump(Cat::gs_reg, kIdBadFrame, "gs.raster: invalid FRAME.PSM");
-        return;
+        return false;
     }
-    if (st.tme && !psm::valid(st.tpsm)) {
-        LOG_ONCE(gs, "GS raster: TEX0.PSM %02x invalid: texels read as 0", st.tpsm);
+    const u32 tpsm = f::tex0_psm(c.tex0);
+    if ((p.attr & f::TME) && !psm::valid(tpsm)) {
+        LOG_ONCE(gs, "GS raster: TEX0.PSM %02x invalid: texels read as 0", tpsm);
         g_counters.bump(Cat::gs_reg, kIdBadTex, "gs.raster: invalid TEX0.PSM");
     }
+    return true;
+}
+
+detail::ClutKey detail::clut_key(const State& st) {
+    // The entries this prim can index: 16 for T4* (CSA applied), 256 for T8*.
+    ClutKey k;
+    const bool t4 = is_t4(st.tpsm);
+    k.csa = t4 ? st.csa : 0u;
+    k.n = t4 ? 16u : 256u;
+    k.key = st.cpsm | (k.csa << 4) | (k.n << 9);
+    k.texa = st.ta0 | (st.ta1 << 8) | (st.aem << 16);
+    return k;
+}
+
+void detail::decode_clut(const State& st, const ClutKey& k, const GsMemory& mem, u32* rgba) {
+    const bool c16 = st.cpsm == psm::CT16 || st.cpsm == psm::CT16S;
+    for (u32 i = 0; i < k.n; ++i) {
+        const u32 e = mem.clut_entry(st.cpsm, k.csa, i);
+        rgba[i] = c16 ? expand16(st, e & 0xFFFFu) : e;
+    }
+}
+
+void Rasterizer::draw(const Prim& p, const GsRegs& regs, GsMemory& mem) {
+    if (p.type < 7) ++stats.prims[p.type];
+    if (!precheck(p, regs)) return;
+    const State st = detail::decode_state(p, regs);
     if (st.tme && st.tkind == TexKind::Clut) {
-        // Decode the entries this prim can index (16 for T4*, CSA applied;
-        // 256 for T8*) unless the cache already holds exactly them.
-        const bool t4 = is_t4(st.tpsm);
-        const u32 csa = t4 ? st.csa : 0u, n = t4 ? 16u : 256u;
-        const u32 key = st.cpsm | (csa << 4) | (n << 9);
-        const u32 texa = st.ta0 | (st.ta1 << 8) | (st.aem << 16);
-        if (clut_.gen != mem.clut_generation() || clut_.key != key || clut_.texa != texa) {
-            const bool c16 = st.cpsm == psm::CT16 || st.cpsm == psm::CT16S;
-            for (u32 i = 0; i < n; ++i) {
-                const u32 e = mem.clut_entry(st.cpsm, csa, i);
-                clut_.rgba[i] = c16 ? expand16(st, e & 0xFFFFu) : e;
-            }
+        // Decode the entries this prim can index unless the cache already
+        // holds exactly them.
+        const detail::ClutKey k = detail::clut_key(st);
+        if (clut_.gen != mem.clut_generation() || clut_.key != k.key || clut_.texa != k.texa) {
+            detail::decode_clut(st, k, mem, clut_.rgba);
             clut_.gen = mem.clut_generation();
-            clut_.key = key;
-            clut_.texa = texa;
+            clut_.key = k.key;
+            clut_.texa = k.texa;
         }
     }
-    Pipe pipe(st, mem, stats, clut_.rgba);
-    Drawer d(p, st, pipe);
     const GsRegs::Ctx c = regs.ctx(p.ctx());
-    d.set_vertices(f::xyoffset_x(c.xyoffset), f::xyoffset_y(c.xyoffset));
+    draw_rows(p, st, f::xyoffset_x(c.xyoffset), f::xyoffset_y(c.xyoffset), clut_.rgba, mem, RowSel{}, stats, nullptr);
+}
+
+void Rasterizer::draw_rows(const Prim& p, const detail::State& st, s64 ofx, s64 ofy, const u32* clut, GsMemory& mem,
+                           const RowSel& rows, RasterStats& stats, GsMemory::CrossLog* xlog) {
+    Pipe pipe(st, mem, stats, clut, rows, xlog);
+    Drawer d(p, st, pipe);
+    d.set_vertices(ofx, ofy);
     switch (p.type) {
         case prim_type::POINT: if (p.nverts >= 1) d.point(); break;
         case prim_type::LINE: if (p.nverts >= 2) d.line(); break;
