@@ -1,9 +1,13 @@
-// GS threading (M7 lane T): see gs_thread.h for the model and DECISIONS #67.
+// GS threading (M7 lanes T and G): see gs_thread.h for the model and
+// DECISIONS #67.
 #include "gs/gs_thread.h"
 
+#include <bit>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <type_traits>
 #include <utility>
 
 #include "common/log.h"
@@ -13,27 +17,50 @@ namespace ps2::gs {
 
 namespace {
 
-constexpr unsigned kBatchCmds = 64;          ///< commands per emulation->front batch
-constexpr size_t kBatchBytes = 512 * 1024;   ///< image bytes per batch (soft limit)
-constexpr unsigned kMaxBatches = 64;         ///< batches in flight before the emulation thread waits
-constexpr u64 kRing = 1024;                  ///< published jobs the workers may lag behind
-constexpr unsigned kClutSlots = 64;          ///< decoded CLUTs the jobs in flight may use
+constexpr u64 kPublishCmds = 32;             ///< commands per publication (at most)
+constexpr u64 kPublishBytes = 64u << 10;     ///< unpublished image bytes that force a publication
+constexpr u64 kDoneEvery = 32;               ///< commands the front executes between progress stores
+constexpr u64 kRing = 4096;                  ///< published jobs the workers may lag behind
+constexpr unsigned kClutSlots = 1024;        ///< decoded CLUTs the jobs in flight may use
 constexpr unsigned kSpin = 256;              ///< yields before a waiter blocks
 constexpr u32 kPages = 512;
+constexpr unsigned kSurfs = 8;               ///< frame / Z buffers tracked for rows in flight
+constexpr unsigned kLanesPerWorker = 2;      ///< row lanes per raster worker (N > 1)
+constexpr unsigned kMaxLanes = 128;
+constexpr u64 kLaneChunk = 64;               ///< jobs a worker draws in a lane before looking again
 
-enum Kind : u8 { kDraw, kClut, kCopy, kImage, kCapture, kSync };
+enum Kind : u8 { kDraw, kState, kClut, kCopy, kImage, kCapture, kSync };
 
 namespace R = ::ps2::ee::gs::reg;
+namespace EG = ::ps2::ee::gs;
 /// The global registers detail::decode_state reads (besides the prim's
-/// context): a draw carries only these and its context, not all of GsRegs.
+/// context): a state command carries only these and one context.
 constexpr u32 kGlobals[] = {R::PABE, R::COLCLAMP, R::DTHE, R::DIMX, R::SCANMSK, R::FOGCOL, R::TEXA};
 constexpr unsigned kNumGlobals = sizeof kGlobals / sizeof kGlobals[0];
+static_assert(kNumGlobals == GsThread::kGlobalRegs);
+
+/// A state command's payload: one context and the globals.
+struct StateBlk {
+    GsRegs::Ctx ctx;
+    u64 glob[kNumGlobals];
+};
+
+constexpr size_t cmax(size_t a, size_t b) { return a > b ? a : b; }
+constexpr size_t kPayload = cmax(cmax(sizeof(Prim), sizeof(StateBlk)), cmax(sizeof(GsMemory::Trx), sizeof(GsPriv)));
+static_assert(std::is_trivially_copyable_v<Prim> && std::is_trivially_copyable_v<StateBlk> &&
+              std::is_trivially_copyable_v<GsMemory::Trx> && std::is_trivially_copyable_v<GsPriv>);
 
 constexpr s64 floor_div(s64 a, s64 b) {  // b > 0
     const s64 q = a / b;
     return (a % b != 0 && a < 0) ? q - 1 : q;
 }
 constexpr s64 ceil_div(s64 a, s64 b) { return -floor_div(-a, b); }
+
+bool same_trx(const GsMemory::Trx& a, const GsMemory::Trx& b) {
+    return a.active == b.active && a.dir == b.dir && a.psm == b.psm && a.bp == b.bp && a.bw == b.bw && a.x0 == b.x0 &&
+           a.y0 == b.y0 && a.w == b.w && a.h == b.h && a.x == b.x && a.y == b.y && a.carry_n == b.carry_n &&
+           std::memcmp(a.carry, b.carry, sizeof a.carry) == 0;
+}
 
 }  // namespace
 
@@ -49,22 +76,15 @@ struct GsThread::PageSet {
     void all() {
         for (u64& x : w) x = ~u64{0};
     }
-    void clear() {
-        for (u64& x : w) x = 0;
-    }
-    bool any() const {
-        for (u64 x : w)
-            if (x) return true;
-        return false;
-    }
     bool meets(const PageSet& o) const {
         for (unsigned i = 0; i < kPages / 64; ++i)
             if (w[i] & o.w[i]) return true;
         return false;
     }
-    PageSet& operator|=(const PageSet& o) {
-        for (unsigned i = 0; i < kPages / 64; ++i) w[i] |= o.w[i];
-        return *this;
+    template <class F>
+    void each(F fn) const {
+        for (unsigned i = 0; i < kPages / 64; ++i)
+            for (u64 x = w[i]; x != 0; x &= x - 1) fn(i * 64u + static_cast<u32>(std::countr_zero(x)));
     }
 };
 
@@ -119,17 +139,23 @@ void add_rect_wrap(Set& ps, const GsMemory::Swz& sw, u32 bp, u32 x, u32 w, u32 y
         for (unsigned j = 0; j < ny; ++j) add_rect(ps, sw, bp, xs[i][0], xs[i][1], ys[j][0], ys[j][1]);
 }
 
-/// True if the rows of buffer `sw` in [y0, y1] (x <= x1) can never share a
-/// memory word: a non-zero width, x inside it and a row span that does not
-/// wrap the 512 pages. (Then pixel -> word is one to one over the box, so
-/// workers drawing different rows touch different words.)
+/// True if the rows of buffer `sw` in page rows [pr_lo, pr_hi] can never
+/// share a memory word: a non-zero width and a row span that does not wrap
+/// the 512 pages (x inside the width is checked per prim). Then pixel ->
+/// word is one to one over the rows, so workers drawing different rows
+/// touch different words.
+bool span_disjoint(const GsMemory::Swz& sw, u32 pr_lo, u32 pr_hi) {
+    return sw.ppr >= 1 && u64{pr_hi - pr_lo + 1u} * sw.ppr <= kPages;
+}
 bool rows_disjoint(const GsMemory::Swz& sw, u32 x1, u32 pr_lo, u32 pr_hi) {
-    return sw.ppr >= 1 && (x1 >> sw.pw_log) < sw.ppr && u64{pr_hi - pr_lo + 1u} * sw.ppr <= kPages;
+    return (x1 >> sw.pw_log) < sw.ppr && span_disjoint(sw, pr_lo, pr_hi);
 }
 
-/// A superset of the pixels a prim can draw (inclusive, inside the
-/// scissor); false if there are none (then drawing it has no effect).
-bool prim_box(const Prim& p, const detail::State& st, s64 ofx, s64 ofy, s64& x0, s64& x1, s64& y0, s64& y1) {
+/// A superset of the pixels a prim can draw (inclusive, inside the scissor
+/// sx0..sx1 / sy0..sy1); false if there are none (then drawing it has no
+/// effect).
+bool prim_box(const Prim& p, s64 sx0, s64 sx1, s64 sy0, s64 sy1, s64 ofx, s64 ofy, s64& x0, s64& x1, s64& y0,
+              s64& y1) {
     unsigned need = 0;
     switch (p.type) {
         case prim_type::POINT: need = 1; break;
@@ -170,10 +196,10 @@ bool prim_box(const Prim& p, const detail::State& st, s64 ofx, s64 ofy, s64& x0,
             y1 = floor_div(hy, 16) + 1;
             break;
     }
-    if (x0 < st.sx0) x0 = st.sx0;
-    if (x1 > st.sx1) x1 = st.sx1;
-    if (y0 < st.sy0) y0 = st.sy0;
-    if (y1 > st.sy1) y1 = st.sy1;
+    if (x0 < sx0) x0 = sx0;
+    if (x1 > sx1) x1 = sx1;
+    if (y0 < sy0) y0 = sy0;
+    if (y1 > sy1) y1 = sy1;
     return x0 <= x1 && y0 <= y1;
 }
 
@@ -198,25 +224,41 @@ bool clut_src_pages(u64 tex0, u64 texclut, Set& ps) {
     return true;
 }
 
+/// A superset of the pages Crtc::readback reads for `priv`: each enabled
+/// circuit's picture, (DBX, DBY) + (DW + 1) / (MAGH + 1) x (DH + 1) /
+/// (MAGV + 1) pixels of DISPFB (gs_crtc.cpp).
+template <class Set>
+void capture_pages(const GsPriv& priv, Set& ps) {
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!(priv.pmode & (i == 0 ? EG::pmode::EN1 : EG::pmode::EN2))) continue;
+        const u64 fb = priv.dispfb[i], d = priv.display[i];
+        const u32 w = (EG::display::dw(d) + 1u) / (EG::display::magh(d) + 1u);
+        const u32 h = (EG::display::dh(d) + 1u) / (EG::display::magv(d) + 1u);
+        if (w == 0 || h == 0) continue;
+        const u32 bp = EG::dispfb::fbp(fb) * 32u, x = EG::dispfb::dbx(fb), y = EG::dispfb::dby(fb);
+        add_rect(ps, GsMemory::swz(EG::dispfb::psm(fb), bp, EG::dispfb::fbw(fb)), bp, x, x + w - 1u, y, y + h - 1u);
+    }
+}
+
 }  // namespace
 
 struct GsThread::Cmd {
     u8 kind = kDraw;
-    bool ok = false;
-    bool odd = false;
-    u32 off = 0, len = 0;  ///< image bytes in Batch::bytes
+    bool flag = false;  ///< capture: odd field
+    u32 len = 0;        ///< image bytes
     u64 a = 0, b = 0, c = 0;
-    Prim p;
-    GsRegs::Ctx ctx{};         ///< the prim's drawing context
-    u64 glob[kNumGlobals]{};  ///< kGlobals
-    GsMemory::Trx trx;
-    GsPriv priv;
-};
+    alignas(8) unsigned char pay[kPayload];
 
-struct GsThread::Batch {
-    std::unique_ptr<Cmd[]> cmds{new Cmd[kBatchCmds]};
-    unsigned n = 0;
-    std::vector<u8> bytes;
+    template <class T>
+    void put(const T& v) {
+        std::memcpy(pay, &v, sizeof v);
+    }
+    template <class T>
+    T get() const {
+        T v;
+        std::memcpy(&v, pay, sizeof v);
+        return v;
+    }
 };
 
 struct GsThread::Job {
@@ -228,41 +270,33 @@ struct GsThread::Job {
     s32 y0 = 0, y1 = -1;  ///< the prim's rows (prim_box)
 };
 
-struct GsThread::Worker {
-    std::thread th;
+/// A set of rows (RowSel) drawn in job order by whichever worker holds it.
+/// Stats and the cross-format log are only touched by the holder (and by the
+/// front at a full barrier, when every lane is done and nobody holds one).
+struct GsThread::Lane {
     RowSel rows;
     RasterStats stats;
     GsMemory::CrossLog xlog;
     alignas(64) std::atomic<u64> done{0};  ///< jobs finished (all of 0..done-1)
+    std::atomic<bool> busy{false};         ///< a worker holds it
 };
 
-/// What the jobs in flight touch.
-struct GsThread::Epoch {
-    /// A frame or Z buffer drawn by the jobs in flight: the pages it owns and
-    /// the page rows its boxes span (rows_disjoint over the whole epoch).
+/// Per-page dependencies of the jobs published so far (sequence numbers + 1,
+/// 0 = none; a job with seq < min_done_ is finished).
+struct GsThread::Deps {
+    u64 wseq[kPages]{};  ///< last job drawing into the page
+    u32 wid[kPages]{};   ///< the Surf::id that job drew
+    u64 rseq[kPages]{};  ///< last job reading the page as texture
+    /// A frame or Z buffer drawn by recent jobs: the page rows they span
+    /// (span_disjoint over the jobs in flight).
     struct Surf {
         u32 psm = 0, bp = 0, bw = 0;
         u32 pr_lo = 0, pr_hi = 0;
-        PageSet pages;
+        u32 id = 0;    ///< unique per (re)use of the slot; 0 = unused
+        u64 last = 0;  ///< last job drawing it (+1)
     };
-    static constexpr unsigned kSurfs = 8;
-    PageSet written;  ///< union of every Surf::pages
-    PageSet read;     ///< texture pages of the jobs in flight
     Surf surf[kSurfs];
-    unsigned nsurf = 0;
-    bool idle = true;  ///< nothing published since the last barrier
-
-    void clear() {
-        written.clear();
-        read.clear();
-        nsurf = 0;
-        idle = true;
-    }
-    int find(u32 psm, u32 bp, u32 bw) const {
-        for (unsigned i = 0; i < nsurf; ++i)
-            if (surf[i].psm == psm && surf[i].bp == bp && surf[i].bw == bw) return static_cast<int>(i);
-        return -1;
-    }
+    u32 next_id = 0;
 };
 
 // --- Waiter -------------------------------------------------------------------------------
@@ -288,84 +322,112 @@ void GsThread::Waiter::notify() {
 
 // --- lifetime -----------------------------------------------------------------------------
 
-GsThread::GsThread(GsMemory& mem, Rasterizer& raster, unsigned workers)
+GsThread::GsThread(GsMemory& mem, Rasterizer& raster, unsigned workers, u64 cmd_ring, u64 byte_ring)
     : mem_(mem),
       raster_(raster),
+      cmd_cap_(cmd_ring < 64 ? 64 : cmd_ring),
+      byte_cap_(byte_ring < 1024 ? 1024 : byte_ring),
+      cmds_(new Cmd[cmd_cap_]),
+      bytes_(new u8[byte_cap_]),
       ring_(new Job[kRing]),
-      epoch_(new Epoch),
+      deps_(new Deps),
       front_regs_(new GsRegs),
       clut_ring_(new u32[kClutSlots * 256u]()),
       clut_use_(kClutSlots, 0) {
     if (workers == 0) workers = 1;
     if (workers > 64) workers = 64;
-    for (unsigned k = 0; k < workers; ++k) {
-        workers_.push_back(std::make_unique<Worker>());
-        workers_.back()->rows = RowSel{kRowShift, workers, k};
+    const unsigned lanes = workers == 1 ? 1u : workers * kLanesPerWorker;
+    for (unsigned k = 0; k < lanes; ++k) {
+        lanes_.push_back(std::make_unique<Lane>());
+        lanes_.back()->rows = RowSel{kRowShift, lanes, k};
     }
-    for (unsigned k = 0; k < workers; ++k) workers_[k]->th = std::thread([this, k] { worker_main(k); });
+    for (unsigned k = 0; k < workers; ++k) threads_.emplace_back([this, k] { worker_main(k); });
     front_ = std::thread([this] { front_main(); });
 }
 
 GsThread::~GsThread() {
     sync();
-    {
-        std::lock_guard<std::mutex> lk(q_mu_);
-        stop_ = true;
-    }
-    q_cv_.notify_all();
+    stop_.store(true);
+    cmd_wait_.notify();
     front_.join();
-    for (auto& w : workers_) w->th.join();
+    for (std::thread& t : threads_) t.join();
     if (std::getenv("PS2EMU_GS_DIAG")) {
-        std::fprintf(stderr, "gs_thread: workers %u jobs %" PRIu64 " serial %" PRIu64 " barriers %" PRIu64 " empty %" PRIu64 "\n",
-                     workers(), diag_.jobs, diag_.serial, diag_.barriers, diag_.empty);
+        std::fprintf(stderr,
+                     "gs_thread: workers %u cmds %" PRIu64 " states %" PRIu64 " jobs %" PRIu64 " empty %" PRIu64
+                     " serial %" PRIu64 " barriers %" PRIu64 " waits %" PRIu64 "\n",
+                     workers(), diag_.cmds, diag_.states, diag_.jobs, diag_.empty, diag_.serial, diag_.barriers,
+                     diag_.waits);
     }
 }
 
 // --- emulation side -----------------------------------------------------------------------
 
-GsThread::Batch* GsThread::get_batch() {
-    std::unique_lock<std::mutex> lk(q_mu_);
-    if (free_.empty() && batches_.size() < kMaxBatches) {
-        batches_.push_back(std::make_unique<Batch>());
-        return batches_.back().get();
-    }
-    free_cv_.wait(lk, [&] { return !free_.empty(); });
-    Batch* b = free_.back();
-    free_.pop_back();
-    return b;
+void GsThread::publish_cmds() {
+    open_img_ = nullptr;
+    unpub_bytes_ = 0;
+    if (pub_head_ == head_) return;
+    pub_head_ = head_;
+    cmd_pub_.store(head_);
+    cmd_wait_.notify();
+}
+
+void GsThread::maybe_publish() {
+    if (head_ - pub_head_ >= kPublishCmds || unpub_bytes_ >= kPublishBytes) publish_cmds();
 }
 
 GsThread::Cmd& GsThread::push(u8 kind) {
-    if (!cur_) cur_ = get_batch();
-    Cmd& c = cur_->cmds[cur_->n++];
+    if (head_ - cmd_done_.load(std::memory_order_acquire) >= cmd_cap_) {
+        publish_cmds();
+        space_wait_.wait([&] { return head_ - cmd_done_.load() < cmd_cap_; });
+    }
+    Cmd& c = cmds_[head_ % cmd_cap_];
+    ++head_;
+    ++diag_.cmds;
     c.kind = kind;
+    open_img_ = nullptr;
     return c;
 }
 
-void GsThread::submit() {
-    if (!cur_ || cur_->n == 0) return;
-    {
-        std::lock_guard<std::mutex> lk(q_mu_);
-        queue_.push_back(cur_);
-        cur_ = nullptr;
-    }
-    q_cv_.notify_one();
-}
-
 void GsThread::draw(const Prim& p, const GsRegs& regs, bool ok) {
+    if (p.type < 7) ++raster_.stats.prims[p.type];
+    if (!ok) return;
+    // A prim with nothing inside the scissor draws nothing: it only counts.
+    const unsigned k = p.ctx();
+    const GsRegs::Ctx cx = regs.ctx(k);
+    s64 bx0, bx1, by0, by1;
+    if (!prim_box(p, f::scissor_x0(cx.scissor), f::scissor_x1(cx.scissor), f::scissor_y0(cx.scissor),
+                  f::scissor_y1(cx.scissor), f::xyoffset_x(cx.xyoffset), f::xyoffset_y(cx.xyoffset), bx0, bx1, by0,
+                  by1)) {
+        ++diag_.empty;
+        return;
+    }
+    u64 glob[kNumGlobals];
+    for (unsigned i = 0; i < kNumGlobals; ++i) glob[i] = regs.r[kGlobals[i]];
+    if (!sent_valid_[k] || std::memcmp(&cx, &sent_ctx_[k], sizeof cx) != 0 ||
+        std::memcmp(glob, sent_glob_, sizeof glob) != 0) {
+        StateBlk s;
+        s.ctx = cx;
+        std::memcpy(s.glob, glob, sizeof glob);
+        Cmd& c = push(kState);
+        c.a = k;
+        c.put(s);
+        sent_ctx_[k] = cx;
+        std::memcpy(sent_glob_, glob, sizeof glob);
+        sent_valid_[k] = true;
+        // The globals are shared: the other context's copy is stale only in
+        // them, and they were just sent.
+        ++diag_.states;
+    }
     Cmd& c = push(kDraw);
-    c.ok = ok;
-    c.p = p;
-    c.ctx = regs.ctx(p.ctx());
-    for (unsigned i = 0; i < kNumGlobals; ++i) c.glob[i] = regs.r[kGlobals[i]];
-    if (cur_->n == kBatchCmds) submit();
+    c.put(p);
+    maybe_publish();
 }
 
 void GsThread::clut_load(u64 tex0, u64 texclut) {
     Cmd& c = push(kClut);
     c.a = tex0;
     c.b = texclut;
-    if (cur_->n == kBatchCmds) submit();
+    maybe_publish();
 }
 
 void GsThread::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
@@ -373,33 +435,65 @@ void GsThread::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
     c.a = bitbltbuf;
     c.b = trxpos;
     c.c = trxreg;
-    if (cur_->n == kBatchCmds) submit();
+    maybe_publish();
 }
 
-void GsThread::image(const GsMemory::Trx& before, std::span<const u8> bytes) {
+void GsThread::image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::span<const u8> bytes) {
     if (bytes.empty()) return;
-    Cmd& c = push(kImage);
-    c.trx = before;
-    c.off = static_cast<u32>(cur_->bytes.size());
-    c.len = static_cast<u32>(bytes.size());
-    cur_->bytes.insert(cur_->bytes.end(), bytes.begin(), bytes.end());
-    if (cur_->n == kBatchCmds || cur_->bytes.size() >= kBatchBytes) submit();
+    if (bytes.size() > byte_cap_ / 4) {
+        // Only direct callers send this much at once: hand it over in parts.
+        GsMemory::Trx t = before;
+        while (!bytes.empty()) {
+            const size_t n = bytes.size() < byte_cap_ / 4 ? bytes.size() : static_cast<size_t>(byte_cap_ / 4);
+            const GsMemory::Trx b = t;
+            mem_.trx_write(t, bytes.first(n), false);
+            image(b, n == bytes.size() ? after : t, bytes.first(n));
+            bytes = bytes.subspan(n);
+        }
+        return;
+    }
+    const u64 n = bytes.size();
+    // Room for n contiguous bytes (skipping the ring's tail if they do not fit).
+    const u64 at = bhead_ % byte_cap_;
+    const bool contiguous = at + n <= byte_cap_;
+    const u64 start = contiguous ? bhead_ : bhead_ + (byte_cap_ - at);
+    if (start + n - bytes_done_.load(std::memory_order_acquire) > byte_cap_) {
+        publish_cmds();
+        space_wait_.wait([&] { return start + n - bytes_done_.load() <= byte_cap_; });
+    }
+    std::memcpy(bytes_.get() + start % byte_cap_, bytes.data(), n);
+    // (Appending needs the bytes to follow the command's in the ring itself, not across its end.)
+    if (open_img_ && open_img_->a % byte_cap_ + open_img_->len + n <= byte_cap_ &&
+        same_trx(before, img_after_)) {
+        // The same transfer continues: one command, one trx_write on the front.
+        open_img_->len += static_cast<u32>(n);
+    } else {
+        Cmd& c = push(kImage);
+        c.put(before);
+        c.a = start;
+        c.len = static_cast<u32>(n);
+        open_img_ = &c;
+    }
+    bhead_ = start + n;
+    img_after_ = after;
+    unpub_bytes_ += n;
+    if (head_ - pub_head_ >= kPublishCmds || unpub_bytes_ >= kPublishBytes) publish_cmds();
 }
 
 void GsThread::capture(const GsPriv& priv, bool odd_field, u64 index) {
     Cmd& c = push(kCapture);
-    c.priv = priv;
-    c.odd = odd_field;
+    c.put(priv);
+    c.flag = odd_field;
     c.a = index;
     ++caps_issued_;
-    submit();
+    publish_cmds();
 }
 
 void GsThread::sync() {
     const u64 t = ++sync_issued_;
     Cmd& c = push(kSync);
     c.a = t;
-    submit();
+    publish_cmds();
     std::vector<GsMemory::CrossNote> notes;
     {
         std::unique_lock<std::mutex> lk(done_mu_);
@@ -428,32 +522,54 @@ void GsThread::wait_capture() {
 // --- front thread -------------------------------------------------------------------------
 
 void GsThread::front_main() {
+    u64 tail = 0;
     for (;;) {
-        Batch* b = nullptr;
-        {
-            std::unique_lock<std::mutex> lk(q_mu_);
-            q_cv_.wait(lk, [&] { return !queue_.empty() || stop_; });
-            if (queue_.empty()) break;
-            b = queue_.front();
-            queue_.pop_front();
+        u64 head = cmd_pub_.load();
+        if (head == tail) {
+            cmd_wait_.wait([&] { return cmd_pub_.load() != tail || stop_.load(); });
+            head = cmd_pub_.load();
+            if (head == tail) {
+                if (stop_.load()) break;
+                continue;
+            }
         }
-        for (unsigned i = 0; i < b->n; ++i) exec(b->cmds[i], *b);
-        b->n = 0;
-        b->bytes.clear();
-        {
-            std::lock_guard<std::mutex> lk(q_mu_);
-            free_.push_back(b);
+        while (tail < head) {
+            exec(cmds_[tail % cmd_cap_]);
+            ++tail;
+            if (tail % kDoneEvery == 0 || tail == head) {
+                cmd_done_.store(tail);
+                space_wait_.notify();
+            }
         }
-        free_cv_.notify_one();
     }
     barrier();
     workers_stop_.store(true);
     work_.notify();
 }
 
-void GsThread::exec(const Cmd& c, const Batch& b) {
+void GsThread::exec(const Cmd& c) {
     switch (c.kind) {
         case kDraw: exec_draw(c); return;
+        case kState: {
+            const StateBlk s = c.get<StateBlk>();
+            GsRegs& g = *front_regs_;
+            const u32 k = static_cast<u32>(c.a);
+            g.r[R::XYOFFSET_1 + k] = s.ctx.xyoffset;
+            g.r[R::SCISSOR_1 + k] = s.ctx.scissor;
+            g.r[R::TEX0_1 + k] = s.ctx.tex0;
+            g.r[R::TEX1_1 + k] = s.ctx.tex1;
+            g.r[R::TEX2_1 + k] = s.ctx.tex2;
+            g.r[R::CLAMP_1 + k] = s.ctx.clamp;
+            g.r[R::MIPTBP1_1 + k] = s.ctx.miptbp1;
+            g.r[R::MIPTBP2_1 + k] = s.ctx.miptbp2;
+            g.r[R::ALPHA_1 + k] = s.ctx.alpha;
+            g.r[R::TEST_1 + k] = s.ctx.test;
+            g.r[R::FBA_1 + k] = s.ctx.fba;
+            g.r[R::FRAME_1 + k] = s.ctx.frame;
+            g.r[R::ZBUF_1 + k] = s.ctx.zbuf;
+            for (unsigned i = 0; i < kNumGlobals; ++i) g.r[kGlobals[i]] = s.glob[i];
+            return;
+        }
         case kClut: {
             PageSet src;
             if (clut_src_pages(c.a, c.b, src)) clear_for(&src, nullptr);
@@ -476,19 +592,25 @@ void GsThread::exec(const Cmd& c, const Batch& b) {
             return;
         }
         case kImage: {
-            GsMemory::Trx t = c.trx;
+            GsMemory::Trx t = c.get<GsMemory::Trx>();
             if (t.active && t.dir == 0 && psm::valid(t.psm)) {
                 PageSet dst;
                 add_rect_wrap(dst, GsMemory::swz(t.psm, t.bp, t.bw), t.bp, t.x0, t.w, t.y0, t.h);
                 clear_for(nullptr, &dst);
             }
-            mem_.trx_write(t, std::span<const u8>(b.bytes.data() + c.off, c.len));
+            mem_.trx_write(t, std::span<const u8>(bytes_.get() + c.a % byte_cap_, c.len));
+            bytes_done_.store(c.a + c.len);
             return;
         }
         case kCapture: {
-            barrier();
+            // Only the jobs drawing into the pages shown need to be done;
+            // nothing published later can write them before the readback.
+            const GsPriv priv = c.get<GsPriv>();
+            PageSet src;
+            capture_pages(priv, src);
+            clear_for(&src, nullptr);
             Capture cap;
-            crtc_.readback(c.priv, mem_, c.odd, cap.frame);
+            crtc_.readback(priv, mem_, c.flag, cap.frame);
             cap.index = c.a;
             {
                 std::lock_guard<std::mutex> lk(done_mu_);
@@ -509,28 +631,50 @@ void GsThread::exec(const Cmd& c, const Batch& b) {
     }
 }
 
+u64 GsThread::min_done() const {
+    u64 m = seq_;
+    for (const auto& w : lanes_) {
+        const u64 d = w->done.load();
+        if (d < m) m = d;
+    }
+    return m;
+}
+
+void GsThread::wait_done(u64 need) {
+    if (need <= min_done_) return;
+    min_done_ = min_done();
+    if (need <= min_done_) return;
+    ++diag_.waits;
+    drain_.wait([&] {
+        for (const auto& w : lanes_)
+            if (w->done.load() < need) return false;
+        return true;
+    });
+    min_done_ = min_done();
+}
+
 void GsThread::clear_for(const PageSet* pages_read, const PageSet* pages_written) {
-    if (epoch_->idle) return;
-    const Epoch& e = *epoch_;
-    const bool hit = (pages_read && pages_read->meets(e.written)) ||
-                     (pages_written && (pages_written->meets(e.written) || pages_written->meets(e.read)));
-    if (hit) barrier();
+    const Deps& d = *deps_;
+    u64 need = 0;
+    if (pages_read) pages_read->each([&](u32 p) { need = d.wseq[p] > need ? d.wseq[p] : need; });
+    if (pages_written)
+        pages_written->each([&](u32 p) {
+            if (d.wseq[p] > need) need = d.wseq[p];
+            if (d.rseq[p] > need) need = d.rseq[p];
+        });
+    wait_done(need);
 }
 
 void GsThread::barrier() {
     ++diag_.barriers;
-    drain_.wait([&] {
-        for (const auto& w : workers_)
-            if (w->done.load() < seq_) return false;
-        return true;
-    });
-    GsMemory::CrossLog* logs[64];
+    wait_done(seq_);
+    GsMemory::CrossLog* logs[kMaxLanes];
     unsigned n = 0;
-    for (const auto& w : workers_) {
+    for (const auto& w : lanes_) {
         raster_.stats.pixels += w->stats.pixels;
         raster_.stats.texels += w->stats.texels;
         w->stats = RasterStats{};
-        if (n < 64) logs[n++] = &w->xlog;
+        if (n < kMaxLanes) logs[n++] = &w->xlog;
     }
     mem_.merge_cross(logs, n, &front_notes_);
     if (!front_notes_.empty()) {
@@ -538,7 +682,6 @@ void GsThread::barrier() {
         notes_.insert(notes_.end(), front_notes_.begin(), front_notes_.end());
         front_notes_.clear();
     }
-    epoch_->clear();
 }
 
 const u32* GsThread::clut_slot(const detail::State& st) {
@@ -549,14 +692,7 @@ const u32* GsThread::clut_slot(const detail::State& st) {
         return clut_ring_.get() + clut_cur_ * 256u;
     }
     const unsigned slot = (clut_cur_ + 1u) % kClutSlots;
-    const u64 used = clut_use_[slot];
-    if (used != 0) {
-        drain_.wait([&] {
-            for (const auto& w : workers_)
-                if (w->done.load() < used) return false;
-            return true;
-        });
-    }
+    wait_done(clut_use_[slot]);
     u32* dst = clut_ring_.get() + slot * 256u;
     detail::decode_clut(st, k, mem_, dst);
     clut_cur_ = slot;
@@ -569,58 +705,28 @@ const u32* GsThread::clut_slot(const detail::State& st) {
 }
 
 void GsThread::publish(Job& j) {
-    if (seq_ >= kRing) {
-        const u64 need = seq_ - kRing + 1;  // the job that last used this slot is done
-        drain_.wait([&] {
-            for (const auto& w : workers_)
-                if (w->done.load() < need) return false;
-            return true;
-        });
-    }
+    if (seq_ >= kRing) wait_done(seq_ - kRing + 1);  // the job that last used this slot is done
     j.seq = seq_;
     ring_[seq_ % kRing] = j;
     ++seq_;
     pub_.store(seq_);
     work_.notify();
-    epoch_->idle = false;
     ++diag_.jobs;
 }
 
 void GsThread::exec_draw(const Cmd& c) {
-    const Prim& p = c.p;
-    if (p.type < 7) ++raster_.stats.prims[p.type];
-    if (!c.ok) return;
-
-    // The registers decode_state reads, back in a GsRegs.
-    GsRegs& g = *front_regs_;
-    const u32 k = p.ctx();
-    const GsRegs::Ctx& cx = c.ctx;
-    g.r[R::XYOFFSET_1 + k] = cx.xyoffset;
-    g.r[R::SCISSOR_1 + k] = cx.scissor;
-    g.r[R::TEX0_1 + k] = cx.tex0;
-    g.r[R::TEX1_1 + k] = cx.tex1;
-    g.r[R::TEX2_1 + k] = cx.tex2;
-    g.r[R::CLAMP_1 + k] = cx.clamp;
-    g.r[R::MIPTBP1_1 + k] = cx.miptbp1;
-    g.r[R::MIPTBP2_1 + k] = cx.miptbp2;
-    g.r[R::ALPHA_1 + k] = cx.alpha;
-    g.r[R::TEST_1 + k] = cx.test;
-    g.r[R::FBA_1 + k] = cx.fba;
-    g.r[R::FRAME_1 + k] = cx.frame;
-    g.r[R::ZBUF_1 + k] = cx.zbuf;
-    for (unsigned i = 0; i < kNumGlobals; ++i) g.r[kGlobals[i]] = c.glob[i];
-
     Job j;
-    j.p = p;
+    j.p = c.get<Prim>();
+    const Prim& p = j.p;
+    const GsRegs& g = *front_regs_;
+    const u32 k = p.ctx();
     j.st = detail::decode_state(p, g);
-    j.ofx = f::xyoffset_x(cx.xyoffset);
-    j.ofy = f::xyoffset_y(cx.xyoffset);
+    const u64 xyoffset = g.r[R::XYOFFSET_1 + k];
+    j.ofx = f::xyoffset_x(xyoffset);
+    j.ofy = f::xyoffset_y(xyoffset);
     const detail::State& st = j.st;
     s64 bx0, bx1, by0, by1;
-    if (!prim_box(p, st, j.ofx, j.ofy, bx0, bx1, by0, by1)) {
-        ++diag_.empty;
-        return;
-    }
+    if (!prim_box(p, st.sx0, st.sx1, st.sy0, st.sy1, j.ofx, j.ofy, bx0, bx1, by0, by1)) return;  // culled already
     const u32 x0 = static_cast<u32>(bx0), x1 = static_cast<u32>(bx1), y0 = static_cast<u32>(by0),
               y1 = static_cast<u32>(by1);
     j.y0 = static_cast<s32>(y0);
@@ -661,77 +767,113 @@ void GsThread::exec_draw(const Cmd& c) {
         return;
     }
 
-    // Against the jobs in flight.
-    auto admits = [&]() {
-        const Epoch& e = *epoch_;
-        if (e.idle) return true;
-        if (tex && tp.meets(e.written)) return false;
-        if (fp.meets(e.read) || zp.meets(e.read)) return false;
-        const int fi = e.find(st.fpsm, st.fbp, st.fbw);
-        const int zi = zacc ? e.find(st.zpsm, st.zbp, st.fbw) : -1;
-        const unsigned add = (fi < 0 ? 1u : 0u) + (zacc && zi < 0 ? 1u : 0u);
-        if (e.nsurf + add > Epoch::kSurfs) return false;
-        for (unsigned i = 0; i < e.nsurf; ++i) {
-            if (static_cast<int>(i) != fi && fp.meets(e.surf[i].pages)) return false;
-            if (zacc && static_cast<int>(i) != zi && zp.meets(e.surf[i].pages)) return false;
-        }
-        auto span_ok = [&](int si, const GsMemory::Swz& sw, u32 pr0, u32 pr1) {
-            if (si < 0) return true;
-            const Epoch::Surf& s = e.surf[si];
-            return rows_disjoint(sw, x1, pr0 < s.pr_lo ? pr0 : s.pr_lo, pr1 > s.pr_hi ? pr1 : s.pr_hi);
-        };
-        return span_ok(fi, st.fsw, fpr0, fpr1) && (!zacc || span_ok(zi, st.zsw, zpr0, zpr1));
+    // Against the jobs in flight: the latest job this one must not overlap.
+    Deps& d = *deps_;
+    u64 need = 0;
+    auto at_least = [&](u64 v) {
+        if (v > need) need = v;
     };
-    if (!admits()) barrier();
-
-    Epoch& e = *epoch_;
-    auto own = [&](u32 psm, u32 bp, u32 bw, u32 pr0, u32 pr1, const PageSet& pages) {
-        int si = e.find(psm, bp, bw);
-        if (si < 0) {
-            si = static_cast<int>(e.nsurf++);
-            Epoch::Surf& s = e.surf[si];
-            s.psm = psm;
-            s.bp = bp;
-            s.bw = bw;
-            s.pr_lo = pr0;
-            s.pr_hi = pr1;
-            s.pages.clear();
+    // The buffer's slot: same (psm, bp, bw) as recent jobs, with the page
+    // rows of all of them still apart; else a slot whose jobs are done.
+    auto surface = [&](u32 psm, u32 bp, u32 bw, const GsMemory::Swz& sw, u32 pr0, u32 pr1,
+                       u32 keep) -> Deps::Surf& {
+        for (Deps::Surf& s : d.surf) {
+            if (s.id == 0 || s.psm != psm || s.bp != bp || s.bw != bw) continue;
+            const u32 lo = pr0 < s.pr_lo ? pr0 : s.pr_lo, hi = pr1 > s.pr_hi ? pr1 : s.pr_hi;
+            if (span_disjoint(sw, lo, hi)) {
+                s.pr_lo = lo;
+                s.pr_hi = hi;
+            } else {
+                at_least(s.last);  // after those, only this job's rows are in flight
+                s.pr_lo = pr0;
+                s.pr_hi = pr1;
+            }
+            return s;
         }
-        Epoch::Surf& s = e.surf[si];
-        if (pr0 < s.pr_lo) s.pr_lo = pr0;
-        if (pr1 > s.pr_hi) s.pr_hi = pr1;
-        s.pages |= pages;
-        e.written |= pages;
+        // A new buffer takes the slot with the oldest last job (never the
+        // slot `keep`, the frame of this very prim).
+        Deps::Surf* pick = nullptr;
+        for (Deps::Surf& s : d.surf)
+            if ((keep == 0 || s.id != keep) && (!pick || s.last < pick->last)) pick = &s;
+        at_least(pick->last);
+        pick->psm = psm;
+        pick->bp = bp;
+        pick->bw = bw;
+        pick->pr_lo = pr0;
+        pick->pr_hi = pr1;
+        pick->id = ++d.next_id;
+        return *pick;
     };
-    own(st.fpsm, st.fbp, st.fbw, fpr0, fpr1, fp);
-    if (zacc) own(st.zpsm, st.zbp, st.fbw, zpr0, zpr1, zp);
-    if (tex) e.read |= tp;
+    const u32 fid = surface(st.fpsm, st.fbp, st.fbw, st.fsw, fpr0, fpr1, 0).id;
+    // (A Z buffer with the frame's own (psm, bp, bw) meets fp: drawn serially above.)
+    const u32 zid = zacc ? surface(st.zpsm, st.zbp, st.fbw, st.zsw, zpr0, zpr1, fid).id : 0;
+    if (tex) tp.each([&](u32 pg) { at_least(d.wseq[pg]); });
+    auto writes = [&](const PageSet& ps, u32 id) {
+        ps.each([&](u32 pg) {
+            at_least(d.rseq[pg]);
+            if (d.wid[pg] != id) at_least(d.wseq[pg]);
+        });
+    };
+    writes(fp, fid);
+    if (zacc) writes(zp, zid);
+    wait_done(need);
 
     j.clut = (st.tme && st.tkind == detail::TexKind::Clut) ? clut_slot(st) : clut_ring_.get();
+    const u64 mine = seq_ + 1;
     publish(j);
+    fp.each([&](u32 pg) {
+        d.wseq[pg] = mine;
+        d.wid[pg] = fid;
+    });
+    if (zacc)
+        zp.each([&](u32 pg) {
+            d.wseq[pg] = mine;
+            d.wid[pg] = zid;
+        });
+    if (tex) tp.each([&](u32 pg) { d.rseq[pg] = mine; });
+    for (Deps::Surf& s : d.surf)
+        if (s.id == fid || (zacc && s.id == zid)) s.last = mine;
 }
 
 // --- workers ------------------------------------------------------------------------------
 
 void GsThread::worker_main(unsigned k) {
-    Worker& w = *workers_[k];
-    u64 next = 0;
+    const unsigned n = static_cast<unsigned>(lanes_.size());
+    unsigned at = (k * kLanesPerWorker) % n;  // spread the workers over the lanes
+    // A lane with jobs to draw that nobody holds.
+    auto open = [&](const Lane& l) { return l.done.load() < pub_.load() && !l.busy.load(); };
     for (;;) {
-        work_.wait([&] { return pub_.load() > next || workers_stop_.load(); });
-        const u64 end = pub_.load();
-        if (end <= next) {
-            if (workers_stop_.load()) return;
-            continue;
-        }
-        for (; next < end; ++next) {
-            const Job& j = ring_[next % kRing];
-            if (w.rows.any(j.y0, j.y1)) {
-                w.xlog.job = j.seq;
-                Rasterizer::draw_rows(j.p, j.st, j.ofx, j.ofy, j.clut, mem_, w.rows, w.stats, &w.xlog);
+        bool drew = false;
+        for (unsigned i = 0; i < n && !drew; ++i) {
+            const unsigned li = (at + i) % n;
+            Lane& l = *lanes_[li];
+            if (!open(l) || l.busy.exchange(true)) continue;
+            // Held: draw the next jobs of this lane's rows, in order.
+            u64 next = l.done.load();
+            const u64 pub = pub_.load();
+            const u64 end = pub - next > kLaneChunk ? next + kLaneChunk : pub;
+            for (; next < end; ++next) {
+                const Job& j = ring_[next % kRing];
+                if (l.rows.any(j.y0, j.y1)) {
+                    l.xlog.job = j.seq;
+                    Rasterizer::draw_rows(j.p, j.st, j.ofx, j.ofy, j.clut, mem_, l.rows, l.stats, &l.xlog);
+                }
+                l.done.store(next + 1);
+                drain_.notify();
             }
-            w.done.store(next + 1);
-            drain_.notify();
+            l.busy.store(false);
+            if (end < pub) work_.notify();  // more there: another worker may take it
+            at = li;                        // stay with these rows (their cache lines)
+            drew = true;
         }
+        if (drew) continue;
+        work_.wait([&] {
+            if (workers_stop_.load()) return true;
+            for (const auto& l : lanes_)
+                if (open(*l)) return true;
+            return false;
+        });
+        if (workers_stop_.load()) return;
     }
 }
 

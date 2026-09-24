@@ -270,7 +270,7 @@ size_t Gs::image_write(std::span<const u8> bytes) {
         // thread stores the same bytes from the same starting cursor.
         const GsMemory::Trx before = trx_;
         const size_t n = mem_.trx_write(trx_, bytes, false);
-        async_->image(before, bytes.first(n));
+        async_->image(before, trx_, bytes.first(n));
         return n;
     }
     return mem_.trx_write(trx_, bytes);

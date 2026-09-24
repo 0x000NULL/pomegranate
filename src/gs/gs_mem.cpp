@@ -460,7 +460,7 @@ size_t GsMemory::trx_write(Trx& t, std::span<const u8> data, bool store) {
     }
     if (t.carry_n > sizeof t.carry) t.carry_n = 0;
     const u32 nb = stream_bytes(t.psm);
-    const Swz sw = swz(t.psm, t.bp, t.bw);
+    const Swz sw = store ? swz(t.psm, t.bp, t.bw) : Swz{};  // only stores use it
     size_t i = 0;
     while (i < data.size() && t.active) {
         if (nb != 0 && t.carry_n == 0 && data.size() - i >= nb) {

@@ -68,11 +68,12 @@ struct Rig {
         ee::Intc intc{ee::IrqLine{}};
         Gs gs{mem, rast, intc};
         std::unique_ptr<GsThread> th;
-        explicit One(unsigned workers) {
+        One(unsigned workers, bool small) {
             intc.reset();
             gs.reset();
             if (workers) {
-                th = std::make_unique<GsThread>(mem, rast, workers);
+                th = small ? std::make_unique<GsThread>(mem, rast, workers, 64, 1024)
+                           : std::make_unique<GsThread>(mem, rast, workers);
                 gs.set_async(th.get());
             }
         }
@@ -82,8 +83,9 @@ struct Rig {
         }
     };
     std::vector<std::unique_ptr<One>> v;
-    explicit Rig(std::initializer_list<unsigned> workers) {
-        for (unsigned w : workers) v.push_back(std::make_unique<One>(w));
+    /// small: tiny hand-over rings, so they wrap and fill all the time.
+    explicit Rig(std::initializer_list<unsigned> workers, bool small = false) {
+        for (unsigned w : workers) v.push_back(std::make_unique<One>(w, small));
     }
     void reg(u32 r, u64 val) {
         for (auto& o : v) o->gs.write_reg(r, val);
@@ -230,7 +232,8 @@ void random_transfer(Rng& r, Rig& g, bool calm) {
     const unsigned bits = psm::bpp(p);
     size_t left = (static_cast<size_t>(w) * h * bits + 7) / 8 + r.below(24);
     while (left > 0) {
-        const size_t n = std::min<size_t>(left, 1u + r.below(700));
+        // GIF-like quadwords half the time (coalesced into one command).
+        const size_t n = std::min<size_t>(left, r.chance(50) ? 16u : 1u + r.below(700));
         std::vector<u8> bytes(n);
         for (u8& b : bytes) b = static_cast<u8>(r.next());
         g.image(bytes);
@@ -238,9 +241,9 @@ void random_transfer(Rng& r, Rig& g, bool calm) {
     }
 }
 
-void run_stream(u64 seed, unsigned steps, bool calm) {
+void run_stream(u64 seed, unsigned steps, bool calm, bool small = false) {
     Rng r{seed};
-    Rig g({0u, 1u, 2u, 4u, 8u});
+    Rig g({0u, 1u, 2u, 4u, 8u}, small);
     g.fill(r);
     random_globals(r, g);
     random_context(r, g, 0, calm);
@@ -335,4 +338,9 @@ TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8")
             CHECK(got.cross == ref.cross);
         }
     }
+}
+
+TEST_CASE("GS thread: tiny hand-over rings (wrap-around, full rings, split images) change nothing") {
+    for (u64 seed = 21; seed <= 23; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1200, false, true);
+    for (u64 seed = 24; seed <= 26; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1200, true, true);
 }

@@ -6,42 +6,60 @@
 // on the emulation thread, so SIGNAL/FINISH/LABEL, CSR/IMR and every other
 // register read behave exactly as before (drawing is still "synchronous"
 // as far as the guest can tell). What it hands over, in program order, is
-// the work that reads or writes GS memory: primitive draws (with a copy of
-// the registers they use), host->local transfer bytes (the cursor already
-// advanced by GsMemory::trx_write(store = false)), local->local copies,
-// CLUT loads and CRTC captures. Guest-error counters of a prim are counted
-// at the kick (Rasterizer::precheck), so g_counters is only ever touched by
-// the emulation thread. Before anything reads GS memory or the raster
-// statistics - save/load state, state_hash, reset, Machine::run returning
-// (summary, bench, frontends), the gs_mem()/raster() accessors - the
-// emulation thread calls sync(), which returns once every command is done.
+// the work that reads or writes GS memory: primitive draws, host->local
+// transfer bytes (the cursor already advanced by GsMemory::trx_write(store =
+// false)), local->local copies, CLUT loads and CRTC captures. Guest-error
+// counters of a prim are counted at the kick (Rasterizer::precheck), and
+// RasterStats::prims there too, so a prim that cannot draw a pixel (precheck
+// false, nothing inside the scissor, too few vertices) never leaves the
+// emulation thread (M7 lane G). Before anything reads GS memory or the
+// raster statistics - save/load state, state_hash, reset, Machine::run
+// returning (summary, bench, frontends), the gs_mem()/raster() accessors -
+// the emulation thread calls sync(), which returns once every command is
+// done.
+//
+// Hand-over (lane G): a single-producer / single-consumer ring of fixed-size
+// commands plus a byte ring for image data, published in groups with one
+// atomic store; nobody takes a lock per command, and a side only sleeps
+// (and is woken) after spinning dry. A draw carries only its Prim: the
+// drawing context and the global registers it uses travel in a separate
+// state command, sent only when they differ from the last one sent.
+// Consecutive image chunks of one transfer are coalesced into one command.
 //
 // GS front thread. Executes the commands in order. A draw is decoded once
 // (detail::decode_state, the CLUT decoded into a ring slot) and published as
-// a job to N raster workers; worker k draws only the rows y with
-// ((y >> kRowShift) % N) == k of every job, in job order. Pixels in
+// a job to N raster workers. The rows are dealt to L = 2N lanes (1 for
+// N = 1): lane k holds the rows y with ((y >> kRowShift) % L) == k, and
+// draws them for every job in job order; a worker takes whichever lane has
+// jobs left and nobody holds (preferring the last one it held), so a slow
+// or descheduled worker delays one lane, not a fixed share (lane G). Pixels in
 // different rows never interact inside a buffer, so this is exact as long as
-// the jobs in flight cannot see each other across rows. The front keeps an
-// "epoch" of what the in-flight jobs touch (8 KB page sets: pages owned by
-// each frame/Z buffer, pages read as texture) and waits for the workers to
-// drain (a barrier) before anything that could: a texture read of a page
-// written in the epoch (render to texture), a buffer write to a page read or
-// owned by another buffer, a buffer whose rows could alias in memory (FBW 0,
-// x beyond the buffer width, a row span that wraps the 4 MB). A prim that
-// conflicts with itself (its texture or Z inside its own frame pages) is
-// drawn whole by the front after a barrier. Transfers, copies and CLUT
-// loads run on the front at once when their pages are clear of the epoch,
-// else after a barrier; captures always after a barrier.
+// the jobs in flight cannot see each other across rows. Dependencies are
+// tracked per 8 KB page (lane G; lane T used one "epoch" of page sets
+// emptied by full barriers): the last job writing each page (and which
+// buffer it drew), the last job reading it as texture. A new job, transfer,
+// copy, CLUT load or capture waits only until the workers are past the
+// jobs it depends on - a texture read of a page some job writes (render to
+// texture), a write to a page a job reads or another buffer writes, a
+// capture of a page being drawn - which are usually long finished. A frame
+// or Z buffer drawn by several jobs in flight must keep their rows apart in
+// memory (a non-zero width, x inside it, the page rows spanned by the jobs
+// in flight not wrapping the 4 MB), else the new job waits for the older
+// ones. A prim that conflicts with itself (its texture or Z inside its own
+// frame pages, or rows that alias) is drawn whole by the front after a full
+// barrier (all workers idle).
 //
-// Order-dependent side state is merged in drawing order at each barrier:
-// per-worker RasterStats are summed; cross-format reads go through
-// per-worker GsMemory::CrossLogs whose first occurrences are ordered by
-// (job, row, sequence) - the order a single pass visits them - before
-// cross_seen_ / the log lines are updated. Result: memory, page classes,
-// CLUT state, every counter and the save state are the same for every N
-// (tests/unit/gs_thread_test.cpp, the determinism ledger). Log lines of the
-// gs channel from the GS thread are printed by the emulation thread at the
-// next sync (their cycle stamp is that of the sync).
+// Order-dependent side state is merged in drawing order at each full
+// barrier (sync, a serial prim): per-lane RasterStats are summed;
+// cross-format reads go through per-lane GsMemory::CrossLogs whose first
+// occurrences are ordered by (job, row, sequence) - the order a single pass
+// visits them - before cross_seen_ / the log lines are updated (only the
+// rasterizer notes cross-format reads, so a later merge sees the same
+// firsts). Result: memory, page classes, CLUT state, every counter and the
+// save state are the same for every N (tests/unit/gs_thread_test.cpp, the
+// determinism ledger). Log lines of the gs channel from the GS thread are
+// printed by the emulation thread at the next sync (their cycle stamp is
+// that of the sync).
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -65,11 +83,15 @@ class GsThread {
 public:
     /// log2 of the rows per block dealt round-robin to the workers.
     static constexpr u32 kRowShift = 3;
+    /// Global registers detail::decode_state reads besides the context.
+    static constexpr unsigned kGlobalRegs = 7;
 
     /// Starts the front thread and `workers` (>= 1) raster workers drawing
     /// into `mem`; `raster.stats` receives the statistics (only read it
     /// after sync()).
-    GsThread(GsMemory& mem, Rasterizer& raster, unsigned workers);
+    /// after sync()). `cmd_ring` / `byte_ring`: the hand-over ring sizes in
+    /// commands / image bytes (tests shrink them to exercise wrap-around).
+    GsThread(GsMemory& mem, Rasterizer& raster, unsigned workers, u64 cmd_ring = 16384, u64 byte_ring = u64{8} << 20);
     /// sync(), then joins every thread.
     ~GsThread();
     GsThread(const GsThread&) = delete;
@@ -78,15 +100,15 @@ public:
     // --- emulation thread: commands in program order ------------------------------------
 
     /// A drawing kick; `ok` = Rasterizer::precheck's verdict (false: only
-    /// counted in stats.prims).
+    /// counted in stats.prims). Counts stats.prims here.
     void draw(const Prim& p, const GsRegs& regs, bool ok);
     /// A TEX0/TEX2 write (GsMemory::clut_maybe_load).
     void clut_load(u64 tex0, u64 texclut);
     /// TRXDIR 2 (GsMemory::copy_local).
     void copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg);
     /// Host->local bytes: `before` is the transfer as it was before the
-    /// caller advanced it over exactly `bytes`.
-    void image(const GsMemory::Trx& before, std::span<const u8> bytes);
+    /// caller advanced it over exactly `bytes`, `after` as it is now.
+    void image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::span<const u8> bytes);
     /// A CRTC readback of the memory as of this point (Crtc::readback with
     /// `priv`); collected in order with take_capture().
     void capture(const GsPriv& priv, bool odd_field, u64 index);
@@ -103,24 +125,26 @@ public:
     /// Blocks until the oldest capture in flight is finished.
     void wait_capture();
 
-    unsigned workers() const { return static_cast<unsigned>(workers_.size()); }
+    unsigned workers() const { return static_cast<unsigned>(threads_.size()); }
 
     /// Diagnostics (host-side only; read after sync()).
     struct Diag {
         u64 jobs = 0;      ///< prims published to the workers
         u64 serial = 0;    ///< prims drawn whole by the front
-        u64 barriers = 0;  ///< waits for the workers to drain
-        u64 empty = 0;     ///< prims with nothing inside the scissor
+        u64 barriers = 0;  ///< waits for the workers to drain completely
+        u64 waits = 0;     ///< waits for the workers to pass a dependency
+        u64 empty = 0;     ///< prims with nothing inside the scissor (emulation thread)
+        u64 states = 0;    ///< state commands (emulation thread)
+        u64 cmds = 0;      ///< commands handed over (emulation thread)
     };
     Diag diag() const { return diag_; }
 
 private:
     struct Cmd;
-    struct Batch;
     struct Job;
-    struct Worker;
-    struct Epoch;
+    struct Lane;
     struct PageSet;
+    struct Deps;
 
     /// Spin briefly, then block, until `ready()`; notify() wakes blocked
     /// waiters. Both sides use seq_cst atomics, so a waiter that decides to
@@ -139,19 +163,25 @@ private:
 
     // Emulation side.
     Cmd& push(u8 kind);
-    void submit();
-    Batch* get_batch();
+    /// Makes every command pushed so far visible to the front thread.
+    void publish_cmds();
+    /// Publishes when enough has accumulated.
+    void maybe_publish();
 
     // Front thread.
     void front_main();
-    void exec(const Cmd& c, const Batch& b);
+    void exec(const Cmd& c);
     void exec_draw(const Cmd& c);
+    /// Waits until every lane has finished all jobs with sequence < need.
+    void wait_done(u64 need);
+    u64 min_done() const;
     /// Waits for the workers to finish every published job, merges their
-    /// statistics and cross-format logs, and empties the epoch.
+    /// statistics and cross-format logs.
     void barrier();
     void publish(Job& j);
     const u32* clut_slot(const detail::State& st);
-    /// Pages `pages_read` / `pages_written` against the epoch; barrier if needed.
+    /// Waits for the jobs that write `pages_read` or read / write
+    /// `pages_written` (a front-side access to GS memory).
     void clear_for(const PageSet* pages_read, const PageSet* pages_written);
 
     // Workers.
@@ -161,15 +191,26 @@ private:
     Rasterizer& raster_;
     Crtc crtc_;
 
-    // --- emulation thread <-> front thread -----------------------------------------------
-    std::mutex q_mu_;
-    std::condition_variable q_cv_;     ///< front: batches queued / stop
-    std::condition_variable free_cv_;  ///< emulation: a batch came back
-    std::deque<Batch*> queue_;
-    std::vector<Batch*> free_;
-    std::vector<std::unique_ptr<Batch>> batches_;
-    bool stop_ = false;
-    Batch* cur_ = nullptr;  ///< being filled (emulation thread)
+    // --- emulation thread -> front thread ------------------------------------------------
+    const u64 cmd_cap_, byte_cap_;
+    std::unique_ptr<Cmd[]> cmds_;   ///< ring of cmd_cap_
+    std::unique_ptr<u8[]> bytes_;   ///< ring of byte_cap_ image bytes
+    alignas(64) std::atomic<u64> cmd_pub_{0};   ///< commands published (emulation thread stores)
+    alignas(64) std::atomic<u64> cmd_done_{0};  ///< commands executed (front stores)
+    std::atomic<u64> bytes_done_{0};             ///< image bytes consumed (front stores)
+    std::atomic<bool> stop_{false};
+    Waiter cmd_wait_;    ///< the front waits for commands
+    Waiter space_wait_;  ///< the emulation thread waits for ring space
+    // Emulation-thread state.
+    u64 head_ = 0;       ///< commands pushed
+    u64 pub_head_ = 0;   ///< commands published
+    u64 bhead_ = 0;      ///< image bytes written
+    u64 unpub_bytes_ = 0;
+    Cmd* open_img_ = nullptr;  ///< the last command, an unpublished image that may grow
+    GsMemory::Trx img_after_;  ///< the transfer after open_img_'s bytes
+    GsRegs::Ctx sent_ctx_[2]{};
+    u64 sent_glob_[kGlobalRegs]{};
+    bool sent_valid_[2] = {false, false};
 
     std::mutex done_mu_;
     std::condition_variable done_cv_;
@@ -189,13 +230,15 @@ private:
     std::atomic<bool> workers_stop_{false};
     Waiter work_;   ///< workers wait for jobs
     Waiter drain_;  ///< the front waits for workers
-    std::vector<std::unique_ptr<Worker>> workers_;
+    std::vector<std::unique_ptr<Lane>> lanes_;
+    std::vector<std::thread> threads_;  ///< raster workers
     std::thread front_;
 
     // Front-thread state.
-    u64 seq_ = 0;  ///< next job sequence number (= pub_ as the front sees it)
-    std::unique_ptr<Epoch> epoch_;
-    std::unique_ptr<GsRegs> front_regs_;  ///< a draw's context + globals, for decode_state
+    u64 seq_ = 0;       ///< next job sequence number (= pub_ as the front sees it)
+    u64 min_done_ = 0;  ///< a lower bound of every lane's done count
+    std::unique_ptr<Deps> deps_;
+    std::unique_ptr<GsRegs> front_regs_;  ///< contexts + globals as of the command being executed
     std::unique_ptr<u32[]> clut_ring_;  ///< kClutSlots x 256 decoded entries
     std::vector<u64> clut_use_;         ///< last job seq using each slot (+1; 0 = never)
     unsigned clut_cur_ = 0;
