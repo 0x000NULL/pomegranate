@@ -76,6 +76,79 @@ public:
     u32 read_tex(u32 psm, u32 bp, u32 bw, u32 x, u32 y);
     u64 cross_format_reads() const { return cross_reads_; }
 
+    // --- precomputed addressing (M7 fast path) ------------------------------------------
+    //
+    // The same word / shift / width as locate() (tests/unit/gs_mem_test.cpp
+    // checks every format against it), with the per-format swizzle folded
+    // into one in-page lookup table: for loops that touch many pixels of
+    // one buffer (the rasterizer, transfers, CRTC scanout). Derived data
+    // only - nothing here is saved.
+
+    /// Where a pixel lives: word index (already wrapped into the 4 MB) and
+    /// the pixel's bit shift inside that word.
+    struct Where {
+        u32 word = 0;
+        u32 shift = 0;
+    };
+    /// Addressing of one (psm, bp, bw) buffer.
+    struct Swz {
+        const u16* lut = nullptr;  ///< in-page ((py << pw_log) | px) -> word in page | shift << 11
+        u32 pw_log = 0, ph_log = 0;
+        u32 ppr = 0;     ///< pages per buffer row
+        u32 base = 0;    ///< bp * 64 (words)
+        u32 mask = 0;    ///< the pixel's value mask (0 = invalid psm: reads 0, writes nothing)
+        u32 xshift = 0;  ///< added to the table shift (T8H 24, T4HL 24, T4HH 28)
+        u32 psm = 0;
+        u8 cls = 0;  ///< layout class (page_class_)
+        bool valid() const { return mask != 0; }
+        /// at() in two halves: the row part (per y) and the column part, for
+        /// loops that fetch several pixels of one row. psm must be valid.
+        struct Row {
+            u32 base;  ///< base + page row offset (words)
+            u32 lut;   ///< in-page row offset into the table
+        };
+        Row row(u32 y) const {
+            return {base + (((y >> ph_log) * ppr) << 11), (y & ((1u << ph_log) - 1u)) << pw_log};
+        }
+        struct Col {
+            u32 off;  ///< page column offset (words)
+            u32 lut;  ///< in-page column index into the table
+        };
+        Col col(u32 x) const { return {(x >> pw_log) << 11, x & ((1u << pw_log) - 1u)}; }
+        Where at(Row r, Col c) const {
+            const u32 e = lut[r.lut | c.lut];
+            return {(r.base + c.off + (e & 0x7FFu)) & (kWords - 1u), (e >> 11) + xshift};
+        }
+        Where at(Row r, u32 x) const { return at(r, col(x)); }
+        Where at(u32 x, u32 y) const { return at(row(y), x); }
+    };
+    static Swz swz(u32 psm, u32 bp, u32 bw);
+
+    /// read()/write()/read_tex() through a Swz (same results and side effects).
+    u32 get(const Swz& s, Where w) const { return (words_[w.word] >> w.shift) & s.mask; }
+    void put(const Swz& s, Where w, u32 v) {
+        page_class_[w.word >> 11] = s.cls;
+        const u32 m = s.mask << w.shift;
+        words_[w.word] = (words_[w.word] & ~m) | ((v << w.shift) & m);
+    }
+    u32 read(const Swz& s, u32 x, u32 y) const { return s.valid() ? get(s, s.at(x, y)) : 0u; }
+    void write(const Swz& s, u32 x, u32 y, u32 v) {
+        if (s.valid()) put(s, s.at(x, y), v);
+    }
+    u32 read_tex(const Swz& s, u32 x, u32 y) { return s.valid() ? read_tex(s, s.at(x, y)) : 0u; }
+    /// psm must be valid.
+    u32 read_tex(const Swz& s, Where w) {
+        const u8 was = page_class_[w.word >> 11];
+        if (was != 0 && was != s.cls) [[unlikely]]
+            note_cross(w.word >> 11, was, s.cls, s.psm);
+        return get(s, w);
+    }
+
+    /// Changes whenever the CLUT buffer may have changed (a load, reset, a
+    /// state load); globally unique, so caches keyed on it never confuse two
+    /// GsMemory instances. Derived, not saved.
+    u64 clut_generation() const { return clut_gen_; }
+
     // --- transmission (BITBLTBUF / TRXPOS / TRXREG / TRXDIR) ------------------------------
 
     /// One host<->local transfer in progress. Pixel order is row-major from
@@ -129,6 +202,8 @@ public:
 
 private:
     static constexpr u32 kPages = 512;
+    void note_cross(u32 page, u8 was, u8 now, u32 psm);  ///< counts (and logs once) a cross-format read
+    void bump_clut_gen();
     u32* words_;  ///< kWords, heap-allocated (4 MB)
     u16 clut_[kClutHalfwords]{};
     u32 cbp0_ = 0, cbp1_ = 0;
@@ -136,6 +211,7 @@ private:
     u8 page_class_[kPages]{};
     u64 cross_reads_ = 0;
     u32 cross_seen_ = 0;  ///< (from, to) class pairs already logged, one bit each
+    u64 clut_gen_ = 0;    ///< see clut_generation(); not saved
 };
 
 }  // namespace ps2::gs

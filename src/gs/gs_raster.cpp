@@ -98,6 +98,22 @@
 // before converting to the frame format (ps2tek), RGB_ONLY adds 0xFF000000
 // to it. 16-bit frames store c >> 3 and A >> 7; CT24 keeps the top byte
 // (GsMemory::write). SCANMSK 2/3 skip even/odd lines.
+//
+// Speed (M7). Everything below produces exactly the integers of the plain
+// per-pixel formulas above (tests/unit/gs_raster_diff_test.cpp runs the M6
+// rasterizer against this one on random prims, state and memory):
+//   * memory goes through GsMemory::Swz (per-format in-page tables, built
+//     once per prim) instead of GsMemory::locate per access;
+//   * a triangle row is one span (bounded by the edge functions), and the
+//     interpolants step by quotient and remainder along it (FloorStep)
+//     instead of dividing per pixel; STQ still divides per pixel (64-bit
+//     when the operands fit); the sprite u steps the same way;
+//   * the texture stage is a template per sampling mode and texel format,
+//     picked once per prim; the CLUT is decoded to ABGR8888 once per load /
+//     TEXA / CSA change (Rasterizer::ClutCache);
+//   * reads nobody uses are skipped (the old frame pixel without DATE /
+//     Cd / FBMSK; Z under ZTST ALWAYS), and a flat untextured sprite that
+//     needs no read is a store loop (Pipe::fill_row).
 #include "gs/gs_raster.h"
 
 #include <initializer_list>
@@ -144,6 +160,60 @@ s64 div_sat(s128 a, s128 b) {
     return static_cast<s64>(q);
 }
 
+/// div_sat(a << sh, b) (sh <= 18), with a 64-bit divide whenever the shifted
+/// numerator and the divisor fit (same truncation and saturation).
+s64 div_sat_shl(s64 a, unsigned sh, s64 b) {
+    constexpr s64 kLim = s64{1} << 30;
+    const s64 lim = s64{1} << (62 - sh);
+    if (b != 0 && a > -lim && a < lim && b > -(s64{1} << 62) && b < (s64{1} << 62)) {
+        s64 n = a * (s64{1} << sh);
+        if (b < 0) {
+            n = -n;
+            b = -b;
+        }
+        const s64 q = n / b;
+        return q > kLim ? kLim : (q < -kLim ? -kLim : q);
+    }
+    return div_sat(static_cast<s128>(a) << sh, b);
+}
+
+/// floor(N / d) for a numerator N that changes by a fixed dn per pixel
+/// (d > 0): quotient/remainder stepping, exactly the per-pixel division.
+struct FloorStep {
+    s64 q = 0, r = 0, dq = 0, dr = 0, d = 1;
+    void init(s128 n, s64 dn, s64 den) {
+        d = den;
+        constexpr s128 kLim = s128{1} << 62;
+        if (n > -kLim && n < kLim) {  // the usual case: a 64-bit divide
+            q = static_cast<s64>(n) / den;
+            r = static_cast<s64>(n) % den;
+        } else {
+            q = static_cast<s64>(n / den);
+            r = static_cast<s64>(n % den);
+        }
+        if (r < 0) {
+            r += den;
+            --q;
+        }
+        dq = dn / den;
+        dr = dn % den;
+        if (dr < 0) {
+            dr += den;
+            --dq;
+        }
+    }
+    void next() {
+        q += dq;
+        r += dr;
+        if (r >= d) {
+            r -= d;
+            ++q;
+        }
+    }
+    /// N / d truncated toward zero.
+    s64 trunc() const { return (q < 0 && r != 0) ? q + 1 : q; }
+};
+
 // ---- float decoding (integer only) ------------------------------------------------------
 
 struct FParts {
@@ -169,6 +239,26 @@ s64 align(const FParts& f, s32 emax) {
 }
 
 // ---- decoded drawing state ---------------------------------------------------------------
+
+/// One axis of CLAMP (WMS/WMT with MIN/MAX) as clamp((i & andm) | orm, lo,
+/// hi): REPEAT i & (W-1); CLAMP clamp(i, 0, W-1); REGION_CLAMP clamp(i, MIN,
+/// max(MIN, MAX)); REGION_REPEAT (i & MIN) | MAX (already in 0..1023).
+struct Wrap {
+    s64 andm = -1, orm = 0, lo = 0, hi = 0;
+    static Wrap of(u32 mode, u32 size_log2, u32 mn, u32 mx) {
+        const s64 w = s64{1} << size_log2;
+        switch (mode) {
+            case 0: return {w - 1, 0, 0, w - 1};
+            case 1: return {-1, 0, 0, w - 1};
+            case 2: return {-1, 0, mn, mx < mn ? mn : mx};
+            default: return {mn, mx, 0, 1023};
+        }
+    }
+    u32 operator()(s64 i) const { return static_cast<u32>(clamp64((i & andm) | orm, lo, hi)); }
+};
+
+/// How a texel's raw value becomes ABGR8888 (from TEX0.PSM).
+enum class TexKind : u8 { None, C32, C24, C16, Clut };
 
 struct State {
     // frame
@@ -198,6 +288,15 @@ struct State {
     // scissor (inclusive, pixels)
     s32 sx0 = 0, sx1 = 0, sy0 = 0, sy1 = 0;
     bool iip = false;
+
+    // Derived once per prim (M7 fast path; no effect on results).
+    GsMemory::Swz fsw, zsw, tsw;  ///< frame, Z buffer and texture addressing
+    TexKind tkind = TexKind::None;
+    Wrap wu, wv;  ///< CLAMP for u / v
+    /// The old frame pixel is only read when something uses it: DATE, a
+    /// blend selector on Cd/Ad, FBMSK or the RGB_ONLY mask. Reads have no
+    /// side effects, so skipping an unused one changes nothing.
+    bool need_old = false;
 };
 
 /// Per-pixel inputs produced by the coverage stage.
@@ -309,75 +408,140 @@ State decode_state(const Prim& p, const GsRegs& regs) {
     s.sy0 = static_cast<s32>(f::scissor_y0(c.scissor));
     s.sy1 = static_cast<s32>(f::scissor_y1(c.scissor));
     s.iip = (p.attr & f::IIP) != 0;
+
+    s.wu = Wrap::of(s.wms, s.tw, s.minu, s.maxu);
+    s.wv = Wrap::of(s.wmt, s.th, s.minv, s.maxv);
+    s.fsw = GsMemory::swz(s.fpsm, s.fbp, s.fbw);
+    s.zsw = GsMemory::swz(s.zpsm, s.zbp, s.fbw);  // the Z buffer uses FRAME.FBW
+    s.tsw = GsMemory::swz(s.tpsm, s.tbp, s.tbw);
+    switch (s.tpsm) {
+        case psm::CT32: case psm::Z32: s.tkind = TexKind::C32; break;
+        case psm::CT24: case psm::Z24: s.tkind = TexKind::C24; break;
+        case psm::CT16: case psm::CT16S: case psm::Z16: case psm::Z16S: s.tkind = TexKind::C16; break;
+        case psm::T8: case psm::T8H: case psm::T4: case psm::T4HL: case psm::T4HH: s.tkind = TexKind::Clut; break;
+        default: s.tkind = TexKind::None; break;
+    }
+    const bool blend_cd = s.ba == 1 || s.bb == 1 || s.bd == 1 || s.bc == 1;
+    s.need_old = (s.date && s.fbits != 24) || s.fbmsk != 0 || (s.ate && s.afail == 3) || (s.blend && blend_cd);
     return s;
 }
 
+bool is_t4(u32 p) { return p == psm::T4 || p == psm::T4HL || p == psm::T4HH; }
+
 // ---- the per-pixel pipeline ----------------------------------------------------------------
+
+/// A 16-bit texel / CLUT entry (ABGR1555) as ABGR8888 with TEXA.
+u32 expand16(const State& s, u32 c) {
+    const u32 r5 = c & 31u, g5 = (c >> 5) & 31u, b5 = (c >> 10) & 31u;
+    u32 a;
+    if (c & 0x8000u) a = s.ta1;
+    else a = (s.aem && (r5 | g5 | b5) == 0) ? 0u : s.ta0;
+    return (r5 << 3) | (g5 << 11) | (b5 << 19) | (a << 24);
+}
+
+/// Texture sampling of a prim (selects the Pipe::pixel_t instantiation).
+enum class TexMode : u8 { Off, Nearest, Bilinear };
 
 class Pipe {
 public:
-    Pipe(const State& st, GsMemory& mem, RasterStats& stats) : s_(st), m_(mem), stats_(stats) {}
+    /// `clut` = the prim's CLUT decoded to ABGR8888 by index (TexKind::Clut).
+    Pipe(const State& st, GsMemory& mem, RasterStats& stats, const u32* clut)
+        : s_(st), m_(mem), stats_(stats), clut_(clut), px_(select(st)) {}
 
-    void pixel(s32 x, s32 y, const Frag& fr);
+    /// SCANMSK: true if row y is skipped entirely.
+    bool row_masked(s64 y) const { return (s_.scanmsk == 2 && (y & 1) == 0) || (s_.scanmsk == 3 && (y & 1) == 1); }
+    /// One pixel already known to be inside the scissor and not scan-masked
+    /// (the triangle/sprite/point loops clip their boxes and skip masked rows).
+    void pixel(s32 x, s32 y, const Frag& fr) { (this->*px_)(x, y, fr); }
+    /// True when every pixel of a flat untextured prim gets the same frame and
+    /// Z value and no test reads memory (no alpha test, DATE, blend, FBMSK,
+    /// dither; Z test off or ALWAYS): fill_row() then only stores.
+    bool fill_ok() const {
+        return !s_.tme && s_.fbits != 16 && !s_.ate && !s_.need_old && !s_.blend &&
+               (!s_.zvalid || !s_.zte || s_.ztst == 1);
+    }
+    /// pixel() for x0..x1 of row y with one Frag, when fill_ok().
+    void fill_row(s32 y, s32 x0, s32 x1, const Frag& fr);
+    /// With the scissor and SCANMSK checks (lines only clip their major axis).
+    void pixel_checked(s32 x, s32 y, const Frag& fr) {
+        if (x < s_.sx0 || x > s_.sx1 || y < s_.sy0 || y > s_.sy1) return;
+        if (row_masked(y)) return;
+        pixel(x, y, fr);
+    }
 
 private:
-    u32 expand16(u32 c) const {
-        const u32 r5 = c & 31u, g5 = (c >> 5) & 31u, b5 = (c >> 10) & 31u;
-        u32 a;
-        if (c & 0x8000u) a = s_.ta1;
-        else a = (s_.aem && (r5 | g5 | b5) == 0) ? 0u : s_.ta0;
-        return (r5 << 3) | (g5 << 11) | (b5 << 19) | (a << 24);
-    }
-    u32 wrap(s64 i, u32 mode, u32 size_log2, u32 mn, u32 mx) const {
-        const s64 w = s64{1} << size_log2;
-        switch (mode) {
-            case 0: return static_cast<u32>(i & (w - 1));
-            case 1: return static_cast<u32>(clamp64(i, 0, w - 1));
-            case 2: return static_cast<u32>(clamp64(i, mn, mx < mn ? mn : mx));
-            default: return static_cast<u32>((i & static_cast<s64>(mn)) | static_cast<s64>(mx));
+    using PixelFn = void (Pipe::*)(s32, s32, const Frag&);
+
+    // The texture stage is specialised per prim (sampling mode x texel
+    // format); everything after it is shared (tail()). TexKind::None with a
+    // sampling mode is an invalid TEX0.PSM: texels count and read as 0.
+    template <TexMode TM, TexKind TK>
+    void pixel_t(s32 x, s32 y, const Frag& fr);
+    void tail(u32 ux, u32 uy, s64 cr, s64 cg, s64 cb, u32 ca, u32 fz);
+
+    template <TexMode TM>
+    static PixelFn select_kind(TexKind k) {
+        switch (k) {
+            case TexKind::C32: return &Pipe::pixel_t<TM, TexKind::C32>;
+            case TexKind::C24: return &Pipe::pixel_t<TM, TexKind::C24>;
+            case TexKind::C16: return &Pipe::pixel_t<TM, TexKind::C16>;
+            case TexKind::Clut: return &Pipe::pixel_t<TM, TexKind::Clut>;
+            default: return &Pipe::pixel_t<TM, TexKind::None>;
         }
     }
-    /// One texel (already wrapped coordinates) as ABGR8888.
-    u32 texel(u32 tx, u32 ty) const {
-        ++stats_.texels;
-        const u32 raw = m_.read_tex(s_.tpsm, s_.tbp, s_.tbw, tx, ty);
-        switch (s_.tpsm) {
-            case psm::CT32: case psm::Z32: return raw;
-            case psm::CT24: case psm::Z24: {
-                const u32 rgb = raw & 0xFFFFFFu;
-                const u32 a = (s_.aem && rgb == 0) ? 0u : s_.ta0;
-                return rgb | (a << 24);
-            }
-            case psm::CT16: case psm::CT16S: case psm::Z16: case psm::Z16S: return expand16(raw);
-            case psm::T8: case psm::T8H: case psm::T4: case psm::T4HL: case psm::T4HH: {
-                const bool t4 = s_.tpsm == psm::T4 || s_.tpsm == psm::T4HL || s_.tpsm == psm::T4HH;
-                const u32 e = m_.clut_entry(s_.cpsm, t4 ? s_.csa : 0u, raw);
-                if (s_.cpsm == psm::CT16 || s_.cpsm == psm::CT16S) return expand16(e & 0xFFFFu);
-                return e;
-            }
-            default: return 0;
+    static PixelFn select(const State& st) {
+        if (!st.tme) return &Pipe::pixel_t<TexMode::Off, TexKind::None>;
+        return st.bilinear ? select_kind<TexMode::Bilinear>(st.tkind) : select_kind<TexMode::Nearest>(st.tkind);
+    }
+
+    u32 expand16(u32 c) const { return gs::expand16(s_, c); }
+    /// One texel (already wrapped coordinates; row `r` of the texture) as
+    /// ABGR8888. TK is a valid format.
+    template <TexKind TK>
+    u32 texel(GsMemory::Swz::Row r, GsMemory::Swz::Col c) const {
+        const u32 raw = m_.read_tex(s_.tsw, s_.tsw.at(r, c));
+        if constexpr (TK == TexKind::C32) {
+            return raw;
+        } else if constexpr (TK == TexKind::C24) {
+            const u32 rgb = raw & 0xFFFFFFu;
+            const u32 a = (s_.aem && rgb == 0) ? 0u : s_.ta0;
+            return rgb | (a << 24);
+        } else if constexpr (TK == TexKind::C16) {
+            return expand16(raw);
+        } else {
+            return clut_[raw];  // raw < 256 (T8*) / 16 (T4*)
         }
     }
+    template <TexMode TM, TexKind TK>
     u32 sample(s64 u, s64 v) const {
-        if (!s_.bilinear) {
-            const u32 tx = wrap(u >> 8, s_.wms, s_.tw, s_.minu, s_.maxu);
-            const u32 ty = wrap(v >> 8, s_.wmt, s_.th, s_.minv, s_.maxv);
-            return texel(tx, ty);
+        if constexpr (TK == TexKind::None) {
+            stats_.texels += TM == TexMode::Bilinear ? 4u : 1u;
+            return 0;
+        } else if constexpr (TM == TexMode::Nearest) {
+            const u32 tx = s_.wu(u >> 8), ty = s_.wv(v >> 8);
+            ++stats_.texels;
+            return texel<TK>(s_.tsw.row(ty), s_.tsw.col(tx));
+        } else {
+            const s64 uu = u - 128, vv = v - 128;
+            const s64 i0 = uu >> 8, j0 = vv >> 8;
+            const u32 fu = static_cast<u32>(uu & 255), fv = static_cast<u32>(vv & 255);
+            stats_.texels += 4;
+            const GsMemory::Swz::Row r0 = s_.tsw.row(s_.wv(j0)), r1 = s_.tsw.row(s_.wv(j0 + 1));
+            const GsMemory::Swz::Col c0 = s_.tsw.col(s_.wu(i0)), c1 = s_.tsw.col(s_.wu(i0 + 1));
+            const u32 t[4] = {texel<TK>(r0, c0), texel<TK>(r0, c1), texel<TK>(r1, c0), texel<TK>(r1, c1)};
+            const u32 w[4] = {(256 - fu) * (256 - fv), fu * (256 - fv), (256 - fu) * fv, fu * fv};
+            // Per channel sum c * w >> 16, two channels per 64-bit lane pair
+            // (R|B and G|A at bits 0 and 32; each sum < 255 * 2^16 < 2^24,
+            // so the lanes never carry into each other).
+            u64 rb = 0, ga = 0;
+            for (unsigned k = 0; k < 4; ++k) {
+                const u64 c = t[k];
+                rb += ((c & 0xFFu) | ((c & 0xFF0000u) << 16)) * w[k];
+                ga += (((c >> 8) & 0xFFu) | ((c & 0xFF000000u) << 8)) * w[k];
+            }
+            return static_cast<u32>(((rb >> 16) & 0xFFu) | (((ga >> 16) & 0xFFu) << 8) | (((rb >> 48) & 0xFFu) << 16) |
+                                    (((ga >> 48) & 0xFFu) << 24));
         }
-        const s64 uu = u - 128, vv = v - 128;
-        const s64 i0 = uu >> 8, j0 = vv >> 8;
-        const u32 fu = static_cast<u32>(uu & 255), fv = static_cast<u32>(vv & 255);
-        const u32 x0 = wrap(i0, s_.wms, s_.tw, s_.minu, s_.maxu), x1 = wrap(i0 + 1, s_.wms, s_.tw, s_.minu, s_.maxu);
-        const u32 y0 = wrap(j0, s_.wmt, s_.th, s_.minv, s_.maxv), y1 = wrap(j0 + 1, s_.wmt, s_.th, s_.minv, s_.maxv);
-        const u32 t[4] = {texel(x0, y0), texel(x1, y0), texel(x0, y1), texel(x1, y1)};
-        const u32 w[4] = {(256 - fu) * (256 - fv), fu * (256 - fv), (256 - fu) * fv, fu * fv};
-        u32 out = 0;
-        for (unsigned ch = 0; ch < 4; ++ch) {
-            u32 acc = 0;
-            for (unsigned k = 0; k < 4; ++k) acc += ((t[k] >> (ch * 8)) & 0xFFu) * w[k];
-            out |= ((acc >> 16) & 0xFFu) << (ch * 8);
-        }
-        return out;
     }
     bool atest(u32 a) const {
         switch (s_.atst) {
@@ -395,20 +559,18 @@ private:
     const State& s_;
     GsMemory& m_;
     RasterStats& stats_;
+    const u32* clut_;
+    PixelFn px_;
 };
 
-void Pipe::pixel(s32 x, s32 y, const Frag& fr) {
-    if (x < s_.sx0 || x > s_.sx1 || y < s_.sy0 || y > s_.sy1) return;
-    if (s_.scanmsk == 2 && (y & 1) == 0) return;
-    if (s_.scanmsk == 3 && (y & 1) == 1) return;
-    const u32 ux = static_cast<u32>(x), uy = static_cast<u32>(y);
-
+template <TexMode TM, TexKind TK>
+void Pipe::pixel_t(s32 x, s32 y, const Frag& fr) {
     s64 cr = fr.r, cg = fr.g, cb = fr.b;
     u32 ca = fr.a;
 
     // Texture + colour function.
-    if (s_.tme) {
-        const u32 t = sample(fr.u, fr.v);
+    if constexpr (TM != TexMode::Off) {
+        const u32 t = sample<TM, TK>(fr.u, fr.v);
         const u32 tr = t & 0xFFu, tg = (t >> 8) & 0xFFu, tb = (t >> 16) & 0xFFu, ta = t >> 24;
         const u32 av = ca;
         switch (s_.tfx) {
@@ -440,7 +602,43 @@ void Pipe::pixel(s32 x, s32 y, const Frag& fr) {
         cg = (fo * cg + nf * s_.fogg) >> 8;
         cb = (fo * cb + nf * s_.fogb) >> 8;
     }
+    tail(static_cast<u32>(x), static_cast<u32>(y), cr, cg, cb, ca, fr.z);
+}
 
+void Pipe::fill_row(s32 y, s32 x0, s32 x1, const Frag& fr) {
+    // tail() with its outcome fixed: 32/24-bit frame written, Z written
+    // unless ZMSK, colour = the fragment's (fogged) colour clamped or wrapped.
+    s64 cr = fr.r, cg = fr.g, cb = fr.b;
+    if (s_.fge) {
+        const s64 fo = fr.fog, nf = 255 - fo;
+        cr = (fo * cr + nf * s_.fogr) >> 8;
+        cg = (fo * cg + nf * s_.fogg) >> 8;
+        cb = (fo * cb + nf * s_.fogb) >> 8;
+    }
+    if (s_.colclamp) {
+        cr = clamp64(cr, 0, 255);
+        cg = clamp64(cg, 0, 255);
+        cb = clamp64(cb, 0, 255);
+    } else {
+        cr &= 0xFF;
+        cg &= 0xFF;
+        cb &= 0xFF;
+    }
+    const u32 a_out = (fr.a & 0xFFu) | (s_.fba ? 0x80u : 0u);
+    const u32 w = static_cast<u32>(cr) | (static_cast<u32>(cg) << 8) | (static_cast<u32>(cb) << 16) | (a_out << 24);
+    const u32 z = fr.z > s_.zmax ? s_.zmax : fr.z;
+    const bool z_write = s_.zvalid && !s_.zmsk;
+    const GsMemory::Swz::Row fr_row = s_.fsw.row(static_cast<u32>(y));
+    const GsMemory::Swz::Row z_row = z_write ? s_.zsw.row(static_cast<u32>(y)) : GsMemory::Swz::Row{0, 0};
+    for (s32 x = x0; x <= x1; ++x) {
+        m_.put(s_.fsw, s_.fsw.at(fr_row, static_cast<u32>(x)), w);
+        if (z_write) m_.put(s_.zsw, s_.zsw.at(z_row, static_cast<u32>(x)), z);
+    }
+    stats_.pixels += static_cast<u64>(x1 - x0 + 1);
+}
+
+/// Alpha test onwards.
+void Pipe::tail(u32 ux, u32 uy, s64 cr, s64 cg, s64 cb, u32 ca, u32 fz) {
     // Alpha test.
     bool fb_write = s_.fbits != 0, z_write = s_.zvalid && !s_.zmsk, rgb_only = false;
     if (s_.ate && !atest(ca)) {
@@ -453,24 +651,30 @@ void Pipe::pixel(s32 x, s32 y, const Frag& fr) {
     }
 
     // Destination alpha test.
-    const u32 old = s_.fbits ? m_.read(s_.fpsm, s_.fbp, s_.fbw, ux, uy) : 0u;
-    if (s_.date && s_.fbits != 24 && s_.fbits != 0) {
+    // (Frame pixel: fbits != 0 here, Rasterizer::draw drops invalid frames.)
+    GsMemory::Where fw{};
+    u32 old = 0;
+    if (s_.need_old) {
+        fw = s_.fsw.at(ux, uy);
+        old = m_.get(s_.fsw, fw);
+    }
+    if (s_.date && s_.fbits != 24) {
         const u32 bit = s_.fbits == 16 ? (old >> 15) & 1u : (old >> 31) & 1u;
         if (bit != s_.datm) return;
     }
 
     // Depth test.
-    const u32 z = fr.z > s_.zmax ? s_.zmax : fr.z;
+    const u32 z = fz > s_.zmax ? s_.zmax : fz;
+    GsMemory::Where zw{};
+    bool have_zw = false;
     if (s_.zvalid && s_.zte) {
-        const u32 zold = m_.read(s_.zpsm, s_.zbp, s_.fbw, ux, uy);
-        bool pass;
-        switch (s_.ztst) {
-            case 0: pass = false; break;
-            case 1: pass = true; break;
-            case 2: pass = z >= zold; break;
-            default: pass = z > zold; break;
+        if (s_.ztst == 0) return;  // NEVER
+        if (s_.ztst >= 2) {        // GEQUAL / GREATER (ALWAYS needs no read)
+            zw = s_.zsw.at(ux, uy);
+            have_zw = true;
+            const u32 zold = m_.get(s_.zsw, zw);
+            if (s_.ztst == 2 ? z < zold : z <= zold) return;
         }
-        if (!pass) return;
     }
     if (!fb_write && !z_write) return;
 
@@ -531,9 +735,9 @@ void Pipe::pixel(s32 x, s32 y, const Frag& fr) {
         } else {
             w = m32;  // CT24: GsMemory keeps bits 31..24
         }
-        m_.write(s_.fpsm, s_.fbp, s_.fbw, ux, uy, w);
+        m_.put(s_.fsw, s_.need_old ? fw : s_.fsw.at(ux, uy), w);
     }
-    if (z_write) m_.write(s_.zpsm, s_.zbp, s_.fbw, ux, uy, z);
+    if (z_write) m_.put(s_.zsw, have_zw ? zw : s_.zsw.at(ux, uy), z);
     ++stats_.pixels;
 }
 
@@ -635,7 +839,7 @@ void Drawer::point() {
     fr.z = p_.v[0].z;
     fr.fog = p_.v[0].fog;
     corner_uv(0, fr.u, fr.v);
-    pipe_.pixel(static_cast<s32>(px), static_cast<s32>(py), fr);
+    pipe_.pixel_checked(static_cast<s32>(px), static_cast<s32>(py), fr);
 }
 
 void Drawer::sprite() {
@@ -657,10 +861,25 @@ void Drawer::sprite() {
         corner_uv(1, u1, v1);
     }
     const s64 dx = b.x - a.x, dy = b.y - a.y;  // nonzero here (the box is non-empty)
+    // u = u0 + (x*16 - a.x) * (u1 - u0) / dx (truncating) at every x, stepped.
+    const s64 dsg = dx < 0 ? -1 : 1;
+    FloorStep su;
+    if (s_.tme) su.init(static_cast<s128>((x0 * 16 - a.x) * (u1 - u0) * dsg), 16 * (u1 - u0) * dsg, dx * dsg);
+    const bool fill = pipe_.fill_ok();
     for (s64 y = y0; y <= y1; ++y) {
-        if (s_.tme) fr.v = v0 + (y * 16 - a.y) * (v1 - v0) / dy;
-        for (s64 x = x0; x <= x1; ++x) {
-            if (s_.tme) fr.u = u0 + (x * 16 - a.x) * (u1 - u0) / dx;
+        if (pipe_.row_masked(y)) continue;
+        if (!s_.tme) {
+            if (fill) {
+                pipe_.fill_row(static_cast<s32>(y), static_cast<s32>(x0), static_cast<s32>(x1), fr);
+                continue;
+            }
+            for (s64 x = x0; x <= x1; ++x) pipe_.pixel(static_cast<s32>(x), static_cast<s32>(y), fr);
+            continue;
+        }
+        fr.v = v0 + (y * 16 - a.y) * (v1 - v0) / dy;
+        FloorStep u = su;
+        for (s64 x = x0; x <= x1; ++x, u.next()) {
+            fr.u = u0 + u.trunc();
             pipe_.pixel(static_cast<s32>(x), static_cast<s32>(y), fr);
         }
     }
@@ -730,7 +949,7 @@ void Drawer::line() {
             }
         }
         const s64 px = xmajor ? m : mn, py = xmajor ? mn : m;
-        pipe_.pixel(static_cast<s32>(clamp64(px, -1, 4096)), static_cast<s32>(clamp64(py, -1, 4096)), fr);
+        pipe_.pixel_checked(static_cast<s32>(clamp64(px, -1, 4096)), static_cast<s32>(clamp64(py, -1, 4096)), fr);
         if (m == m1) break;
     }
 }
@@ -759,46 +978,125 @@ void Drawer::triangle() {
     s64 x0 = ceil_div(lx, 16), x1 = floor_div(hx, 16), y0 = ceil_div(ly, 16), y1 = floor_div(hy, 16);
     if (!clip_box(x0, x1, y0, y1)) return;
 
+    // Per row, the covered pixels are one span: each edge function is linear
+    // in x (w_i(x) = W_i + B_i * (x - x0)), so "w_i >= bias_i" bounds x from
+    // one side. Inside the span the interpolants (sum w_i * a_i) / area step
+    // by quotient and remainder - the same integers as a per-pixel divide.
+    const V* ep[3][2] = {{&b, &c}, {&c, &a}, {&a, &b}};  // edge opposite vertex i
+    const s64 bias[3] = {bias0, bias1, bias2};
+    s64 bx[3];
+    for (unsigned i = 0; i < 3; ++i) bx[i] = -(ep[i][1]->y - ep[i][0]->y) * 16 * sign;
+
     const Vertex* vv[3] = {&p_.v[0], &p_.v[1], &p_.v[2]};
+    auto dot = [&](const s64 w[3], auto get) {
+        s128 acc = 0;
+        for (unsigned i = 0; i < 3; ++i) acc += static_cast<s128>(w[i]) * static_cast<s64>(get(*vv[i]));
+        return acc;
+    };
+    auto dstep = [&](auto get) {
+        s64 acc = 0;
+        for (unsigned i = 0; i < 3; ++i) acc += bx[i] * static_cast<s64>(get(*vv[i]));
+        return acc;
+    };
+    auto gr = [](const Vertex& v) { return v.r; };
+    auto gg = [](const Vertex& v) { return v.g; };
+    auto gb = [](const Vertex& v) { return v.b; };
+    auto ga = [](const Vertex& v) { return v.a; };
+    auto gf = [](const Vertex& v) { return v.fog; };
+    auto gz = [](const Vertex& v) { return v.z; };
+    const s64 d_r = dstep(gr), d_g = dstep(gg), d_b = dstep(gb), d_a = dstep(ga), d_f = dstep(gf), d_z = dstep(gz);
+    s64 d_s = 0, d_t = 0, d_q = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        d_s += bx[i] * ti_.s[i];
+        d_t += bx[i] * ti_.t[i];
+        d_q += bx[i] * ti_.q[i];
+    }
+    const bool zused = s_.zvalid;  // Z only reaches the depth test / Z write
+    const unsigned ush = s_.tw + 8, vsh = s_.th + 8;
+
     Frag fr;
     if (!s_.iip) flat_colour(fr);
     for (s64 y = y0; y <= y1; ++y) {
+        if (pipe_.row_masked(y)) continue;
         const s64 sy = y * 16;
-        for (s64 x = x0; x <= x1; ++x) {
-            const s64 sx = x * 16;
-            const s64 w0 = E(b, c, sx, sy) * sign, w1 = E(c, a, sx, sy) * sign, w2 = E(a, b, sx, sy) * sign;
-            if (w0 - bias0 < 0 || w1 - bias1 < 0 || w2 - bias2 < 0) continue;
-            const s64 w[3] = {w0, w1, w2};
-            auto interp = [&](auto get) {
-                s64 acc = 0;
-                for (unsigned i = 0; i < 3; ++i) acc += w[i] * static_cast<s64>(get(*vv[i]));
-                return static_cast<u32>(acc / area);
-            };
-            if (s_.iip) {
-                fr.r = interp([](const Vertex& v) { return v.r; });
-                fr.g = interp([](const Vertex& v) { return v.g; });
-                fr.b = interp([](const Vertex& v) { return v.b; });
-                fr.a = interp([](const Vertex& v) { return v.a; });
+        s64 lo = x0, hi = x1;
+        s64 w[3];
+        bool empty = false;
+        for (unsigned i = 0; i < 3; ++i) {
+            w[i] = E(*ep[i][0], *ep[i][1], x0 * 16, sy) * sign;
+            if (bx[i] > 0) {
+                const s64 k = ceil_div(bias[i] - w[i], bx[i]);
+                if (x0 + k > lo) lo = x0 + k;
+            } else if (bx[i] < 0) {
+                const s64 k = floor_div(w[i] - bias[i], -bx[i]);
+                if (x0 + k < hi) hi = x0 + k;
+            } else if (w[i] < bias[i]) {
+                empty = true;
             }
-            fr.fog = interp([](const Vertex& v) { return v.fog; });
-            {
-                s128 acc = 0;
-                for (unsigned i = 0; i < 3; ++i) acc += static_cast<s128>(w[i]) * vv[i]->z;
-                fr.z = static_cast<u32>(acc / area);
+        }
+        if (empty || lo > hi) continue;
+        for (unsigned i = 0; i < 3; ++i) w[i] += bx[i] * (lo - x0);
+
+        FloorStep sr, sg, sb, sa, sf, sz, su, sv;
+        if (s_.iip) {
+            sr.init(dot(w, gr), d_r, area);
+            sg.init(dot(w, gg), d_g, area);
+            sb.init(dot(w, gb), d_b, area);
+            sa.init(dot(w, ga), d_a, area);
+        }
+        if (s_.fge) sf.init(dot(w, gf), d_f, area);
+        if (zused) sz.init(dot(w, gz), d_z, area);
+        s64 ns = 0, nt = 0, nq = 0;
+        if (s_.tme) {
+            s128 as = 0, at = 0, aq = 0;
+            for (unsigned i = 0; i < 3; ++i) {
+                as += static_cast<s128>(w[i]) * ti_.s[i];
+                at += static_cast<s128>(w[i]) * ti_.t[i];
+                aq += static_cast<s128>(w[i]) * ti_.q[i];
+            }
+            if (!ti_.stq) {
+                // UV: non-negative weights and coordinates, the quotient never
+                // reaches div_sat's saturation.
+                su.init(as, d_s, area);
+                sv.init(at, d_t, area);
+            } else {
+                // |w_i| <= area < 2^36 and |s|,|t|,|q| < 2^24: fits 64 bits.
+                ns = static_cast<s64>(as);
+                nt = static_cast<s64>(at);
+                nq = static_cast<s64>(aq);
+            }
+        }
+        for (s64 x = lo; x <= hi; ++x) {
+            if (s_.iip) {
+                fr.r = static_cast<u32>(sr.q);
+                fr.g = static_cast<u32>(sg.q);
+                fr.b = static_cast<u32>(sb.q);
+                fr.a = static_cast<u32>(sa.q);
+                sr.next();
+                sg.next();
+                sb.next();
+                sa.next();
+            }
+            if (s_.fge) {
+                fr.fog = static_cast<u32>(sf.q);
+                sf.next();
+            }
+            if (zused) {
+                fr.z = static_cast<u32>(sz.q);
+                sz.next();
             }
             if (s_.tme) {
-                s128 ns = 0, nt = 0, nq = 0;
-                for (unsigned i = 0; i < 3; ++i) {
-                    ns += static_cast<s128>(w[i]) * ti_.s[i];
-                    nt += static_cast<s128>(w[i]) * ti_.t[i];
-                    nq += static_cast<s128>(w[i]) * ti_.q[i];
-                }
                 if (!ti_.stq) {
-                    fr.u = div_sat(ns, area);
-                    fr.v = div_sat(nt, area);
+                    fr.u = su.q;
+                    fr.v = sv.q;
+                    su.next();
+                    sv.next();
                 } else {
-                    fr.u = div_sat(ns << (s_.tw + 8), nq);
-                    fr.v = div_sat(nt << (s_.th + 8), nq);
+                    fr.u = div_sat_shl(ns, ush, nq);
+                    fr.v = div_sat_shl(nt, vsh, nq);
+                    ns += d_s;
+                    nt += d_t;
+                    nq += d_q;
                 }
             }
             pipe_.pixel(static_cast<s32>(x), static_cast<s32>(y), fr);
@@ -820,7 +1118,25 @@ void Rasterizer::draw(const Prim& p, const GsRegs& regs, GsMemory& mem) {
         LOG_ONCE(gs, "GS raster: TEX0.PSM %02x invalid: texels read as 0", st.tpsm);
         g_counters.bump(Cat::gs_reg, kIdBadTex, "gs.raster: invalid TEX0.PSM");
     }
-    Pipe pipe(st, mem, stats);
+    if (st.tme && st.tkind == TexKind::Clut) {
+        // Decode the entries this prim can index (16 for T4*, CSA applied;
+        // 256 for T8*) unless the cache already holds exactly them.
+        const bool t4 = is_t4(st.tpsm);
+        const u32 csa = t4 ? st.csa : 0u, n = t4 ? 16u : 256u;
+        const u32 key = st.cpsm | (csa << 4) | (n << 9);
+        const u32 texa = st.ta0 | (st.ta1 << 8) | (st.aem << 16);
+        if (clut_.gen != mem.clut_generation() || clut_.key != key || clut_.texa != texa) {
+            const bool c16 = st.cpsm == psm::CT16 || st.cpsm == psm::CT16S;
+            for (u32 i = 0; i < n; ++i) {
+                const u32 e = mem.clut_entry(st.cpsm, csa, i);
+                clut_.rgba[i] = c16 ? expand16(st, e & 0xFFFFu) : e;
+            }
+            clut_.gen = mem.clut_generation();
+            clut_.key = key;
+            clut_.texa = texa;
+        }
+    }
+    Pipe pipe(st, mem, stats, clut_.rgba);
     Drawer d(p, st, pipe);
     const GsRegs::Ctx c = regs.ctx(p.ctx());
     d.set_vertices(f::xyoffset_x(c.xyoffset), f::xyoffset_y(c.xyoffset));

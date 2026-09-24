@@ -552,3 +552,57 @@ TEST_CASE("GS mem: CLUT CSM2") {
     CHECK(m.clut_entry(psm::CT16, 0, 0) == 0x7000u);
     CHECK(m.clut_entry(psm::CT16, 0, 15) == 0x700Fu);
 }
+
+TEST_CASE("GS mem: Swz addressing matches locate() for every format") {
+    Rng r{12345};
+    for (u32 p : kAll) {
+        for (unsigned i = 0; i < 20000; ++i) {
+            const u32 bp = (r.next() & 1) ? r.next() % 16384u : (r.next() % 64u) * 32u;
+            const u32 bw = (r.next() % 10 == 0) ? r.next() % 64u : r.next() % 12u;
+            const u32 x = (r.next() % 10 == 0) ? r.next() : r.next() % 4096u;
+            const u32 y = (r.next() % 10 == 0) ? r.next() : r.next() % 4096u;
+            const GsMemory::Loc l = GsMemory::locate(p, bp, bw, x, y);
+            const GsMemory::Swz s = GsMemory::swz(p, bp, bw);
+            const GsMemory::Where w = s.at(x, y);
+            INFO("psm " << p << " bp " << bp << " bw " << bw << " x " << x << " y " << y);
+            REQUIRE(w.word == (l.word & (GsMemory::kWords - 1u)));
+            REQUIRE(w.shift == l.shift);
+            REQUIRE(s.mask == (l.bits == 32 ? 0xFFFFFFFFu : (1u << l.bits) - 1u));
+        }
+    }
+    CHECK_FALSE(GsMemory::swz(0x05, 0, 1).valid());
+    // The fast read/write/read_tex through a Swz match the generic ones.
+    GsMemory a, b;
+    for (unsigned i = 0; i < 4000; ++i) {
+        const u32 p = kAll[r.next() % 13u], bp = r.next() % 16384u, bw = r.next() % 8u;
+        const u32 x = r.next() % 2048u, y = r.next() % 2048u, v = r.next();
+        a.write(p, bp, bw, x, y, v);
+        b.write(GsMemory::swz(p, bp, bw), x, y, v);
+        const u32 q = kAll[r.next() % 13u];
+        CHECK(a.read_tex(q, bp, bw, y, x) == b.read_tex(GsMemory::swz(q, bp, bw), y, x));
+        CHECK(a.read(q, bp, bw, x, y) == b.read(GsMemory::swz(q, bp, bw), x, y));
+    }
+    CHECK(std::equal(a.words(), a.words() + GsMemory::kWords, b.words()));
+    CHECK(a.cross_format_reads() == b.cross_format_reads());
+}
+
+TEST_CASE("GS mem: host->local transfer in one chunk or byte by byte (memory and carry state)") {
+    for (u32 p : {psm::CT32, psm::CT24, psm::CT16, psm::T8, psm::T4}) {
+        GsMemory a, b;
+        GsMemory::Trx ta, tb;
+        const u64 bb = bitblt(0, 0, 0, 64, 2, p), pos = trxpos(0, 0, 5, 3), reg = trxreg(37, 5);
+        REQUIRE(GsMemory::trx_begin(ta, 0, bb, pos, reg));
+        REQUIRE(GsMemory::trx_begin(tb, 0, bb, pos, reg));
+        std::vector<u8> data(37 * 5 * 4);
+        Rng r{p + 1u};
+        for (u8& v : data) v = static_cast<u8>(r.next());
+        const size_t na = a.trx_write(ta, data);
+        size_t nb = 0;
+        for (size_t i = 0; i < data.size() && tb.active; ++i) nb += b.trx_write(tb, std::span<const u8>(&data[i], 1));
+        CHECK(na == nb);
+        CHECK(std::equal(a.words(), a.words() + GsMemory::kWords, b.words()));
+        CHECK(std::equal(ta.carry, ta.carry + sizeof ta.carry, tb.carry));
+        CHECK(ta.carry_n == tb.carry_n);
+        CHECK(ta.active == tb.active);
+    }
+}

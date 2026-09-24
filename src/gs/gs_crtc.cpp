@@ -58,6 +58,8 @@
 // circuit covers, BGCOLOR.
 #include "gs/gs_crtc.h"
 
+#include <vector>
+
 #include "common/crc32.h"
 #include "ee/ee_regs.h"
 #include "gs/gs_mem.h"
@@ -78,6 +80,7 @@ struct Circuit {
     u32 hmag = 1, vmag = 1;    // MAGH + 1, MAGV + 1
     u32 w = 0, h = 0;          // picture size in framebuffer pixels
     u32 x_end = 0, y_end = 0;  // exclusive VCK / line end
+    GsMemory::Swz sw;          // addressing of (psm, bp, bw)
 };
 
 Circuit decode(u64 dispfb, u64 display) {
@@ -95,6 +98,7 @@ Circuit decode(u64 dispfb, u64 display) {
     c.h = (R::display::dh(display) + 1u) / c.vmag;
     c.x_end = c.dx + c.w * c.hmag;
     c.y_end = c.dy + c.h * c.vmag;
+    c.sw = GsMemory::swz(c.psm, c.bp, c.bw);
     c.on = c.w != 0 && c.h != 0;
     return c;
 }
@@ -104,11 +108,11 @@ Circuit decode(u64 dispfb, u64 display) {
 u32 fetch(const GsMemory& mem, const Circuit& c, u32 px, u32 py) {
     const u32 x = c.dbx + px, y = c.dby + py;
     switch (c.psm) {
-        case psm::CT32: return mem.read(psm::CT32, c.bp, c.bw, x, y);
-        case psm::CT24: return (mem.read(psm::CT24, c.bp, c.bw, x, y) & 0xFFFFFFu) | 0x80000000u;
+        case psm::CT32: return mem.read(c.sw, x, y);
+        case psm::CT24: return (mem.read(c.sw, x, y) & 0xFFFFFFu) | 0x80000000u;
         case psm::CT16:
         case psm::CT16S: {
-            const u32 v = mem.read(c.psm, c.bp, c.bw, x, y);
+            const u32 v = mem.read(c.sw, x, y);
             const u32 r = (v & 0x1Fu) << 3, g = ((v >> 5) & 0x1Fu) << 3, b = ((v >> 10) & 0x1Fu) << 3;
             const u32 a = (v & 0x8000u) ? 0x80u : 0u;
             return r | (g << 8) | (b << 16) | (a << 24);
@@ -179,6 +183,19 @@ void Crtc::readback(const GsPriv& priv, const GsMemory& mem, bool odd_field, Fra
     out.height = height;
     out.rgba.assign(static_cast<size_t>(width) * height, 0);
 
+    // Per output column and circuit: the source column, or kOff where the
+    // circuit does not cover that VCK (the same for every line).
+    constexpr u32 kOff = 0xFFFFFFFFu;
+    std::vector<u32> col[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        col[i].assign(width, kOff);
+        if (!c[i].on) continue;
+        for (u32 x = 0; x < width; ++x) {
+            const u32 vck = x0 + x * hstep;
+            if (vck >= c[i].dx && vck < c[i].x_end) col[i][x] = (vck - c[i].dx) / c[i].hmag;
+        }
+    }
+
     for (u32 y = 0; y < height; ++y) {
         const u32 line = y0 + y * vstep;
         // Per circuit: source row for this output line, or none.
@@ -199,14 +216,13 @@ void Crtc::readback(const GsPriv& priv, const GsMemory& mem, bool odd_field, Fra
         }
         u32* dst = &out.rgba[static_cast<size_t>(y) * width];
         for (u32 x = 0; x < width; ++x) {
-            const u32 vck = x0 + x * hstep;
-            const bool in1 = row_on[0] && vck >= c[0].dx && vck < c[0].x_end;
-            const bool in2 = row_on[1] && vck >= c[1].dx && vck < c[1].x_end;
+            const bool in1 = row_on[0] && col[0][x] != kOff;
+            const bool in2 = row_on[1] && col[1][x] != kOff;
             u32 under = bg;
-            if (in2) under = fetch(mem, c[1], (vck - c[1].dx) / c[1].hmag, row[1]);
+            if (in2) under = fetch(mem, c[1], col[1][x], row[1]);
             u32 pix = under;
             if (in1) {
-                const u32 top = fetch(mem, c[0], (vck - c[0].dx) / c[0].hmag, row[0]);
+                const u32 top = fetch(mem, c[0], col[0][x], row[0]);
                 if (slbg) under = bg;
                 u32 a = alp;
                 if (!mmod) {

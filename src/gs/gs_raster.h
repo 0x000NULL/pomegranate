@@ -46,6 +46,17 @@ public:
     virtual void draw(const Prim& p, const GsRegs& regs, GsMemory& mem);
 
     RasterStats stats;
+
+private:
+    /// The CLUT decoded to ABGR8888 by texel index (TEXA expansion and CSA
+    /// applied), rebuilt when GsMemory's CLUT generation or the key changes.
+    /// Derived data, never saved.
+    struct ClutCache {
+        u64 gen = 0;  ///< GsMemory::clut_generation() (never 0 once built)
+        u32 key = 0;  ///< cpsm | csa << 4 | entries << 9 | TA0 << 18 ...
+        u32 texa = 0;
+        u32 rgba[256]{};
+    } clut_;
 };
 
 }  // namespace ps2::gs

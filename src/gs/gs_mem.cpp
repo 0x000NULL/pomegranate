@@ -139,7 +139,7 @@ u32 stream_bytes(u32 p) { return psm::bpp(p) / 8u; }
 
 }  // namespace
 
-GsMemory::GsMemory() : words_(new u32[kWords]()) {}
+GsMemory::GsMemory() : words_(new u32[kWords]()) { bump_clut_gen(); }
 
 GsMemory::~GsMemory() { delete[] words_; }
 
@@ -150,6 +150,12 @@ void GsMemory::reset() {
     std::memset(page_class_, 0, sizeof page_class_);
     cross_reads_ = 0;
     cross_seen_ = 0;
+    bump_clut_gen();
+}
+
+void GsMemory::bump_clut_gen() {
+    static u64 next = 0;  // one sequence for every instance (no threads touch GS memory)
+    clut_gen_ = ++next;
 }
 
 GsMemory::Loc GsMemory::locate(u32 p, u32 bp, u32 bw, u32 x, u32 y) {
@@ -222,20 +228,22 @@ u8 layout_class(u32 p) {
 
 }  // namespace
 
+void GsMemory::note_cross(u32 page, u8 was, u8 now, u32 p) {
+    ++cross_reads_;
+    const u32 bit = 1u << ((was - 1u) * 4u % 32u + (now - 1u) % 4u);
+    if (!(cross_seen_ & bit)) {
+        cross_seen_ |= bit;
+        LOG(gs, "cross-format texture read: page %u last written as layout class %u, sampled as psm %02x (TODO(verify) swizzle, DECISIONS #47)",
+            page, was, p);
+    }
+}
+
 u32 GsMemory::read_tex(u32 p, u32 bp, u32 bw, u32 x, u32 y) {
     const Loc l = locate(p, bp, bw, x, y);
     if (l.bits == 0) return 0;
     const u32 page = (l.word & (kWords - 1u)) >> 11;
     const u8 was = page_class_[page], now = layout_class(p);
-    if (was != 0 && was != now) {
-        ++cross_reads_;
-        const u32 bit = 1u << ((was - 1u) * 4u % 32u + (now - 1u) % 4u);
-        if (!(cross_seen_ & bit)) {
-            cross_seen_ |= bit;
-            LOG(gs, "cross-format texture read: page %u last written as layout class %u, sampled as psm %02x (TODO(verify) swizzle, DECISIONS #47)",
-                page, was, p);
-        }
-    }
+    if (was != 0 && was != now) note_cross(page, was, now, p);
     const u32 w = words_[l.word & (kWords - 1u)];
     if (l.bits == 32) return w;
     return (w >> l.shift) & ((1u << l.bits) - 1u);
@@ -260,6 +268,79 @@ void GsMemory::write(u32 p, u32 bp, u32 bw, u32 x, u32 y, u32 v) {
     }
     const u32 m = ((1u << l.bits) - 1u) << l.shift;
     w = (w & ~m) | ((v << l.shift) & m);
+}
+
+// --- precomputed addressing ------------------------------------------------------------------
+
+namespace {
+
+/// One in-page table per storage layout, generated from locate() itself (at
+/// bp 0 every in-page pixel is in page 0, so the word is block*64 + column
+/// word and fits 11 bits; the shift fits 5).
+struct SwzTables {
+    static constexpr u32 kLayouts[8] = {psm::CT32, psm::Z32, psm::CT16, psm::CT16S,
+                                        psm::Z16,  psm::Z16S, psm::T8,  psm::T4};
+    u16* lut[8]{};
+    SwzTables() {
+        for (unsigned i = 0; i < 8; ++i) {
+            Fmt f{};
+            fmt_of(kLayouts[i], f);
+            lut[i] = new u16[f.page_w * f.page_h];
+            for (u32 y = 0; y < f.page_h; ++y)
+                for (u32 x = 0; x < f.page_w; ++x) {
+                    const GsMemory::Loc l = GsMemory::locate(kLayouts[i], 0, 2, x, y);
+                    lut[i][y * f.page_w + x] = static_cast<u16>(l.word | (u32{l.shift} << 11));
+                }
+        }
+    }
+    ~SwzTables() {
+        for (u16* t : lut) delete[] t;
+    }
+};
+
+const SwzTables& swz_tables() {
+    static const SwzTables t;
+    return t;
+}
+
+constexpr u32 log2_of(u32 v) { return v == 128 ? 7u : v == 64 ? 6u : 5u; }
+
+}  // namespace
+
+GsMemory::Swz GsMemory::swz(u32 p, u32 bp, u32 bw) {
+    Swz s;
+    Fmt f{};
+    if (!fmt_of(p, f)) return s;
+    unsigned t = 0;
+    switch (p) {
+        case psm::Z32: case psm::Z24: t = 1; break;
+        case psm::CT16: t = 2; break;
+        case psm::CT16S: t = 3; break;
+        case psm::Z16: t = 4; break;
+        case psm::Z16S: t = 5; break;
+        case psm::T8: t = 6; break;
+        case psm::T4: t = 7; break;
+        default: t = 0; break;  // CT32 layout: CT32/CT24/T8H/T4HL/T4HH
+    }
+    s.lut = swz_tables().lut[t];
+    s.pw_log = log2_of(f.page_w);
+    s.ph_log = log2_of(f.page_h);
+    s.ppr = f.page_w == 128 ? (bw == 1 ? 1u : bw / 2u) : bw;  // as locate()
+    s.base = bp * 64u;
+    s.psm = p;
+    s.cls = layout_class(p);
+    switch (p) {
+        case psm::CT24: case psm::Z24: s.mask = 0xFFFFFFu; break;
+        case psm::T8H: s.mask = 0xFFu; s.xshift = 24; break;
+        case psm::T4HL: s.mask = 0xFu; s.xshift = 24; break;
+        case psm::T4HH: s.mask = 0xFu; s.xshift = 28; break;
+        default: {
+            const unsigned b = psm::bpp(p);
+            s.mask = b == 32 ? 0xFFFFFFFFu : (1u << b) - 1u;
+            break;
+        }
+    }
+    return s;
 }
 
 // --- transmission -------------------------------------------------------------------------
@@ -313,14 +394,28 @@ size_t GsMemory::trx_write(Trx& t, std::span<const u8> data) {
     }
     if (t.carry_n > sizeof t.carry) t.carry_n = 0;
     const u32 nb = stream_bytes(t.psm);
+    const Swz sw = swz(t.psm, t.bp, t.bw);
     size_t i = 0;
     while (i < data.size() && t.active) {
+        if (nb != 0 && t.carry_n == 0 && data.size() - i >= nb) {
+            // A whole pixel in this chunk: assembled directly. The carry
+            // bytes are still stored - they are part of the saved state.
+            u32 v = 0;
+            for (u32 k = 0; k < nb; ++k) {
+                t.carry[k] = data[i + k];
+                v |= static_cast<u32>(data[i + k]) << (8u * k);
+            }
+            i += nb;
+            write(sw, trx_px(t), trx_py(t), v);
+            trx_advance(t);
+            continue;
+        }
         const u8 b = data[i++];
         if (nb == 0) {
             // Two 4-bit pixels per byte, low nibble first.
-            write(t.psm, t.bp, t.bw, trx_px(t), trx_py(t), b & 0xFu);
+            write(sw, trx_px(t), trx_py(t), b & 0xFu);
             if (!trx_advance(t)) break;
-            write(t.psm, t.bp, t.bw, trx_px(t), trx_py(t), b >> 4);
+            write(sw, trx_px(t), trx_py(t), b >> 4);
             trx_advance(t);
             continue;
         }
@@ -329,7 +424,7 @@ size_t GsMemory::trx_write(Trx& t, std::span<const u8> data) {
         u32 v = 0;
         for (u32 k = 0; k < nb; ++k) v |= static_cast<u32>(t.carry[k]) << (8u * k);
         t.carry_n = 0;
-        write(t.psm, t.bp, t.bw, trx_px(t), trx_py(t), v);
+        write(sw, trx_px(t), trx_py(t), v);
         trx_advance(t);
     }
     return i;
@@ -342,6 +437,7 @@ size_t GsMemory::trx_read(Trx& t, std::span<u8> out) const {
     }
     if (t.carry_n > sizeof t.carry) t.carry_n = 0;
     const u32 nb = stream_bytes(t.psm);
+    const Swz sw = swz(t.psm, t.bp, t.bw);
     size_t o = 0;
     while (o < out.size()) {
         if (t.carry_n > 0) {
@@ -352,16 +448,16 @@ size_t GsMemory::trx_read(Trx& t, std::span<u8> out) const {
         }
         if (!t.active) break;
         if (nb == 0) {
-            u32 lo = read(t.psm, t.bp, t.bw, trx_px(t), trx_py(t)) & 0xFu;
+            u32 lo = read(sw, trx_px(t), trx_py(t)) & 0xFu;
             u32 hi = 0;
             if (trx_advance(t)) {
-                hi = read(t.psm, t.bp, t.bw, trx_px(t), trx_py(t)) & 0xFu;
+                hi = read(sw, trx_px(t), trx_py(t)) & 0xFu;
                 trx_advance(t);
             }
             out[o++] = static_cast<u8>(lo | (hi << 4));
             continue;
         }
-        const u32 v = read(t.psm, t.bp, t.bw, trx_px(t), trx_py(t));
+        const u32 v = read(sw, trx_px(t), trx_py(t));
         trx_advance(t);
         for (u32 k = 0; k < nb; ++k) t.carry[k] = static_cast<u8>(v >> (8u * k));
         t.carry_n = nb;
@@ -379,12 +475,13 @@ void GsMemory::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
     const u32 dx = f::trxpos_dsax(trxpos), dy = f::trxpos_dsay(trxpos);
     const u32 dir = f::trxpos_dir(trxpos);
     const bool flip_y = dir == 1 || dir == 3, flip_x = dir == 2 || dir == 3;
+    const Swz ss = swz(sp, sbp, sbw), ds = swz(dp, dbp, dbw);
     for (u32 j = 0; j < h; ++j) {
         const u32 y = flip_y ? h - 1u - j : j;
         for (u32 i = 0; i < w; ++i) {
             const u32 x = flip_x ? w - 1u - i : i;
-            const u32 v = read(sp, sbp, sbw, (sx + x) % 2048u, (sy + y) % 2048u);
-            write(dp, dbp, dbw, (dx + x) % 2048u, (dy + y) % 2048u, v);
+            const u32 v = read(ss, (sx + x) % 2048u, (sy + y) % 2048u);
+            write(ds, (dx + x) % 2048u, (dy + y) % 2048u, v);
         }
     }
 }
@@ -407,6 +504,7 @@ bool GsMemory::clut_maybe_load(u64 tex0, u64 texclut) {
         default: break;  // 0 no load; 6/7 reserved, treated as 0 (TODO(verify))
     }
     if (!load) return false;
+    bump_clut_gen();
 
     const u32 cpsm = f::tex0_cpsm(tex0);
     const bool c16 = cpsm == psm::CT16 || cpsm == psm::CT16S;  // anything else: CT32 (TODO(verify))
@@ -416,12 +514,14 @@ bool GsMemory::clut_maybe_load(u64 tex0, u64 texclut) {
         // CSM2: a 1-line CT16 strip at (COU*16, COV) of a CBW-wide buffer.
         const u32 cbw = f::texclut_cbw(texclut);
         const u32 x0 = f::texclut_cou(texclut) * 16u, y0 = f::texclut_cov(texclut);
-        for (u32 i = 0; i < n; ++i) clut_[i] = static_cast<u16>(read(psm::CT16, cbp, cbw, x0 + i, y0));
+        const Swz sw = swz(psm::CT16, cbp, cbw);
+        for (u32 i = 0; i < n; ++i) clut_[i] = static_cast<u16>(read(sw, x0 + i, y0));
         return true;
     }
 
     // CSM1: a 16x16 (T8) or 8x2 (T4) image at CBP, buffer width 64.
     const u32 base = t8 ? 0u : f::tex0_csa(tex0) * 16u;
+    const Swz sw = swz(c16 ? cpsm : psm::CT32, cbp, 1);
     for (u32 e = 0; e < n; ++e) {
         u32 x, y;
         if (t8) {
@@ -433,9 +533,9 @@ bool GsMemory::clut_maybe_load(u64 tex0, u64 texclut) {
             y = e >> 3;
         }
         if (c16) {
-            clut_[(base + e) & 511u] = static_cast<u16>(read(cpsm, cbp, 1, x, y));
+            clut_[(base + e) & 511u] = static_cast<u16>(read(sw, x, y));
         } else {
-            const u32 v = read(psm::CT32, cbp, 1, x, y);
+            const u32 v = read(sw, x, y);
             const u32 slot = (base + e) & 255u;
             clut_[slot] = static_cast<u16>(v);
             clut_[256u + slot] = static_cast<u16>(v >> 16);
@@ -485,6 +585,7 @@ void GsMemory::serialize(Stream& s) {
     s.array(page_class_);
     s.value(cross_reads_);
     s.value(cross_seen_);
+    if (s.loading()) bump_clut_gen();
     s.section_end();
 }
 
