@@ -19,6 +19,22 @@
 //     (TODO(verify): no source pins the duration; the EE only polls SMFLG
 //     BOOTEND) - drop every LLE module/thread/server (IopHle::reset), list the
 //     IOPRP image's modules ("<image>: <name> <ver> -> HLE"), boot again.
+//   - M6 library callbacks (RState::cbs): functions the real libraries call
+//     from interrupt context - sceCdCallback's completion callback, the
+//     sceSifSetDmaIntr / sceSifSendCmdIntr completion function (sifman's
+//     SIF0 DMA interrupt), the IOP RPC client's end function, guest SIF
+//     command handlers (sceSifAddCmdHandler) and the SIF1 callback - are
+//     queued and run in an fkind::Callback interrupt frame (return slot
+//     kIopCallback), oldest first, one after another in the same frame. A
+//     queued callback is delivered at the end of the SIF interrupt that
+//     queued it, or by an rkind::Callback event (kCbDelay later, then polling
+//     every kCbPoll while one waits for its SIF0 batch or the IOP does not
+//     take interrupts: no frame open, IEc, I_CTRL - the alarm rule).
+//   - Guest SIF command handlers: sceSifSetCmdBuffer's SifCmdHandlerData_t
+//     table lives in guest memory; a user command (cid bit 31 clear) with a
+//     handler there gets a copy of the packet (psize bytes, kCbPkt ring, the
+//     real handler copies it to its stack) and harg. System commands stay
+//     HLE; a guest handler for one is recorded but never called (counted).
 #include <algorithm>
 #include <cstdarg>
 #include <cstring>
@@ -33,6 +49,7 @@
 #include "disc/iso9660.h"
 #include "disc/romdir.h"
 #include "iop/hle/iop_hle.h"
+#include "iop/hle/iop_hle_kpriv.h"
 #include "iop/iop_dmac.h"
 #include "iop/iop_intc.h"
 #include "iop/iop_regs.h"
@@ -60,6 +77,12 @@ constexpr u32 kCidRpcRdata = 0x8000000Cu;
 constexpr u64 kRebootDelay = 10'000'000;
 /// Backlog retry period (EE cycles).
 constexpr u64 kRetryDelay = 2048;
+/// M6: first delivery attempt of a queued callback after it was queued, and
+/// the poll period while one waits (EE cycles). TODO(verify): the HLE drive
+/// and SIF complete instantly; these only keep the callback after the call
+/// that queued it returned.
+constexpr u64 kCbDelay = 2048;
+constexpr u64 kCbPoll = 2048;
 
 u32 le32(const u8* p) { return static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8) | (static_cast<u32>(p[2]) << 16) | (static_cast<u32>(p[3]) << 24); }
 
@@ -136,6 +159,9 @@ bool rstate_valid(const RState& r) {
     if (std::memchr(r.reboot_arg, 0, sizeof r.reboot_arg) == nullptr) return false;
     for (const RDriver& d : r.drivers)
         if (std::memchr(d.name, 0, sizeof d.name) == nullptr) return false;
+    for (const RCallback& c : r.cbs)
+        if (c.kind > cbkind::Sif1) return false;
+    if (r.cb_pkt_next >= rlay::kCbPktSlots) return false;
     return true;
 }
 
@@ -301,6 +327,99 @@ bool rint::add_waiter(IopHle& h, u8 kind, u32 key, Site site) {
     return false;
 }
 
+// --- M6: library callbacks -------------------------------------------------------------------
+
+namespace {
+
+void cb_arm(IopHle& h, u64 delay) {
+    if (h.r.cb_armed) return;
+    h.r.cb_armed = 1;
+    h.schedule_timed(rkind::Callback, 0, static_cast<Cycles>(rint::now(h) + delay));
+}
+
+bool cb_pending(const IopHle& h) {
+    for (const RCallback& c : h.r.cbs)
+        if (c.kind != cbkind::None) return true;
+    return false;
+}
+
+bool cb_ready(const IopHle& h, const RCallback& c) {
+    if (c.kind == cbkind::None) return false;
+    if (c.kind != cbkind::DmaIntr) return true;
+    // sifman calls it from the SIF0 DMA interrupt: once the batch has moved.
+    return h.sif_ && h.sif_->iop_dma_stat(c.dma_id) < 0;
+}
+
+/// The oldest ready callback (queue order), or -1.
+int cb_next(const IopHle& h) {
+    int best = -1;
+    for (unsigned i = 0; i < rcfg::kCallbacks; ++i) {
+        const RCallback& c = h.r.cbs[i];
+        if (!cb_ready(h, c)) continue;
+        if (best < 0 || static_cast<s32>(c.seq - h.r.cbs[best].seq) < 0) best = static_cast<int>(i);
+    }
+    return best;
+}
+
+/// Enter the next ready callback inside the open Callback frame.
+bool cb_enter_next(IopHle& h, Site site) {
+    const int i = cb_next(h);
+    if (i < 0) return false;
+    RCallback c;
+    std::memcpy(&c, &h.r.cbs[i], sizeof c);
+    std::memset(&h.r.cbs[i], 0, sizeof(RCallback));
+    LOG(iop_kernel, "callback (kind %u) %08x(%08x, %08x)", c.kind, c.fn, c.a0, c.a1);
+    kint::frame_call(h, c.fn, c.a0, c.a1, slot::kIopCallback, site);
+    return true;
+}
+
+/// The IOP takes an interrupt now (the alarm rule: no frame open, IEc, I_CTRL).
+bool takes_interrupts(const IopHle& h) {
+    if (!h.core_ || h.core_->s.halted || !h.intc_) return false;
+    const IopState& s = h.core_->s;
+    return !kint::in_intr(h) && (s.cop0[cop0::STATUS] & cop0::status::IEC) != 0 && h.intc_->ctrl() != 0;
+}
+
+}  // namespace
+
+bool rint::cb_queue(IopHle& h, u8 kind, u32 fn, u32 a0, u32 a1, s32 dma_id) {
+    if ((fn & ~3u) == 0) return false;
+    for (RCallback& c : h.r.cbs) {
+        if (c.kind != cbkind::None) continue;
+        std::memset(&c, 0, sizeof c);
+        c.kind = kind;
+        c.seq = ++h.r.cb_seq;
+        c.fn = fn;
+        c.a0 = a0;
+        c.a1 = a1;
+        c.dma_id = dma_id;
+        cb_arm(h, kCbDelay);
+        return true;
+    }
+    LOG_ONCE(iop_kernel, "IOP library callback table full: callback %08x dropped", fn);
+    STUB("iop.sif", "library callback table full (callback dropped)");
+    return false;
+}
+
+bool rint::cb_deliver(IopHle& h, Site site) {
+    const int i = takes_interrupts(h) ? cb_next(h) : -1;
+    if (i < 0) {
+        if (cb_pending(h)) cb_arm(h, kCbPoll);
+        return false;
+    }
+    h.core_->commit_load();
+    h.k.site_now = static_cast<u8>(site);
+    if (!kint::push_frame(h, fkind::Callback, site)) return false;
+    return cb_enter_next(h, site);
+}
+
+bool rint::cb_returned(IopHle& h, Site site) {
+    if (cb_enter_next(h, site)) return true;
+    kint::pop_frame(h, site);
+    if (cb_pending(h)) cb_arm(h, kCbPoll);
+    return true;
+}
+
 // --- boot / reset / serialize -----------------------------------------------------------------
 
 void IopHle::reset_r() { std::memset(static_cast<void*>(&r), 0, sizeof r); }
@@ -422,9 +541,28 @@ void handle_packet(IopHle& h, const RInPkt& p, Site site) {
         default:
             break;
     }
-    // User commands and unknown system commands: no handler registered
-    // (sceSifAddCmdHandler for LLE modules is not supported - it is counted).
-    LOG(sif, "SIF1 command %08x without a handler: ignored", cid);
+    // M6: a user command with a guest handler (sceSifSetCmdBuffer's table):
+    // handler(packet copy, harg) in interrupt context.
+    if (!(cid & kCidSystem) && cid < h.r.usr_cmd_n && h.r.usr_cmd_buf) {
+        const u32 e = h.r.usr_cmd_buf + cid * 8u;
+        const u32 fn = h.rd32(e), harg = h.rd32(e + 4);
+        if (fn) {
+            const u32 copy = rlay::kCbPkt + (h.r.cb_pkt_next % rlay::kCbPktSlots) * 0x80u;
+            h.r.cb_pkt_next = (h.r.cb_pkt_next + 1) % rlay::kCbPktSlots;
+            std::span<u8> sp = h.ram_span(copy, 0x80);
+            std::memset(sp.data(), 0, sp.size());
+            // ps2sdk sif_cmd_int_handler copies (psize + 3) / 4 words, the
+            // size byte already cleared.
+            std::memcpy(sp.data(), b, (psize + 3u) & ~3u);
+            sp[0] = 0;
+            LOG(sif, "SIF1 user command %08x -> guest handler %08x (harg %08x)", cid, fn, harg);
+            rint::cb_queue(h, cbkind::SifCmd, fn, copy, harg);
+            return;
+        }
+    }
+    // User commands and unknown system commands without a handler.
+    LOG(sif, "SIF1 command %08x without a handler: ignored (psize %u, opt %08x, %08x %08x %08x %08x)", cid, psize,
+        opt, le32(b + 16), le32(b + 20), le32(b + 24), le32(b + 28));
     if (cid & kCidSystem)
         STUB("iop.sif", "system command without a handler");
     else
@@ -564,14 +702,18 @@ bool IopHle::sif_interrupt(Site site) {
         std::memset(&r.in[r.in_head], 0, sizeof(RInPkt));
         r.in_head = (r.in_head + 1) % rcfg::kInQueue;
         --r.in_count;
+        // sif_cmd_int_handler calls the SIF1 callback first, per packet.
+        if (r.sif1_cb) rint::cb_queue(*this, cbkind::Sif1, r.sif1_cb, r.sif1_cb_arg, 0);
         handle_packet(*this, p, site);
     }
     // Leave the line up if an IOP DMAC channel flag also drives it.
     const bool dmac_flag = dmac_ && (dmac_->read(dma::DICR, 4) >> 31) != 0;
     if (intc_ && !dmac_flag) intc_->ack(intc::DMA);
-    // Threads released by the packets (i-variant semantics): dispatch now,
-    // like the end of an interrupt frame (this runs outside K's frames).
-    if (k.dispatch_pending) reschedule(site);
+    // Callbacks the packets queued run now, still in interrupt context (the
+    // frame's pop dispatches); otherwise threads released by the packets
+    // (i-variant semantics) are dispatched now, like the end of an interrupt
+    // frame (this runs outside K's frames).
+    if (!rint::cb_deliver(*this, site) && k.dispatch_pending) reschedule(site);
     return true;
 }
 
@@ -586,6 +728,10 @@ void IopHle::r_timed(u32 kind, u32 index) {
         case rkind::SendRetry:
             r.retry_armed = 0;
             flush_backlog(*this);
+            return;
+        case rkind::Callback:
+            r.cb_armed = 0;
+            rint::cb_deliver(*this, Site::BetweenInstructions);
             return;
         default:
             LOG_ONCE(iop_kernel, "r_timed: unknown kind %x", kind);
@@ -615,6 +761,58 @@ bool IopHle::call_sif(Lib lib, u16 ord, Site site) {
                 ret(0);
                 return true;
             }
+            case ord::sifcmd::sceSifSetCmdBuffer:
+                // (SifCmdHandlerData_t *db, int size): user command handlers.
+                r.usr_cmd_buf = arg(0);
+                r.usr_cmd_n = arg(1);
+                LOG(sif, "sceSifSetCmdBuffer(%08x, %u)", r.usr_cmd_buf, r.usr_cmd_n);
+                ret(0);
+                return true;
+            case ord::sifcmd::sceSifSetSysCmdBuffer:
+                r.sys_cmd_buf = arg(0);
+                r.sys_cmd_n = arg(1);
+                STUB("iop.sif", "guest system command table (system commands stay HLE)");
+                ret(0);
+                return true;
+            case ord::sifcmd::sceSifAddCmdHandler:
+            case ord::sifcmd::sceSifRemoveCmdHandler: {
+                // (cid, handler, harg) / (cid)
+                const u32 cid = arg(0);
+                const bool add = ord == ord::sifcmd::sceSifAddCmdHandler;
+                LOG(sif, "%s(%08x, %08x, %08x)", add ? "sceSifAddCmdHandler" : "sceSifRemoveCmdHandler", cid,
+                    add ? arg(1) : 0u, add ? arg(2) : 0u);
+                if (cid & kCidSystem) {
+                    STUB("iop.sif", "guest handler for a system command (recorded, not called)");
+                } else if (!r.usr_cmd_buf) {
+                    STUB("iop.sif", "sceSifAddCmdHandler before sceSifSetCmdBuffer (ignored)");
+                } else {
+                    // ps2sdk does not bound cid: the table is the module's own.
+                    if (cid >= r.usr_cmd_n) STUB("iop.sif", "user command handler beyond the table size");
+                    wr32(r.usr_cmd_buf + cid * 8u, add ? arg(1) : 0u);
+                    if (add) wr32(r.usr_cmd_buf + cid * 8u + 4u, arg(2));
+                }
+                ret(0);
+                return true;
+            }
+            case ord::sifcmd::sceSifSendCmdIntr:
+            case ord::sifcmd::isceSifSendCmdIntr: {
+                // (cid, packet, packet_size, src, dest, size, completion_cb, userdata)
+                const s32 size = static_cast<s32>(arg(5));
+                const s32 id = rint::send_cmd(*this, arg(0), arg(1), arg(2), arg(3), arg(4),
+                                              size > 0 ? static_cast<u32>(size) : 0, false);
+                if (id > 0 && arg(6)) rint::cb_queue(*this, cbkind::DmaIntr, arg(6), arg(7), 0, id);
+                ret(id);
+                return true;
+            }
+            case ord::sifcmd::sceSifSetSif1CB:
+                r.sif1_cb = arg(0);
+                r.sif1_cb_arg = arg(1);
+                ret(0);
+                return true;
+            case ord::sifcmd::sceSifClearSif1CB:
+                r.sif1_cb = r.sif1_cb_arg = 0;
+                ret(0);
+                return true;
             case ord::sifcmd::sceSifSendCmd:
             case ord::sifcmd::isceSifSendCmd: {
                 // (cid, packet, packet_size, src_extra, dest_extra, size_extra)
@@ -627,6 +825,7 @@ bool IopHle::call_sif(Lib lib, u16 ord, Site site) {
                 return true;
             }
             default:
+                if (rint::call_rpc_client(*this, ord, site)) return true;
                 return rint::call_sifrpc(*this, ord, site);
         }
     }
@@ -640,8 +839,10 @@ bool IopHle::call_sif(Lib lib, u16 ord, Site site) {
         case ord::sifman::sceSifCheckInit:
             ret(1);
             return true;
-        case ord::sifman::sceSifSetDma: {
-            // (SifDmaTransfer_t *list {src, dest, size, attr}, count)
+        case ord::sifman::sceSifSetDma:
+        case ord::sifman::sceSifSetDmaIntr: {
+            // (SifDmaTransfer_t *list {src, dest, size, attr}, count
+            //  [, completion_cb, userdata])
             const u32 list = arg(0);
             const s32 n = static_cast<s32>(arg(1));
             if (n <= 0 || n > static_cast<s32>(psif::kQueueDepth)) {
@@ -656,7 +857,12 @@ bool IopHle::call_sif(Lib lib, u16 ord, Site site) {
                 t[i].bytes = rd32(e + 8);
                 t[i].attr = rd32(e + 12);
             }
-            ret(r.bl_count ? 0 : sif_->iop_set_dma(t, static_cast<unsigned>(n)));
+            const s32 id = r.bl_count ? 0 : sif_->iop_set_dma(t, static_cast<unsigned>(n));
+            // M6: sifman calls completion_cb(userdata) from its SIF0 DMA
+            // interrupt once this batch moved.
+            if (id > 0 && ord == ord::sifman::sceSifSetDmaIntr && arg(2))
+                rint::cb_queue(*this, cbkind::DmaIntr, arg(2), arg(3), 0, id);
+            ret(id);
             return true;
         }
         case ord::sifman::sceSifDmaStat:

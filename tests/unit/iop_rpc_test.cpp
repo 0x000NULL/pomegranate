@@ -418,6 +418,12 @@ TEST_CASE("IOP RPC: iopheap alloc/free and loadfile version") {
     e.call(word(h, 9), word(h, 10), 2, padded(words_le({addr}), 16), kEeRecv, 4, 1);
     e.pump(40000);
     CHECK(e.ee32(kEeRecv) == 0);
+    // M6: fno 6 (no arguments) answers the largest free block (Tales of the
+    // Abyss needs >= 0x7D010 bytes).
+    e.call(word(h, 9), word(h, 10), 6, {}, kEeRecv, 4, 1);
+    e.pump(40000);
+    CHECK(e.ee32(kEeRecv) >= 0x100000u);
+    CHECK(e.ee32(kEeRecv) < iop::hle::IopHle::kRamSize);
     const Pkt l = e.bind(0x80000006u, kEeCd + 0x40);
     e.call(word(l, 9), word(l, 10), 0xFF, {}, kEeRecv, 4, 1, kEeCd + 0x40);
     e.pump(40000);

@@ -303,7 +303,8 @@ bool IopHle::on_trampoline(IopCore& core, u32 slot_no) {
         case slot::kIntrHandler:
         case slot::kVblankHandler:
         case slot::kAlarmHandler:
-        case slot::kTimerHandler: return frame_returned(*this, slot_no, site);
+        case slot::kTimerHandler:
+        case slot::kIopCallback: return frame_returned(*this, slot_no, site);
         case slot::kIdle:
             if (k.current != 0 || in_intr(*this)) {
                 core.fatal("IOP idle trampoline reached by a thread");
@@ -326,7 +327,7 @@ bool IopHle::on_interrupt(IopCore& core) {
 // --- save state ---------------------------------------------------------------------------------
 
 void IopHle::serialize(Stream& st) {
-    if (st.section_begin("IOPK", 6)) {
+    if (st.section_begin("IOPK", 7)) {
         u32 n = static_cast<u32>(stdout_.size());
         st.value(n);
         if (st.loading()) {

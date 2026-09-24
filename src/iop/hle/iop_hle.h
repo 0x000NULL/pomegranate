@@ -115,6 +115,11 @@ inline constexpr u32 kGuestCall = 0x06;      ///< generic thread-context guest c
 inline constexpr u32 kIdle = 0x07;           ///< the idle context's pc
 inline constexpr u32 kFirstFree = 0x10;      ///< lanes may define more from here (document them)
 inline constexpr u32 kTimerHandler = 0x10;   ///< M6: a timrman timeup/overflow handler returned ($v0)
+/// M6 (lane H): an interrupt-context library callback returned - sceCdCallback's
+/// completion callback, a sceSifSetDmaIntr / sceSifSendCmdIntr completion
+/// function, an IOP RPC client end function, a guest SIF command handler or
+/// the SIF1 callback (rint::cb_*, fkind::Callback frames).
+inline constexpr u32 kIopCallback = 0x11;
 }  // namespace slot
 
 /// Kernel continuations (Tcb cont): what on_trampoline / the dispatcher does

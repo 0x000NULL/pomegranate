@@ -350,6 +350,9 @@ bool frame_returned(IopHle& h, u32 ret_slot, Site site) {
                 return true;
             }
             break;
+        case slot::kIopCallback:
+            if (f.kind == fkind::Callback) return rint::cb_returned(h, site);
+            break;
         case slot::kAlarmHandler:
             if (f.kind == fkind::Alarm) {
                 alarm_frame_returned(h, f.cursor, v0);

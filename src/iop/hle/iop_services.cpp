@@ -94,6 +94,9 @@ constexpr u32 kCdvdfsvVer = 0x0200u, kCdvdmanVer = 0x0200u;
 
 // cdvdman constants (libcdvd-common.h)
 constexpr s32 kDiskPs2Cd = 0x12, kDiskPs2Dvd = 0x14, kNoDisc = 0x00;
+/// SCECdFunc* (libcdvd-common.h): the argument cdvdman passes to the
+/// sceCdCallback function when a command completes.
+constexpr u32 kFuncRead = 1, kFuncSeek = 4, kFuncStandby = 5, kFuncStop = 6, kFuncPause = 7, kFuncBreak = 8;
 constexpr s32 kStatPause = 0x0A, kStatShellOpen = 0x01;
 constexpr s32 kCdComplete = 2, kCdNotReady = 6;
 
@@ -589,6 +592,18 @@ void iopheap_call(IopHle& h, const RCall& c) {
         case 4:  // {size, mode, addr} (TODO(verify): order from Disgaea's client)
             reply_words(h, c, {h.mem_alloc(h.rd32(in), h.rd32(in + 4), h.rd32(in + 8))});
             return;
+        case 6: {
+            // M6: no arguments, one word back that Tales of the Abyss's EE
+            // compares with the 0x7D010 bytes it needs before loading its
+            // modules: a free-memory query. TODO(verify): Sony's iopheap
+            // server is undocumented; answered as sysmem's
+            // QueryMaxFreeMemSize (the largest free block).
+            u32 m = 0;
+            for (u32 i = 0; i < h.k.nblocks && i < kcfg::kMemBlocks; ++i)
+                if (!h.k.blocks[i].used && h.k.blocks[i].size > m) m = h.k.blocks[i].size;
+            reply_words(h, c, {m});
+            return;
+        }
         default:
             LOG(sif, "iopheap fno %u not implemented", c.fno);
             STUB("iop.iopheap", "function not implemented (0)");
@@ -760,6 +775,7 @@ void loadfile_call(IopHle& h, const RCall& c, Site site) {
                     break;
                 }
             }
+            LOG(sif, "loadfile search module \"%s\" -> %d", name.c_str(), id);
             reply_words(h, c, {static_cast<u32>(id)});
             return;
         }
@@ -1060,6 +1076,8 @@ void cd_ncmd(IopHle& h, const RCall& c) {
 }
 
 void run_call(IopHle& h, unsigned server, const RCall& c, Site site) {
+    LOG(sif, "HLE RPC %s fno 0x%x (send %u, recv %u, rmode %u)", rint::kServerTable[server].name, c.fno, c.send_size,
+        c.recv_size, c.rmode);
     if (c.send_size > rint::kServerTable[server].buf_size) {
         LOG(sif, "RPC call to %s: send_size %u exceeds its buffer", rint::kServerTable[server].name, c.send_size);
         STUB("iop.rpc", "call larger than the HLE server's buffer");
@@ -1126,6 +1144,21 @@ void IopHle::rpc_module_done(u32 token, s32 module_id, s32 result) {
     }
     LOG(sif, "rpc_module_done: unknown token %08x", token);
 }
+
+namespace {
+
+/// M6: an HLE cdvdman command completed (at once): cdvdman_intr_cb calls the
+/// sceCdCallback function with the command's SCECdFunc* number from the
+/// drive's completion interrupt, so it is queued as an interrupt-context
+/// callback that runs after the issuing call returned. TODO(verify): the
+/// function captured is the one set when the command was issued (cdvdman
+/// reads it at completion time; the HLE completes before anyone can change
+/// it).
+void cd_completed(IopHle& h, u32 func) {
+    if (h.r.cd_user_cb) rint::cb_queue(h, cbkind::CdUser, h.r.cd_user_cb, func, 0);
+}
+
+}  // namespace
 
 // --- ioman / cdvdman / cdvdfsv exports -------------------------------------------------------------
 
@@ -1226,6 +1259,27 @@ bool rint::call_io_impl(IopHle& h, Lib lib, u16 ord, Site) {
                 const bool ok = cd_read_iop(h, lbn, sectors, buf);
                 LOG(cdvd, "cdvdman sceCdRead lbn %u x %u -> IOP %08x%s", lbn, sectors, buf, ok ? "" : ": out of range");
                 h.ret(ok ? 1 : 0);
+                if (ok) cd_completed(h, kFuncRead);
+                return true;
+            }
+            case ord::cdvdman::sceCdCallback: {
+                // M6: returns the previous function (ps2sdk: 0 while a
+                // command is in flight - never, the HLE drive is idle).
+                const u32 prev = h.r.cd_user_cb;
+                h.r.cd_user_cb = h.arg(0);
+                LOG(cdvd, "cdvdman sceCdCallback(%08x) -> %08x", h.r.cd_user_cb, prev);
+                h.ret(static_cast<s32>(prev));
+                return true;
+            }
+            case ord::cdvdman::sceCdReadDvdDualInfo: {
+                // M6: (int *on_dual, u32 *layer1_start). The images are flat
+                // LSN spaces with no layer information: answer single-layer
+                // (on_dual 0, layer1_start 0; ps2sdk returns 1 for a CD
+                // without looking). TODO(verify): DVD9 images (God of War)
+                // would say dual on hardware.
+                if (h.arg(0)) h.wr32(h.arg(0), 0);
+                if (h.arg(1)) h.wr32(h.arg(1), 0);
+                h.ret(h.disc() ? 1 : 0);
                 return true;
             }
             case ord::cdvdman::sceCdSync: h.ret(0); return true;
@@ -1288,9 +1342,19 @@ bool rint::call_io_impl(IopHle& h, Lib lib, u16 ord, Site) {
             case ord::cdvdman::sceCdStandby:
             case ord::cdvdman::sceCdStop:
             case ord::cdvdman::sceCdPause:
-            case ord::cdvdman::sceCdBreak:
+            case ord::cdvdman::sceCdBreak: {
                 h.ret(1);
+                // TODO(verify): Break on an idle drive still raises the
+                // completion interrupt (cdvdman sets SCECdFuncBreak and
+                // writes the abort register either way).
+                const u32 func = ord == ord::cdvdman::sceCdSeek      ? kFuncSeek
+                                 : ord == ord::cdvdman::sceCdStandby ? kFuncStandby
+                                 : ord == ord::cdvdman::sceCdStop    ? kFuncStop
+                                 : ord == ord::cdvdman::sceCdPause   ? kFuncPause
+                                                                     : kFuncBreak;
+                cd_completed(h, func);
                 return true;
+            }
             default:
                 return false;
         }

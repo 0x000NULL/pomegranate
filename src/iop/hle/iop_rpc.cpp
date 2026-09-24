@@ -15,7 +15,20 @@
 //            (hle_call). LLE sd: queued on sd->base like sif_cmd_handler_call,
 //            and the server thread parked in sceSifRpcLoop is released.
 //   RDATA -> END {cid RDATA, cd = recvbuf} with payload src (IOP) -> dest (EE).
-//   END   -> (replies to the IOP's own sceSifGetOtherData) wakes the waiter.
+//   END   -> (replies to the IOP's own sceSifGetOtherData) wakes the waiter;
+//            M6: for the IOP's own client (below) BIND stores cd->server/buf,
+//            CALL queues cd->end_function(end_param) as an interrupt-context
+//            callback, then the waiting thread is woken and the packet freed.
+//
+// M6 IOP-side client (sceSifBindRpc / sceSifCallRpc / sceSifCheckStatRpc,
+// ps2sdk sifrpc.c): IOP modules calling EE-side servers. Packets come from a
+// 32-slot table in the HLE area (rlay::kClientPkt, the real sifrpc's
+// pkt_table): rec_id = (slot << 16) | 6 while in use (bit 1 = allocated,
+// bit 2 = "reply into this slot"), rpc_id a running packet id (never 0). The
+// EE's sifrpc answers with END (or, rmode 0, by DMAing a freed packet over
+// ours: rpc_id 0), which is what sceSifCheckStatRpc watches. Blocking calls
+// park the thread as an RWaiter (wkind::Client, key = cd) instead of the
+// real event-flag bit; hdr.sema_id holds the waiter slot.
 //
 // LLE server threads: sceSifRpcLoop / sceSifExecRequest run the server
 // function in the calling thread as a kernel guest call (lane K's
@@ -33,6 +46,7 @@
 #include "common/counters.h"
 #include "common/log.h"
 #include "iop/hle/iop_hle.h"
+#include "iop/hle/iop_hle_kpriv.h"
 
 namespace ps2::iop::hle {
 
@@ -233,18 +247,44 @@ void on_rdata(IopHle& h, const u8* p) {
     rint::send_cmd(h, kCidRpcEnd, rend, kRpcPacket, src, dest, size, true);
 }
 
+/// sif_rpc_packet_free: rpc_id 0, rec_id bit 1 (allocated) cleared.
+void client_packet_free(IopHle& h, u32 pkt) {
+    if (!guest_ptr_ok(pkt, kRpcPacket)) return;
+    h.wr32(pkt + 24, 0);
+    h.wr32(pkt + 16, h.rd32(pkt + 16) & ~2u);
+}
+
+/// Client END: an answer to the IOP's own sceSifBindRpc / sceSifCallRpc
+/// (sif_cmd_handler_end). False if `cd` is not waiting on one of our packets.
+bool client_end(IopHle& h, u32 cd, u32 cid, const u8* p) {
+    if (!guest_ptr_ok(cd, 0x28)) return false;
+    const u32 pkt = h.rd32(cd + 0);
+    if (pkt < rlay::kClientPkt || pkt >= rlay::kClientPkt + rlay::kClientPkts * kRpcPacket) return false;
+    if (cid == kCidRpcCall) {
+        const u32 fn = h.rd32(cd + 0x1C);
+        if (fn) rint::cb_queue(h, cbkind::RpcEnd, fn, h.rd32(cd + 0x20), 0);
+    } else if (cid == kCidRpcBind) {
+        h.wr32(cd + 0x24, w(p, 9));   // server
+        h.wr32(cd + 0x14, w(p, 10));  // buf
+        LOG(sif, "IOP client bind: cd %08x -> sd %08x buf %08x", cd, w(p, 9), w(p, 10));
+    }
+    if (static_cast<s32>(h.rd32(cd + 8)) >= 0) rint::release_waiters(h, wkind::Client, cd, 0);
+    client_packet_free(h, pkt);
+    h.wr32(cd + 0, 0);
+    return true;
+}
+
 void on_end(IopHle& h, const u8* p) {
     const u32 cd = w(p, 7), cid = w(p, 8);
+    if ((cid == kCidRpcBind || cid == kCidRpcCall) && client_end(h, cd, cid, p)) return;
     if (cid == kCidRpcRdata) {
         // sif_cmd_handler_end: free the client's packet, wake the waiter.
         if (guest_ptr_ok(cd, 16)) h.wr32(cd, 0);
         rint::release_waiters(h, wkind::OtherData, cd, 0);
         return;
     }
-    // BIND/CALL ENDs answer the IOP's own sceSifBindRpc/sceSifCallRpc, which
-    // the HLE does not implement (those exports are counted IMPORT-UNIMPL).
-    LOG(sif, "RPC END (cid %08x) for an IOP client call: ignored", cid);
-    STUB("iop.rpc", "END for an IOP-side client call");
+    LOG(sif, "RPC END (cid %08x, cd %08x) for no IOP client packet: ignored", cid, cd);
+    STUB("iop.rpc", "END for an unknown IOP-side client");
 }
 
 // --- LLE server threads -------------------------------------------------------------------
@@ -302,6 +342,129 @@ void loop_step(IopHle& h, RExec& e, Site site) {
 }
 
 }  // namespace
+
+// --- M6: the IOP-side RPC client ------------------------------------------------------------------
+
+namespace {
+
+/// sif_rpc_packet_get: a free slot of the client packet table, or 0.
+u32 client_packet_get(IopHle& h) {
+    for (u32 i = 0; i < rlay::kClientPkts; ++i) {
+        const u32 pkt = rlay::kClientPkt + i * kRpcPacket;
+        if (h.rd32(pkt + 16) & 2u) continue;
+        zero_packet(h, pkt);
+        h.wr32(pkt + 16, (i << 16) | 6u);
+        u32 id = ++h.r.client_pid;
+        if (id == 0) id = h.r.client_pid = 1;
+        h.wr32(pkt + 24, id);
+        h.wr32(pkt + 20, pkt);
+        return pkt;
+    }
+    return 0;
+}
+
+/// Send a client packet; mode bit 0 (SIF_RPC_M_NOWAIT) returns at once,
+/// otherwise the thread waits for the END. Returns through ret().
+void client_send(IopHle& h, u32 cd, u32 cid, u32 pkt, u32 mode, u32 src, u32 dest, u32 size, Site site) {
+    if (mode & 1u) {
+        h.wr32(cd + 8, 0xFFFFFFFFu);  // sema_id -1
+        if (rint::send_cmd(h, cid, pkt, kRpcPacket, src, dest, size, false) == 0) {
+            client_packet_free(h, pkt);
+            h.ret(-2);
+            return;
+        }
+        h.ret(0);
+        return;
+    }
+    int slot = -1;
+    for (unsigned i = 0; i < rcfg::kWaiters && slot < 0; ++i)
+        if (h.r.waiters[i].kind == wkind::None) slot = static_cast<int>(i);  // the one add_waiter takes
+    if (slot < 0 || h.k.current == 0 || kint::in_intr(h)) {
+        client_packet_free(h, pkt);
+        h.ret(-4);  // ps2sdk: no semaphore bit free
+        return;
+    }
+    h.wr32(cd + 8, static_cast<u32>(slot));
+    if (rint::send_cmd(h, cid, pkt, kRpcPacket, src, dest, size, false) == 0) {
+        client_packet_free(h, pkt);
+        h.ret(-2);
+        return;
+    }
+    h.ret(0);
+    rint::add_waiter(h, wkind::Client, cd, site);
+}
+
+}  // namespace
+
+bool rint::call_rpc_client(IopHle& h, u16 ord, Site site) {
+    switch (ord) {
+        case ord::sifcmd::sceSifBindRpc: {
+            // (SifRpcClientData_t *cd, int sid, int mode)
+            const u32 cd = h.arg(0), sid = h.arg(1), mode = h.arg(2);
+            if (!guest_ptr_ok(cd, 0x28)) {
+                h.ret(-1);
+                return true;
+            }
+            h.wr32(cd + 0x10, 0);  // command
+            h.wr32(cd + 0x24, 0);  // server
+            const u32 pkt = client_packet_get(h);
+            if (!pkt) {
+                h.ret(-1);
+                return true;
+            }
+            h.wr32(cd + 0, pkt);
+            h.wr32(cd + 4, h.rd32(pkt + 24));
+            h.wr32(pkt + 28, cd);
+            h.wr32(pkt + 32, sid);
+            LOG(sif, "IOP sceSifBindRpc(cd %08x, sid %08x, mode %u)", cd, sid, mode);
+            client_send(h, cd, kCidRpcBind, pkt, mode, 0, 0, 0, site);
+            return true;
+        }
+        case ord::sifcmd::sceSifCallRpc: {
+            // (cd, rpc_number, mode, sendbuf, ssize, recvbuf, rsize, end_function, end_param)
+            const u32 cd = h.arg(0), fno = h.arg(1), mode = h.arg(2), sendbuf = h.arg(3);
+            const s32 ssize = static_cast<s32>(h.arg(4));
+            const u32 recvbuf = h.arg(5), rsize = h.arg(6), end_fn = h.arg(7), end_param = h.arg(8);
+            if (!guest_ptr_ok(cd, 0x28)) {
+                h.ret(-1);
+                return true;
+            }
+            const u32 pkt = client_packet_get(h);
+            if (!pkt) {
+                h.ret(-1);
+                return true;
+            }
+            h.wr32(cd + 0, pkt);
+            h.wr32(cd + 0x1C, end_fn);
+            h.wr32(cd + 0x20, end_param);
+            h.wr32(cd + 4, h.rd32(pkt + 24));
+            h.wr32(pkt + 28, cd);
+            h.wr32(pkt + 32, fno);
+            h.wr32(pkt + 36, static_cast<u32>(ssize));
+            h.wr32(pkt + 40, recvbuf);
+            h.wr32(pkt + 44, rsize);
+            h.wr32(pkt + 52, h.rd32(cd + 0x24));
+            // rmode: a waiting call always wants the END; NOWAIT only when
+            // there is an end function to run.
+            h.wr32(pkt + 48, (mode & 1u) ? (end_fn ? 1u : 0u) : 1u);
+            LOG(sif, "IOP sceSifCallRpc(cd %08x, fno %u, mode %u, send %d, recv %08x/%u)", cd, fno, mode, ssize,
+                recvbuf, rsize);
+            client_send(h, cd, kCidRpcCall, pkt, mode, sendbuf, h.rd32(cd + 0x14), ssize > 0 ? static_cast<u32>(ssize) : 0,
+                        site);
+            return true;
+        }
+        case ord::sifcmd::sceSifCheckStatRpc: {
+            // pkt && hdr.rpc_id == pkt->rpc_id && (pkt->rec_id & 2)
+            const u32 cd = h.arg(0);
+            const u32 pkt = guest_ptr_ok(cd, 0x28) ? h.rd32(cd) : 0;
+            const bool busy = pkt && guest_ptr_ok(pkt, kRpcPacket) && h.rd32(cd + 4) == h.rd32(pkt + 24) &&
+                              (h.rd32(pkt + 16) & 2u) != 0;
+            h.ret(busy ? 1 : 0);
+            return true;
+        }
+        default: return false;
+    }
+}
 
 // --- rint entry points --------------------------------------------------------------------------
 
@@ -525,10 +688,7 @@ bool rint::call_sifrpc(IopHle& h, u16 ord, Site site) {
             return true;
         }
         default:
-            // sceSifExitCmd, Set(Sys)CmdBuffer, Add/RemoveCmdHandler (guest
-            // command handlers would need interrupt-context guest calls),
-            // the IOP-side RPC client (BindRpc/CallRpc/CheckStatRpc),
-            // Set/ClearSif1CB, SendCmdIntr: not implemented -> IMPORT-UNIMPL.
+            // sceSifExitCmd: not implemented -> IMPORT-UNIMPL.
             return false;
     }
 }

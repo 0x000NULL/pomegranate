@@ -23,10 +23,16 @@ namespace rkind {
 inline constexpr u32 Reboot = 0x100;    ///< the delayed IOP reboot after a SIF RESET
 inline constexpr u32 Job = 0x101;       ///< an HLE server job step (index = job slot)
 inline constexpr u32 SendRetry = 0x102; ///< retry the SIF0 backlog
+inline constexpr u32 Callback = 0x103;  ///< M6: poll / deliver the queued library callbacks (RCallback)
 }  // namespace rkind
 
-/// IOP RAM layout of lane R's HLE area (between kHleBufBase and kHeapBase).
+/// IOP RAM layout of lane R's HLE area (between kHleBufBase and kHeapBase;
+/// M6 also uses the free span between the SIF receive buffer and it).
 namespace rlay {
+inline constexpr u32 kCbPkt = 0x00010400u;       ///< M6: SIF command copies for guest handlers, kCbPktSlots x 0x80
+inline constexpr u32 kCbPktSlots = 8;
+inline constexpr u32 kClientPkt = 0x00010800u;   ///< M6: the IOP RPC client's packet table, kClientPkts x 64
+inline constexpr u32 kClientPkts = 32;
 inline constexpr u32 kSdBase = 0x00011000u;      ///< HLE SifRpcServerData_t, kSdStride apart
 inline constexpr u32 kSdStride = 0x80u;
 inline constexpr u32 kHleQueue = 0x00011600u;    ///< the HLE SifRpcDataQueue_t (thread_id -1)
@@ -64,6 +70,7 @@ inline constexpr unsigned kWaiters = 16;
 inline constexpr unsigned kFds = 32;
 inline constexpr unsigned kDrivers = 16;
 inline constexpr unsigned kSidLog = 32;
+inline constexpr unsigned kCallbacks = 16;    ///< M6: queued interrupt-context library callbacks
 }  // namespace rcfg
 
 /// One SIF1 command packet captured at arrival (sif1_arrived).
@@ -120,6 +127,7 @@ struct RExec {
 /// Waiter kinds (RWaiter::kind).
 namespace wkind {
 inline constexpr u8 None = 0, InitCmd = 1, InitRpc = 2, OtherData = 3;
+inline constexpr u8 Client = 4;  ///< M6: sceSifBindRpc / sceSifCallRpc (key = the SifRpcClientData_t)
 }
 struct RWaiter {
     u8 kind, pad[3];
@@ -134,6 +142,25 @@ inline constexpr u8 None = 0, Cdrom = 1, Rom = 2;
 struct RFd {
     u8 dev, is_dir, pad[2];
     u32 lsn, size, pos;
+};
+
+/// M6: interrupt-context library callbacks (RCallback::kind). Each runs as
+/// fn(a0, a1) in an fkind::Callback frame, in queue (seq) order, once it is
+/// ready: at once for CdUser / RpcEnd / SifCmd / Sif1, when SIF0 batch
+/// dma_id has completed for DmaIntr.
+namespace cbkind {
+inline constexpr u8 None = 0;
+inline constexpr u8 CdUser = 1;   ///< sceCdCallback's function, a0 = the finished command's SCECdFunc*
+inline constexpr u8 DmaIntr = 2;  ///< sceSifSetDmaIntr / sceSifSendCmdIntr completion, a0 = userdata
+inline constexpr u8 RpcEnd = 3;   ///< IOP RPC client end function, a0 = end_param
+inline constexpr u8 SifCmd = 4;   ///< guest SIF command handler, a0 = packet copy (kCbPkt), a1 = harg
+inline constexpr u8 Sif1 = 5;     ///< sceSifSetSif1CB callback, a0 = userdata
+}  // namespace cbkind
+struct RCallback {
+    u8 kind, pad[3];
+    u32 seq;  ///< queue order (RState::cb_seq)
+    u32 fn, a0, a1;
+    s32 dma_id;
 };
 
 struct RDriver {
@@ -201,6 +228,18 @@ struct RState {
     /// 0 = none (the M3 default 1.01 answers). Survive reboots.
     u32 cdvdfsv_ver;
     u32 cdvdman_ver;
+    // --- M6 (lane H): library callbacks, guest command handlers, RPC client -------
+    RCallback cbs[rcfg::kCallbacks];
+    u32 cb_seq;
+    u32 cb_armed;           ///< an rkind::Callback event is scheduled
+    u32 cb_pkt_next;        ///< next kCbPkt slot
+    u32 cd_user_cb;         ///< sceCdCallback
+    u32 usr_cmd_buf;        ///< sceSifSetCmdBuffer: SifCmdHandlerData_t[usr_cmd_n] (guest)
+    u32 usr_cmd_n;
+    u32 sys_cmd_buf;        ///< sceSifSetSysCmdBuffer (recorded; system commands stay HLE)
+    u32 sys_cmd_n;
+    u32 sif1_cb, sif1_cb_arg;  ///< sceSifSetSif1CB
+    u32 client_pid;         ///< the IOP RPC client's last packet id
 };
 
 static_assert(std::is_trivially_copyable_v<RState>);
@@ -233,6 +272,14 @@ s32 dma_to_ee2(IopHle& h, u32 src0, u32 dest0, u32 size0, u32 src1, u32 dest1, u
 void release_waiters(IopHle& h, u8 kind, u32 key, s32 result);
 /// Park the current thread as a waiter (the caller already did ret()).
 bool add_waiter(IopHle& h, u8 kind, u32 key, Site site);
+/// M6: queue a library callback fn(a0, a1) (cbkind::*; dma_id for DmaIntr)
+/// and arm its delivery. False when the table is full (counted STUB).
+bool cb_queue(IopHle& h, u8 kind, u32 fn, u32 a0, u32 a1, s32 dma_id = 0);
+/// Run the oldest ready callback in an fkind::Callback frame when the IOP
+/// takes interrupts now (no frame open, IEc, I_CTRL); true if one started.
+bool cb_deliver(IopHle& h, Site site);
+/// slot::kIopCallback: the callback of the top frame returned.
+bool cb_returned(IopHle& h, Site site);
 
 // --- RPC (iop_rpc.cpp) --------------------------------------------------------------------
 /// Register the HLE servers (guest-visible sd/qd structures) - sif_boot.
@@ -243,6 +290,9 @@ void rpc_packet(IopHle& h, u32 cid, const u8* pkt, u32 size, Site site);
 bool call_sifrpc(IopHle& h, u16 ord, Site site);
 /// Reply to an RPC call per its rmode with `size` bytes of IOP RAM at `data`.
 void rpc_reply(IopHle& h, const RCall& c, u32 data, u32 size);
+/// M6: the IOP-side RPC client exports (sceSifBindRpc, sceSifCallRpc,
+/// sceSifCheckStatRpc); false = not one of them.
+bool call_rpc_client(IopHle& h, u16 ord, Site site);
 /// Server table index of an HLE sd address, or -1.
 int hle_server_of(u32 sd);
 

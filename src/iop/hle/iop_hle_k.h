@@ -170,6 +170,7 @@ inline constexpr u8 Dma = 2;     ///< DMA sub-line handler (cursor = sub-line in
 inline constexpr u8 Vblank = 3;  ///< vblank handler list `line` (0 start / 1 end); cursor = item
 inline constexpr u8 Alarm = 4;   ///< alarm handler; cursor = alarm slot
 inline constexpr u8 Timer = 5;   ///< timrman timer handlers; cursor = timer index, aux = ctrl | phase<<16 | stop<<24
+inline constexpr u8 Callback = 6;  ///< M6: lane R's queued library callbacks (rint::cb_deliver), one after another
 }
 
 struct Frame {
