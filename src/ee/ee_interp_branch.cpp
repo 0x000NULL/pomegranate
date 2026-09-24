@@ -45,11 +45,11 @@ void exec_jump(EeCore& c, u32 w) {
     take_branch(c, target);
 }
 
-void exec_branch(EeCore& c, u32 w) {
+PS2_EE_OP_INLINE void branch_impl(EeCore& c, u32 w, u32 opcode) {
     if (!branch_allowed(c, w)) return;
     const u64 a = gpr64(c, mips::rs(w));
     const u64 b = gpr64(c, mips::rt(w));
-    switch (mips::op(w)) {
+    switch (opcode) {
         case opc::BEQ: finish_branch(c, w, a == b, false); break;
         case opc::BNE: finish_branch(c, w, a != b, false); break;
         case opc::BLEZ: finish_branch(c, w, as_s64(a) <= 0, false); break;
@@ -62,9 +62,8 @@ void exec_branch(EeCore& c, u32 w) {
     }
 }
 
-void exec_regimm(EeCore& c, u32 w) {
+PS2_EE_OP_INLINE void regimm_impl(EeCore& c, u32 w, u32 sub) {
     const u32 rs = mips::rs(w);
-    const u32 sub = mips::rt(w);
     using namespace opc::regimm;
 
     switch (sub) {
@@ -114,5 +113,16 @@ void exec_regimm(EeCore& c, u32 w) {
         default: reserved_instruction(c, w); return;
     }
 }
+
+void exec_branch(EeCore& c, u32 w) { branch_impl(c, w, mips::op(w)); }
+void exec_regimm(EeCore& c, u32 w) { regimm_impl(c, w, mips::rt(w)); }
+
+namespace {
+constexpr auto kBranchOps = make_op_table<branch_impl>(std::make_integer_sequence<u32, 64>{});
+constexpr auto kRegimmOps = make_op_table<regimm_impl>(std::make_integer_sequence<u32, 32>{});
+}  // namespace
+
+const OpFn* branch_ops() { return kBranchOps.data(); }
+const OpFn* regimm_ops() { return kRegimmOps.data(); }
 
 }  // namespace ps2::ee::interp

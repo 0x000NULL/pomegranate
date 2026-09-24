@@ -249,6 +249,19 @@ public:
         return e.host ? e.host + (vaddr & 0xFFFu) : nullptr;
     }
 
+    /// Number of accesses that took the slow (MMIO/unmapped/read-only)
+    /// path so far; wraps. The EE block cache compares it around a load to
+    /// learn whether a device handler ran (M7). Host-side, not state.
+    u32 slow_accesses() const { return slow_accesses_; }
+
+    /// The MMIO handler owning `vaddr`, or null (not an MMIO page, or no
+    /// registered range covers it). Pure lookup, no bookkeeping; the EE
+    /// idle-loop fast-forward uses it to vet a polled register (M7).
+    MmioHandler* mmio_handler(u32 vaddr) const {
+        const PageEntry& e = entry(vaddr);
+        return e.kind == PageKind::Mmio ? find_handler(e, vaddr) : nullptr;
+    }
+
 protected:
     size_t page_index(u32 vaddr) const { return (static_cast<size_t>(vaddr & kAddrMask)) >> kPageBits; }
     /// Mutable entry access and a fresh region id, for the EE TLB overlay.
@@ -291,6 +304,7 @@ private:
 
     template <class T>
     __attribute__((noinline)) T read_slow(u32 vaddr, const PageEntry& e) {
+        ++slow_accesses_;
         if (e.kind == PageKind::Mmio) {
             if (MmioHandler* h = find_handler(e, vaddr)) return static_cast<T>(h->read(vaddr, static_cast<unsigned>(sizeof(T))));
             log_unmapped_read(vaddr);
@@ -302,6 +316,7 @@ private:
 
     template <class T>
     __attribute__((noinline)) void write_slow(u32 vaddr, T v, const PageEntry& e) {
+        ++slow_accesses_;
         if (e.kind == PageKind::Mmio) {
             if (MmioHandler* h = find_handler(e, vaddr)) {
                 h->write(vaddr, static_cast<unsigned>(sizeof(T)), static_cast<u64>(v));
@@ -319,6 +334,7 @@ private:
     }
 
     __attribute__((noinline)) void read128_slow(u32 vaddr, const PageEntry& e, u128& out) {
+        ++slow_accesses_;
         if (e.kind == PageKind::Mmio) {
             if (MmioHandler* h = find_handler(e, vaddr)) {
                 h->read128(vaddr, out);
@@ -330,6 +346,7 @@ private:
     }
 
     __attribute__((noinline)) void write128_slow(u32 vaddr, const u128& v, const PageEntry& e) {
+        ++slow_accesses_;
         if (e.kind == PageKind::Mmio) {
             if (MmioHandler* h = find_handler(e, vaddr)) {
                 h->write128(vaddr, v);
@@ -346,6 +363,7 @@ private:
     }
 
     std::vector<PageEntry> table_;
+    u32 slow_accesses_ = 0;
     std::vector<MmioPageRanges> mmio_pages_;
     u32 next_region_id_ = 1;
 };

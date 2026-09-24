@@ -47,14 +47,14 @@ constexpr s64 as_s64(u64 v) { return static_cast<s64>(v); }
 
 }  // namespace
 
-void exec_special(EeCore& c, u32 w) {
+PS2_EE_OP_INLINE void special_impl(EeCore& c, u32 w, u32 fn) {
     const u32 rs = mips::rs(w);
     const u32 rt = mips::rt(w);
     const u32 rd = mips::rd(w);
     const u32 sa = mips::sa(w);
     using namespace opc::special;
 
-    switch (mips::funct(w)) {
+    switch (fn) {
         // --- 32-bit shifts (result sign-extended) ---------------------------
         case SLL: set_gpr32(c, rd, gpr32(c, rt) << sa); break;
         case SRL: set_gpr32(c, rd, gpr32(c, rt) >> sa); break;
@@ -200,14 +200,14 @@ void exec_special(EeCore& c, u32 w) {
     }
 }
 
-void exec_alu_imm(EeCore& c, u32 w) {
+PS2_EE_OP_INLINE void alu_imm_impl(EeCore& c, u32 w, u32 opcode) {
     const u32 rs = mips::rs(w);
     const u32 rt = mips::rt(w);
     const u32 simm32 = static_cast<u32>(mips::simm(w));  // sign-extended to 32
     const u64 simm64 = sx32(simm32);                       // sign-extended to 64
     const u64 zimm = static_cast<u64>(mips::imm(w));      // zero-extended
 
-    switch (mips::op(w)) {
+    switch (opcode) {
         case opc::ADDI: {
             const u32 a = gpr32(c, rs), r = a + simm32;
             if (add_overflows32(a, simm32, r)) {
@@ -237,5 +237,16 @@ void exec_alu_imm(EeCore& c, u32 w) {
         default: reserved_instruction(c, w); break;
     }
 }
+
+void exec_special(EeCore& c, u32 w) { special_impl(c, w, mips::funct(w)); }
+void exec_alu_imm(EeCore& c, u32 w) { alu_imm_impl(c, w, mips::op(w)); }
+
+namespace {
+constexpr auto kSpecialOps = make_op_table<special_impl>(std::make_integer_sequence<u32, 64>{});
+constexpr auto kAluImmOps = make_op_table<alu_imm_impl>(std::make_integer_sequence<u32, 64>{});
+}  // namespace
+
+const OpFn* special_ops() { return kSpecialOps.data(); }
+const OpFn* alu_imm_ops() { return kAluImmOps.data(); }
 
 }  // namespace ps2::ee::interp

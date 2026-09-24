@@ -22,6 +22,9 @@
 // likely slot (skip_delay_slot), or raises (core.raise). It never touches
 // s.pc, s.cycles or gpr[0].
 #pragma once
+#include <array>
+#include <utility>
+
 #include "common/counters.h"
 #include "ee/ee_core.h"
 #include "ee/ee_decode.h"
@@ -51,6 +54,30 @@ void exec_lqc2_sqc2(EeCore& core, u32 w, bool store);
 /// BREAKs, and raises the real exception when the hook declines.
 /// exec_special must call this for those two functions.
 void exec_syscall_break(EeCore& core, u32 w);
+
+// --- Per-opcode handler tables (M7 block cache, ee_block.h) -----------------
+//
+// Each family's switch lives in one always-inline `*_impl(core, w, key)`;
+// exec_<family>(core, w) calls it with the key extracted from w, and entry
+// `key` of the family's table calls it with that key as a constant, so the
+// compiler folds the switch down to the one case. Same body either way, so
+// the table handler for w behaves exactly like exec_primary(core, w).
+#define PS2_EE_OP_INLINE static inline __attribute__((always_inline))
+
+template <void (*Impl)(EeCore&, u32, u32), u32 K>
+void op_thunk(EeCore& c, u32 w) {
+    Impl(c, w, K);
+}
+template <void (*Impl)(EeCore&, u32, u32), u32... K>
+constexpr std::array<OpFn, sizeof...(K)> make_op_table(std::integer_sequence<u32, K...>) {
+    return {{&op_thunk<Impl, K>...}};
+}
+
+const OpFn* special_ops();     ///< [funct], 64 entries
+const OpFn* alu_imm_ops();     ///< [primary op], 64 (only the ALU-immediate rows are meaningful)
+const OpFn* branch_ops();      ///< [primary op], 64 (BEQ..BGTZL rows)
+const OpFn* regimm_ops();      ///< [rt], 32
+const OpFn* load_store_ops();  ///< [primary op], 64 (the exec_load_store rows)
 
 // --- Shared helpers ---------------------------------------------------------
 

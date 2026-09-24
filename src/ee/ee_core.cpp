@@ -71,6 +71,8 @@ void EeCore::reset(u32 entry_pc) {
     s.cop0.r[cop0::PRID] = cop0::PRID_R5900;
     s.cop0.r[cop0::CONFIG] = cop0::CONFIG_BOOT;
     s.vu0.reset();
+    spin.clear();
+    blocks.clear();
     // The TLB table is now all zero (every entry invalid): drop any overlay
     // a previous run installed. The HLE boot seeds the kernel layout.
     tlb_rebuild(*this);
@@ -189,12 +191,29 @@ void EeCore::check_interrupt() {
     s.in_delay_slot = false;
 }
 
-void EeCore::step() {
-    const u32 pc = s.pc;
+// Per-instruction effects around the instruction itself, shared by step()
+// and the block executor in run_to() so both are the same sequence.
+inline void EeCore::begin_step(u32 pc) {
     s.pc_ring[s.pc_ring_pos++ & (kPcRingSize - 1)] = pc;
     s.in_delay_slot = s.branch_pending;
     s.branch_pending = false;
     s.next_pc = s.in_delay_slot ? s.delay_pc : pc + 4u;
+}
+
+inline void EeCore::end_step() {
+    s.pc = s.next_pc;
+    s.cycles += kCyclesPerInstr;
+    ++s.instructions;
+    s.gpr[0] = u128{};
+    if (cop0_count() == s.cop0.r[cop0::COMPARE]) {
+        s.cop0.r[cop0::CAUSE] |= cop0::cause::IP7;
+        s.irq_recheck = true;
+    }
+}
+
+void EeCore::step() {
+    const u32 pc = s.pc;
+    begin_step(pc);
 
     if (pc & 3u) {
         raise(cop0::exc::ADDRESS_ERROR_LOAD, pc);
@@ -213,14 +232,14 @@ void EeCore::step() {
         }
     }
 
-    s.pc = s.next_pc;
-    s.cycles += kCyclesPerInstr;
-    ++s.instructions;
-    s.gpr[0] = u128{};
-    if (cop0_count() == s.cop0.r[cop0::COMPARE]) {
-        s.cop0.r[cop0::CAUSE] |= cop0::cause::IP7;
-        s.irq_recheck = true;
-    }
+    end_step();
+}
+
+void EeCore::after_slot(Cycles target) {
+    // A delay slot just ran: a continuation at or shortly before it is the
+    // back edge of a short loop (idle-loop fast-forward).
+    const u32 slot = s.pc_ring[(s.pc_ring_pos - 1u) & (kPcRingSize - 1)];
+    if (s.pc <= slot && slot - s.pc < SpinSkip::kMaxLen * 4u && spin.enabled) spin.on_backedge(*this, target);
 }
 
 StopReason EeCore::run_to(Cycles target) {
@@ -228,14 +247,72 @@ StopReason EeCore::run_to(Cycles target) {
     if (s.idle) return StopReason::Idle;
     s.stop = StopReason::None;
     s.irq_recheck = true;
+    spin.reset_candidate();
     while (s.cycles < target) {
         if (s.irq_recheck) {
             s.irq_recheck = false;
             check_interrupt();
             if (s.stop != StopReason::None) return s.stop;
         }
-        step();
-        if (s.stop != StopReason::None) return s.stop;
+        const BlockCache::Block* b = blocks.enabled ? blocks.get(*this, s.pc) : nullptr;
+        if (!b) {
+            step();
+            if (s.stop != StopReason::None) return s.stop;
+            if (s.in_delay_slot) after_slot(target);
+            continue;
+        }
+        // The block's instructions with exactly step()'s per-instruction
+        // effects; leave it when control does not fall through to the next
+        // one, an interrupt check is due, the slice ends, or memory the
+        // rest of the block was decoded from may have changed.
+        for (u32 i = 0;;) {
+            const DecodedOp& op = b->ops[i];
+            if (op.run != 0 && !s.branch_pending && (s.gpr[0].d[0] | s.gpr[0].d[1]) == 0u) {
+                // A stretch of simple instructions (ee_block.h): none of them
+                // reads pc, cycles, the delay state or the ring, raises or
+                // writes r0, so their handlers run back to back and the
+                // per-step effects are applied once, to the same end state.
+                // The stretch stops at the slice target and at the Count ==
+                // Compare cycle, where step() would raise IP7 and the loop
+                // would check interrupts before the next instruction.
+                static_assert(kCyclesPerInstr == 1, "stretch length assumes one cycle per instruction");
+                u32 n = op.run;
+                const Cycles room = target - s.cycles;
+                if (room < static_cast<Cycles>(n)) n = static_cast<u32>(room);
+                const u32 to_compare = s.cop0.r[cop0::COMPARE] - cop0_count();
+                if (to_compare != 0u && to_compare < n) n = to_compare;
+                const u32 pc0 = s.pc;
+                const u32 pos = s.pc_ring_pos;
+                for (u32 j = 0; j < n; ++j) {
+                    s.pc_ring[(pos + j) & (kPcRingSize - 1)] = pc0 + 4u * j;
+                    const DecodedOp& o = b->ops[i + j];
+                    o.fn(*this, o.w);
+                }
+                s.pc_ring_pos = pos + n;
+                s.in_delay_slot = false;
+                s.pc = s.next_pc = pc0 + 4u * n;
+                s.cycles += static_cast<Cycles>(n);
+                s.instructions += n;
+                if (cop0_count() == s.cop0.r[cop0::COMPARE]) {
+                    s.cop0.r[cop0::CAUSE] |= cop0::cause::IP7;
+                    s.irq_recheck = true;
+                }
+                i += n;
+                if (i == b->n || s.irq_recheck || s.cycles >= target) break;
+                continue;
+            }
+            const u32 pc = s.pc;
+            const u32 slow = bus->slow_accesses();
+            begin_step(pc);
+            op.fn(*this, op.w);
+            end_step();
+            if (s.stop != StopReason::None) return s.stop;
+            if (++i == b->n || s.pc != pc + 4u || s.irq_recheck || s.cycles >= target) break;
+            if (((op.flags & kOpStore) || ((op.flags & kOpLoad) && bus->slow_accesses() != slow)) &&
+                !BlockCache::verify_from(*this, *b, i))
+                break;
+        }
+        if (s.in_delay_slot) after_slot(target);
     }
     return StopReason::SliceDone;
 }
@@ -307,6 +384,8 @@ void EeCore::serialize(Stream& st) {
     s.vu0.serialize(st, "VU0R");
     if (st.loading()) {
         s.irq_recheck = true;
+        spin.clear();
+        blocks.clear();
         // The page-table overlay is derived state: rebuild it from the
         // loaded TLB table (M6).
         tlb_rebuild(*this);

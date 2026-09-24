@@ -18,8 +18,10 @@
 
 #include "common/bus.h"
 #include "common/types.h"
+#include "ee/ee_block.h"
 #include "ee/ee_cop2_host.h"
 #include "ee/ee_kernel_hook.h"
+#include "ee/ee_spin.h"
 #include "ee/ee_state.h"
 
 namespace ps2 {
@@ -85,9 +87,20 @@ public:
     /// VU micro-mode cores (M5); null = COP2 as at M1 (no VU0 execution).
     /// Construction-time wiring, not saved.
     Cop2Host* cop2 = nullptr;
+    /// Idle-loop fast-forward (M7, ee_spin.h): host-side cache, not state;
+    /// cleared by reset() and a state load. `spin.enabled = false` gives
+    /// plain stepping.
+    SpinSkip spin;
+    /// Decoded-block cache (M7, ee_block.h): host-side, not state; cleared
+    /// by reset() and a state load. `blocks.enabled = false` makes run_to()
+    /// fetch and decode every instruction through step().
+    BlockCache blocks;
 
 private:
     void check_interrupt();
+    inline void begin_step(u32 pc);
+    inline void end_step();
+    void after_slot(Cycles target);
 };
 
 /// Instruction implementations call these instead of asserting.

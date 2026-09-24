@@ -44,12 +44,12 @@ inline bool misaligned(EeCore& c, u32 addr, u32 mask, bool store) {
 
 }  // namespace
 
-void exec_load_store(EeCore& c, u32 w) {
+PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
     const u32 rt = mips::rt(w);
     const u32 addr = gpr32(c, mips::rs(w)) + static_cast<u32>(mips::simm(w));
     EeBus& bus = *c.bus;
 
-    switch (mips::op(w)) {
+    switch (opcode) {
         // --- aligned loads -----------------------------------------------------
         case opc::LB: set_gpr64(c, rt, sx8(bus.read<u8>(addr))); break;
         case opc::LBU: set_gpr64(c, rt, static_cast<u64>(bus.read<u8>(addr))); break;
@@ -186,5 +186,13 @@ void exec_load_store(EeCore& c, u32 w) {
         default: reserved_instruction(c, w); break;
     }
 }
+
+void exec_load_store(EeCore& c, u32 w) { load_store_impl(c, w, mips::op(w)); }
+
+namespace {
+constexpr auto kLoadStoreOps = make_op_table<load_store_impl>(std::make_integer_sequence<u32, 64>{});
+}  // namespace
+
+const OpFn* load_store_ops() { return kLoadStoreOps.data(); }
 
 }  // namespace ps2::ee::interp
