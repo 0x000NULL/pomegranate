@@ -16,6 +16,7 @@
 #include <array>
 #include <cstring>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "common/counters.h"
@@ -250,6 +251,9 @@ public:
 
 protected:
     size_t page_index(u32 vaddr) const { return (static_cast<size_t>(vaddr & kAddrMask)) >> kPageBits; }
+    /// Mutable entry access and a fresh region id, for the EE TLB overlay.
+    PageEntry& entry_ref(u32 vaddr) { return table_[page_index(vaddr)]; }
+    u32 alloc_region_id() { return next_region_id_++; }
 
 private:
     struct MmioPageRanges {
@@ -371,6 +375,50 @@ public:
     /// both memories here is the one deliberate signature deviation from
     /// the interface spec (documented at the call site and in STATUS.md).
     void install_fixed_map(EeMemory& ee, IopMemory& iop);
+
+    // --- TLB overlay (M6, DECISIONS proposal "EE TLB") ----------------------
+    //
+    // The fixed map stays the default everywhere; a TLB entry only rewrites
+    // the page-table entries its valid halves cover, and removing it puts the
+    // fixed-map entries back. The overlay is page-granular and is changed
+    // only by these calls (TLBWI/TLBWR, state load), so the access hot path
+    // is unchanged. Policy (which entry wins, which segments are governed,
+    // V/D/G/S decoding) lives in ee/ee_cop0.cpp; this is only the mechanism.
+    //
+    // "Physical" here means the fixed map's kuseg view below 512 MB: for
+    // phys < 0x20000000 the kuseg, kseg0 and kseg1 fixed entries are the
+    // same (RAM, VU memory, IOP RAM window, BIOS, MMIO), so the fixed kuseg
+    // entry of page `phys` is what a TLB entry pointing there maps to.
+
+    /// Maps the 4 KB pages of `[vbase, vbase+size)` onto physical
+    /// `[pbase, pbase+size)` (both 4 KB aligned). Physical pages at or above
+    /// 512 MB (or holes in the fixed map) map as unmapped. A page whose
+    /// target equals its current fixed entry is left alone (identity
+    /// mappings cost nothing); a remapped page gets a fresh region id per
+    /// call so host_span() never joins it with unrelated neighbours.
+    void tlb_map(u32 vbase, u32 size, u32 pbase);
+    /// Maps the 16 KB at `vbase` onto the scratchpad (the fixed entries of
+    /// 0x70000000..0x70003FFF).
+    void tlb_map_spr(u32 vbase);
+    /// Puts the fixed-map entries back for `[vbase, vbase+size)`.
+    void tlb_unmap(u32 vbase, u32 size);
+    /// Puts back every page the overlay changed.
+    void tlb_clear();
+    /// Number of pages the overlay currently changes (tests, diagnostics).
+    size_t tlb_overlay_pages() const { return tlb_saved_.size(); }
+
+private:
+    /// The fixed-map entry of the page holding `vaddr`, whether or not the
+    /// overlay currently replaces it.
+    PageEntry fixed_entry(u32 vaddr);
+    /// Replaces one page's entry, remembering the fixed one the first time.
+    void overlay_set(u32 vaddr, const PageEntry& e);
+
+    /// Page number -> the fixed-map entry the overlay replaced. Host-side
+    /// cache of the fixed map, not state: it is rebuilt from the COP0 TLB
+    /// table after a state load (ee::tlb_rebuild) and dropped by
+    /// install_fixed_map().
+    std::unordered_map<u32, PageEntry> tlb_saved_;
 };
 
 /// The IOP bus: a 29-bit flat virtual address space. kuseg/kseg0/kseg1 are

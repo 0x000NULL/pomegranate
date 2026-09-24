@@ -155,16 +155,18 @@ TEST_CASE("HLE misc: GetCop0 / iGetCop0 read the register as MFC0 would; CpuConf
     CHECK(g_counters.total(Cat::stub) == 0);
 }
 
-TEST_CASE("HLE misc: TLB syscalls record into the COP0 scratch table and are stubbed once") {
+TEST_CASE("HLE misc: TLB syscalls go through the COP0 table and the bus overlay") {
     KernelFixture f;
     EeBus& bus = f.m.bus();
     auto& tlb = f.core().s.cop0.tlb;
-    // _SetTLBEntry(index, pagemask, entryhi, entrylo0, entrylo1)
+    // _SetTLBEntry(index, pagemask, entryhi, entrylo0, entrylo1); both
+    // halves invalid (V = 0), so the map is unchanged.
     CHECK(f.sys(0x56, 5, 0x00006000u, 0x00400003u, 0x00001234u, 0x00005678u) == 5);
     CHECK(tlb[5].page_mask == 0x00006000u);
     CHECK(tlb[5].entry_hi == 0x00400003u);
     CHECK(tlb[5].entry_lo0 == 0x00001234u);
     CHECK(tlb[5].entry_lo1 == 0x00005678u);
+    CHECK(bus.tlb_overlay_pages() == 0);
     CHECK(f.sys(-0x56, 60, 0, 1, 2, 3) == -1);  // iSetTLBEntry out of range
     // GetTLBEntry(index, pagemask*, entryhi*, entrylo0*, entrylo1*)
     for (u32 i = 0; i < 4; ++i) bus.write<u32>(kScratch + i * 4, 0);
@@ -181,15 +183,41 @@ TEST_CASE("HLE misc: TLB syscalls record into the COP0 scratch table and are stu
     CHECK(bus.read<u32>(kScratch + 4) == 0x00001234u);
     CHECK(bus.read<u32>(kScratch + 8) == 0x00005678u);
     CHECK(f.sys(-0x58, 0x00800000u, 0, 0, 0) == -1);
-    // PutTLBEntry(pagemask, entryhi, entrylo0, entrylo1): first free index >= Wired
-    f.core().s.cop0.r[ee::cop0::WIRED] = 3;
-    CHECK(f.sys(0x55, 0, 0x00800001u, 0x00000011u, 0x00000012u) == 3);
-    CHECK(tlb[3].entry_hi == 0x00800001u);
-    CHECK(f.sys(-0x55, 0, 0x00802001u, 0x00000013u, 0x00000014u) == 4);
-    CHECK(f.sys(0x55, 0, 0x00804001u, 0x00000015u, 0x00000016u) == 6);  // 5 is taken
-    CHECK(f.sys(0x59, 0x70000000u) == 0);  // ExpandScratchPad
-    CHECK(f.sys(0x82) == 0);               // _InitTLB
-    CHECK(g_counters.total(Cat::stub) >= 1);
+    // PutTLBEntry(pagemask, entryhi, entrylo0, entrylo1): TLBWR (an index in
+    // [Wired, 47]) then TLBP -> that index; segment 0x10 is refused.
+    f.core().s.cop0.r[ee::cop0::WIRED] = 40;
+    const s32 put = f.sys(0x55, 0, 0x00800001u, 0x00000011u, 0x00000012u);
+    CHECK(put >= 40);
+    CHECK(put <= 47);
+    if (put >= 40 && put <= 47) CHECK(tlb[put].entry_hi == 0x00800001u);
+    CHECK(f.sys(-0x55, 0, 0x10000000u, 0x00000013u, 0x00000014u) == -1);
+    CHECK(f.sys(0x55, 0, 0x50000000u, 0, 0) == -1);  // only bits 31..28 = 0/2/3/4
+    CHECK(f.sys(0x55, 0, 0x0F000000u, 0, 0) >= 40);  // bits 27..24 do not matter
+    // ExpandScratchPad(page): no entry covers 0x70004000 yet, so it takes
+    // index Wired (Wired + 1) and maps 0x70004000/0x70005000 onto RAM
+    // page / page + 0x1000.
+    f.core().s.cop0.r[ee::cop0::WIRED] = 20;
+    bus.write<u32>(0x00200000u, 0xAAAA0000u);
+    bus.write<u32>(0x00201000u, 0xBBBB0000u);
+    CHECK(bus.entry(0x70004000u).kind == PageKind::Unmapped);  // unmapped before
+    CHECK(f.sys(0x59, 0x00200000u) == 20);
+    CHECK(f.core().s.cop0.r[ee::cop0::WIRED] == 21u);
+    CHECK(bus.read<u32>(0x70004000u) == 0xAAAA0000u);
+    CHECK(bus.read<u32>(0x70005000u) == 0xBBBB0000u);
+    CHECK(f.sys(0x59, 0x00000800u) == -1);  // unaligned
+    CHECK(f.sys(0x59, 0x00080000u) == -1);  // below 1 MB
+    // ExpandScratchPad(0) with the entry present: Wired - 1, entry invalid.
+    CHECK(f.sys(0x59, 0) == 0);
+    CHECK(f.core().s.cop0.r[ee::cop0::WIRED] == 20u);
+    CHECK(tlb[20].entry_lo0 == 0);
+    CHECK(tlb[20].entry_hi == 0xE0010000u + (19u << 13));
+    CHECK(bus.entry(0x70004000u).kind == PageKind::Unmapped);
+    // _InitTLB: the kernel's standard layout.
+    CHECK(f.sys(0x82) == 0);
+    CHECK(tlb[0].entry_hi == 0x70000000u);
+    CHECK(tlb[0].entry_lo0 == 0x80000007u);
+    CHECK(tlb[47].entry_hi == 0xE0000000u + (47u << 13));
+    CHECK(f.core().s.cop0.r[ee::cop0::WIRED] == 31u);
     CHECK(!g_counters.any_unimpl());
 }
 
@@ -220,6 +248,10 @@ TEST_CASE("HLE misc: recorded-but-inert registrations return honestly and count 
     CHECK(f.k().pgif_handler() == 0x00100800u);
     CHECK(f.sys(0x7D) == 0);       // PSMode
     CHECK(f.sys(0x7C, 1, 2, 3) == -1);  // Deci2Call
+    // Deci2Call kputs (16, {string}): echoed to ee.stdout, still fails.
+    f.m.bus().write<u32>(kScratch + 0x40, kScratch);
+    f.m.bus().write<u32>(kScratch, 0x000A6B6Fu);  // "ok\n"
+    CHECK(f.sys(0x7C, 16, kScratch + 0x40) == -1);
     CHECK(f.sys(0x7E) == 0);       // MachineType: retail
     CHECK(g_counters.total(Cat::stub) >= 8);
     CHECK(!g_counters.any_unimpl());

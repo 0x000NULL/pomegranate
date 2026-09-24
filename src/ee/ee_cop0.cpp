@@ -9,15 +9,232 @@
 // change interrupt deliverability sets s.irq_recheck so the run loop
 // re-evaluates before the next instruction.
 //
-// TLB instructions only maintain the 48-entry scratch table: the bus is a
-// fixed page map (DECISIONS.md M0 #7), so TLBWI/TLBWR/TLBR/TLBP record and
-// look up entries but never change address translation. Register bit
-// layouts: ee_regs.h (ps2tek "EE COP0 Registers").
+// TLB instructions (M6) maintain the 48-entry table and its overlay on the
+// fixed page map (ee_cop0.h has the model; the mechanism is EeBus::tlb_*).
+// Register bit layouts: ee_regs.h / ee_cop0.h (ps2tek "EE COP0 Registers",
+// "EE TLB").
+#include "ee/ee_cop0.h"
+
+#include <algorithm>
+
+#include "common/counters.h"
 #include "common/log.h"
 #include "ee/ee_interp.h"
 #include "ee/ee_regs.h"
 
-namespace ps2::ee::interp {
+namespace ps2::ee {
+
+// --- TLB table and bus overlay -----------------------------------------------------
+
+namespace {
+
+/// EntryHi: VPN2 = bits 31..13, ASID = bits 7..0. PageMask: bits 24..13.
+constexpr u32 kVpn2Mask = 0xFFFFE000u;
+constexpr u32 kPageMaskBits = 0x01FFE000u;
+constexpr u32 kIndexMask = 0x3Fu;
+/// EntryLo bits.
+constexpr u32 kLoG = 1u << 0;
+constexpr u32 kLoV = 1u << 1;
+constexpr u32 kLoD = 1u << 2;
+constexpr u32 kLoS = 1u << 31;
+constexpr u32 kPfnMask = 0x000FFFFFu;  // bits 25..6, after >> 6
+constexpr u32 kSprBytes = 0x4000u;
+/// Direct-mapped kseg0/kseg1: the TLB is never consulted there.
+constexpr u64 kUnmappedLo = 0x80000000u;
+constexpr u64 kUnmappedHi = 0xC0000000u;
+constexpr u64 kAddrEnd = 0x100000000ull;
+
+/// A PageMask with every bit below its highest set bit filled, so a
+/// malformed mask still yields a power-of-two page. TODO(verify): what the
+/// hardware does with a non-contiguous mask (ps2tek lists only the legal
+/// values 4 KB..16 MB).
+u32 canonical_mask(u32 m) {
+    m &= kPageMaskBits;
+    for (u32 b = 1u << 24; b >= (1u << 13); b >>= 1) {
+        if (m & b) return m | ((b - 1u) & kPageMaskBits);
+    }
+    return 0;
+}
+
+/// One entry decoded into what it maps.
+struct Decoded {
+    bool governed = false;  // lies in a TLB-mapped segment
+    bool spr = false;       // S bit: the even VPN maps the 16 KB scratchpad
+    u32 half = 0;           // bytes per even/odd page
+    u32 vbase[2]{};
+    u32 pbase[2]{};
+    u32 lo[2]{};
+    u64 win_lo = 0, win_hi = 0;  // every address the entry can map
+};
+
+Decoded decode(const TlbEntry& e) {
+    Decoded d;
+    const u32 mask = canonical_mask(e.page_mask);
+    const u32 span = (mask | 0x1FFFu) + 1u;  // even + odd page, <= 32 MB
+    d.half = span >> 1;
+    const u32 even = e.entry_hi & kVpn2Mask & ~(span - 1u);
+    d.vbase[0] = even;
+    d.vbase[1] = even + d.half;
+    d.lo[0] = e.entry_lo0;
+    d.lo[1] = e.entry_lo1;
+    for (unsigned k = 0; k < 2; ++k) d.pbase[k] = (((d.lo[k] >> 6) & kPfnMask) << 12) & ~(d.half - 1u);
+    d.spr = (e.entry_lo0 & kLoS) != 0;
+    d.win_lo = even;
+    d.win_hi = static_cast<u64>(even) + span;
+    if (d.spr) {
+        // TODO(verify): the S bit maps the whole 16 KB scratchpad at the
+        // 16 KB-aligned even VPN whatever the page mask, and EntryLo1 is
+        // unused. Evidence: the kernel's own entry 0 is {PageMask 0,
+        // EntryHi 0x70000000, EntryLo0 0x80000007, EntryLo1 7} and its
+        // ExpandScratchPad adds a separate entry at 0x70004000 (ps2sdk
+        // ee/kernel/src/tlbfunc.c, tlbsrc.c), so SPR's 16 KB come from the
+        // first entry alone.
+        const u64 base = even & ~(kSprBytes - 1u);
+        d.win_lo = std::min<u64>(d.win_lo, base);
+        d.win_hi = std::max<u64>(d.win_hi, base + kSprBytes);
+    }
+    // Entries are aligned to their span (<= 32 MB), so an entry never
+    // straddles a segment boundary.
+    d.governed = !(d.win_lo >= kUnmappedLo && d.win_lo < kUnmappedHi);
+    return d;
+}
+
+bool overlaps(const Decoded& d, u64 lo, u64 hi) { return d.governed && d.win_lo < hi && lo < d.win_hi; }
+
+/// Installs `d`'s valid halves, clipped to [clip_lo, clip_hi). `note`
+/// counts the not-modelled bits (only for the entry a guest just wrote).
+void apply(EeBus& bus, const Decoded& d, u64 clip_lo, u64 clip_hi, bool note) {
+    if (!d.governed) return;
+    if (d.spr) {
+        const u32 base = d.vbase[0] & ~(kSprBytes - 1u);
+        if (base < clip_hi && clip_lo < static_cast<u64>(base) + kSprBytes) bus.tlb_map_spr(base);
+        return;
+    }
+    const bool any_valid = ((d.lo[0] | d.lo[1]) & kLoV) != 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        const u32 lo = d.lo[k];
+        if (!(lo & kLoV)) {
+            // A half-valid entry: the invalid half keeps the fixed map.
+            // (Fully invalid entries are the normal "unused" state.)
+            if (note && any_valid) STUB("ee.tlb", "V=0 half keeps the fixed-map default (no TLB invalid exception)");
+            continue;
+        }
+        if (note && !(lo & kLoD)) STUB("ee.tlb", "D=0 half stays writable (no TLB modified exception)");
+        if (note && !(lo & kLoG)) STUB("ee.tlb", "G=0 entry treated as global (ASID ignored)");
+        const u64 v0 = std::max<u64>(d.vbase[k], clip_lo);
+        const u64 v1 = std::min<u64>(static_cast<u64>(d.vbase[k]) + d.half, clip_hi);
+        if (v0 >= v1) continue;
+        const u32 off = static_cast<u32>(v0 - d.vbase[k]);
+        bus.tlb_map(static_cast<u32>(v0), static_cast<u32>(v1 - v0), d.pbase[k] + off);
+    }
+}
+
+/// Puts the fixed map back over `d`'s window, then re-installs every entry
+/// that overlaps it. Priority on overlap: the lower index wins (applied
+/// last). TODO(verify): hardware behaviour with several matching entries is
+/// undefined; the kernel layout and the games seen never overlap.
+void refresh_window(EeCore& c, const Decoded& d, s32 noted_index) {
+    if (!d.governed) return;
+    c.bus->tlb_unmap(static_cast<u32>(d.win_lo), static_cast<u32>(d.win_hi - d.win_lo));
+    for (s32 j = static_cast<s32>(kTlbEntries) - 1; j >= 0; --j) {
+        const Decoded dj = decode(c.s.cop0.tlb[j]);
+        if (overlaps(dj, d.win_lo, d.win_hi)) apply(*c.bus, dj, d.win_lo, d.win_hi, j == noted_index);
+    }
+}
+
+/// The Sony kernel's standard TLB layout: kernel entries 0..12 (scratchpad,
+/// the kseg3 kernel pages, MMIO, VU memory, GS, the 0x1E000000 window),
+/// default entries 13..30 (RAM at kuseg and the 0x20000000 uncached
+/// window), extended entries 31..38 (the 0x30000000 uncached-accelerated
+/// window); 39..47 are invalid; Wired = 31. Source: ps2sdk
+/// ee/kernel/src/tlbfunc.c (InitTLB32MB's tables, which print "# TLB
+/// spad=0 kernel=1:12 default=13:30 extended=31:38" - the line Star Wars
+/// Battlefront prints when it reinstalls them). TODO(verify): that the ROM
+/// kernel leaves exactly this layout when it starts a game.
+/// Field order: {entry_hi, entry_lo0, entry_lo1, page_mask}.
+constexpr TlbEntry kKernelTlb[] = {
+    {0x70000000, 0x80000007, 0x00000007, 0x00000000}, {0xFFFF8000, 0x00001E1F, 0x00001F1F, 0x00006000},
+    {0x10000000, 0x00400017, 0x00400053, 0x00000000}, {0x10002000, 0x00400097, 0x004000D7, 0x00000000},
+    {0x10004000, 0x00400117, 0x00400157, 0x00000000}, {0x10006000, 0x00400197, 0x004001D7, 0x00000000},
+    {0x10008000, 0x00400217, 0x00400257, 0x00000000}, {0x1000A000, 0x00400297, 0x004002D7, 0x00000000},
+    {0x1000C000, 0x00400313, 0x00400357, 0x00000000}, {0x1000E000, 0x00400397, 0x004003D7, 0x00000000},
+    {0x11000000, 0x00440017, 0x00440415, 0x0001E000}, {0x12000000, 0x00480017, 0x00480415, 0x0001E000},
+    {0x1E000000, 0x00780017, 0x007C0017, 0x01FFE000},
+    // default
+    {0x00080000, 0x0000201F, 0x0000301F, 0x0007E000}, {0x00100000, 0x0000401F, 0x0000501F, 0x0007E000},
+    {0x00180000, 0x0000601F, 0x0000701F, 0x0007E000}, {0x00200000, 0x0000801F, 0x0000C01F, 0x001FE000},
+    {0x00400000, 0x0001001F, 0x0001401F, 0x001FE000}, {0x00600000, 0x0001801F, 0x0001C01F, 0x001FE000},
+    {0x00800000, 0x0002001F, 0x0003001F, 0x007FE000}, {0x01000000, 0x0004001F, 0x0005001F, 0x007FE000},
+    {0x01800000, 0x0006001F, 0x0007001F, 0x007FE000}, {0x20080000, 0x00002017, 0x00003017, 0x0007E000},
+    {0x20100000, 0x00004017, 0x00005017, 0x0007E000}, {0x20180000, 0x00006017, 0x00007017, 0x0007E000},
+    {0x20200000, 0x00008017, 0x0000C017, 0x001FE000}, {0x20400000, 0x00010017, 0x00014017, 0x001FE000},
+    {0x20600000, 0x00018017, 0x0001C017, 0x001FE000}, {0x20800000, 0x00020017, 0x00030017, 0x007FE000},
+    {0x21000000, 0x00040017, 0x00050017, 0x007FE000}, {0x21800000, 0x00060017, 0x00070017, 0x007FE000},
+    // extended
+    {0x30100000, 0x0000403F, 0x0000503F, 0x0007E000}, {0x30180000, 0x0000603F, 0x0000703F, 0x0007E000},
+    {0x30200000, 0x0000803F, 0x0000C03F, 0x001FE000}, {0x30400000, 0x0001003F, 0x0001403F, 0x001FE000},
+    {0x30600000, 0x0001803F, 0x0001C03F, 0x001FE000}, {0x30800000, 0x0002003F, 0x0003003F, 0x007FE000},
+    {0x31000000, 0x0004003F, 0x0005003F, 0x007FE000}, {0x31800000, 0x0006003F, 0x0007003F, 0x007FE000},
+};
+constexpr u32 kKernelTlbCount = sizeof(kKernelTlb) / sizeof(kKernelTlb[0]);
+static_assert(kKernelTlbCount == 39);
+constexpr u32 kKernelWired = 31;
+
+}  // namespace
+
+void tlb_write_entry(EeCore& c, u32 index, const TlbEntry& e) {
+    if (index >= kTlbEntries) return;
+    TlbEntry& slot = c.s.cop0.tlb[index];
+    const TlbEntry old = slot;
+    slot = e;
+    slot.page_mask &= kPageMaskBits;
+    LOG(ee_cpu, "TLB[%u] <- mask %08x hi %08x lo0 %08x lo1 %08x (was hi %08x)", index, slot.page_mask, slot.entry_hi,
+        slot.entry_lo0, slot.entry_lo1, old.entry_hi);
+    if (!c.bus) return;
+    refresh_window(c, decode(old), -1);
+    refresh_window(c, decode(slot), static_cast<s32>(index));
+}
+
+u32 tlb_random_index(const EeCore& c) {
+    u32 wired = c.s.cop0.r[cop0::WIRED] & kIndexMask;
+    if (wired >= kTlbEntries) wired = kTlbEntries - 1u;
+    const u64 range = kTlbEntries - wired;  // >= 1
+    return wired + static_cast<u32>(c.s.instructions % range);
+}
+
+s32 tlb_probe_index(const EeCore& c, u32 entry_hi) {
+    for (u32 i = 0; i < kTlbEntries; ++i) {
+        const TlbEntry& e = c.s.cop0.tlb[i];
+        // VPN2 compare ignores the bits covered by the entry's page mask.
+        const u32 vpn_mask = kVpn2Mask & ~e.page_mask;
+        if (((e.entry_hi ^ entry_hi) & vpn_mask) == 0u) return static_cast<s32>(i);
+    }
+    return -1;
+}
+
+void tlb_rebuild(EeCore& c) {
+    if (!c.bus) return;
+    c.bus->tlb_clear();
+    for (s32 j = static_cast<s32>(kTlbEntries) - 1; j >= 0; --j) apply(*c.bus, decode(c.s.cop0.tlb[j]), 0, kAddrEnd, false);
+}
+
+void tlb_seed_kernel_layout(EeCore& c) {
+    for (u32 i = 0; i < kTlbEntries; ++i) {
+        TlbEntry e{};
+        if (i < kKernelTlbCount) {
+            e = kKernelTlb[i];
+        } else {
+            // Unused entries: invalid, at distinct kseg3 VPNs so TLBP never
+            // finds two matches (tlbfunc.c: 0xE0000000 + (i << 13)).
+            e.entry_hi = 0xE0000000u + (i << 13);
+        }
+        c.s.cop0.tlb[i] = e;
+    }
+    c.s.cop0.r[cop0::WIRED] = kKernelWired;
+    tlb_rebuild(c);
+}
+
+namespace interp {
 
 namespace {
 
@@ -30,15 +247,8 @@ constexpr u32 kStatusWritable = status::CU_MASK | status::BEV | status::DEV | st
                                 status::ERL | status::EXL | status::IE;
 /// Cause: only the software interrupt-pending bits IP0/IP1 are writable.
 constexpr u32 kCauseWritable = 3u << 8;
-constexpr u32 kTlbEntries = 48;
-constexpr u32 kIndexMask = 0x3Fu;
-/// EntryHi: VPN2 = bits 31..13, ASID = bits 7..0. PageMask: bits 24..13.
-constexpr u32 kVpn2Mask = 0xFFFFE000u;
-constexpr u32 kPageMaskBits = 0x01FFE000u;
 /// Index bit 31 = P: set by TLBP when no entry matched.
 constexpr u32 kIndexProbeFail = 0x80000000u;
-
-inline void tlb_note() { LOG_ONCE(ee_cpu, "TLB ops only record entries; the fixed page map is unchanged"); }
 
 // --- performance counters (COP0 register 25) ------------------------------------
 //
@@ -129,6 +339,7 @@ void mfc0(EeCore& c, u32 w) {
         case COUNT: v = c.cop0_count(); break;
         case CAUSE: v = c.cop0_cause(); break;
         case PERF: v = perf_read(c, w); break;
+        case RANDOM: v = tlb_random_index(c); break;
         default: v = c.s.cop0.r[reg]; break;
     }
     set_gpr32(c, mips::rt(w), v);
@@ -181,18 +392,16 @@ void bc0(EeCore& c, u32 w) {
 }
 
 void tlb_write(EeCore& c, u32 index) {
-    tlb_note();
-    if (index >= kTlbEntries) return;
     const u32* r = c.s.cop0.r;
-    TlbEntry& e = c.s.cop0.tlb[index];
+    TlbEntry e;
     e.entry_hi = r[ENTRYHI];
     e.entry_lo0 = r[ENTRYLO0];
     e.entry_lo1 = r[ENTRYLO1];
-    e.page_mask = r[PAGEMASK] & kPageMaskBits;
+    e.page_mask = r[PAGEMASK];
+    tlb_write_entry(c, index, e);
 }
 
 void tlb_read(EeCore& c) {
-    tlb_note();
     const u32 index = c.s.cop0.r[INDEX] & kIndexMask;
     if (index >= kTlbEntries) return;
     u32* r = c.s.cop0.r;
@@ -204,28 +413,8 @@ void tlb_read(EeCore& c) {
 }
 
 void tlb_probe(EeCore& c) {
-    tlb_note();
-    u32* r = c.s.cop0.r;
-    const u32 want = r[ENTRYHI];
-    for (u32 i = 0; i < kTlbEntries; ++i) {
-        const TlbEntry& e = c.s.cop0.tlb[i];
-        // VPN2 compare ignores the bits covered by the entry's page mask.
-        const u32 vpn_mask = kVpn2Mask & ~e.page_mask;
-        if (((e.entry_hi ^ want) & vpn_mask) == 0u) {
-            r[INDEX] = i;
-            return;
-        }
-    }
-    r[INDEX] = kIndexProbeFail;
-}
-
-/// TLBWR picks a "random" index in [Wired, 47]. Deterministic: derived from
-/// the instruction count, never from a host clock (PS2EMU_PROMPT.md rule 6).
-u32 tlb_random_index(const EeCore& c) {
-    u32 wired = c.s.cop0.r[WIRED] & kIndexMask;
-    if (wired >= kTlbEntries) wired = kTlbEntries - 1u;
-    const u64 range = kTlbEntries - wired;  // >= 1
-    return wired + static_cast<u32>(c.s.instructions % range);
+    const s32 i = tlb_probe_index(c, c.s.cop0.r[ENTRYHI]);
+    c.s.cop0.r[INDEX] = i >= 0 ? static_cast<u32>(i) : kIndexProbeFail;
 }
 
 void eret(EeCore& c) {
@@ -280,4 +469,5 @@ void exec_cop0(EeCore& c, u32 w) {
     }
 }
 
-}  // namespace ps2::ee::interp
+}  // namespace interp
+}  // namespace ps2::ee

@@ -42,6 +42,7 @@
 #include "common/counters.h"
 #include "common/log.h"
 #include "common/savestate.h"
+#include "ee/ee_cop0.h"
 #include "ee/ee_core.h"
 #include "ee/ee_interp.h"
 #include "ee/ee_sio.h"
@@ -181,6 +182,9 @@ void HleKernel::boot_main_thread(u32 pc, u32 sp, u32 gp) {
     current_ = 1;
     threads_created_ = 1;
     main_exit_code_ = 0;
+    // The kernel's standard TLB layout, as the ROM kernel leaves it when it
+    // starts a game (ee_cop0.h; DECISIONS proposal "EE TLB").
+    if (core_) tlb_seed_kernel_layout(*core_);
 }
 
 // --- queues and TCB bookkeeping -------------------------------------------------------

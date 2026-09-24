@@ -6,6 +6,7 @@
 #include "common/counters.h"
 #include "common/log.h"
 #include "common/savestate.h"
+#include "ee/ee_cop0.h"
 #include "ee/ee_decode.h"
 #include "ee/ee_interp.h"
 #include "ee/ee_regs.h"
@@ -70,6 +71,9 @@ void EeCore::reset(u32 entry_pc) {
     s.cop0.r[cop0::PRID] = cop0::PRID_R5900;
     s.cop0.r[cop0::CONFIG] = cop0::CONFIG_BOOT;
     s.vu0.reset();
+    // The TLB table is now all zero (every entry invalid): drop any overlay
+    // a previous run installed. The HLE boot seeds the kernel layout.
+    tlb_rebuild(*this);
 }
 
 u32 EeCore::cop0_cause() const {
@@ -301,7 +305,12 @@ void EeCore::serialize(Stream& st) {
         st.section_end();
     }
     s.vu0.serialize(st, "VU0R");
-    if (st.loading()) s.irq_recheck = true;
+    if (st.loading()) {
+        s.irq_recheck = true;
+        // The page-table overlay is derived state: rebuild it from the
+        // loaded TLB table (M6).
+        tlb_rebuild(*this);
+    }
 }
 
 // --- SYSCALL / BREAK -----------------------------------------------------------

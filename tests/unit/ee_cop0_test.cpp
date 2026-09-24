@@ -277,7 +277,7 @@ TEST_CASE("EE cpu: cop0 TLBWI / TLBR round trip through the scratch table") {
     CHECK(f.cop0(cop0::ENTRYLO0) == 0x00001234u);
     CHECK(f.cop0(cop0::ENTRYLO1) == 0x00005678u);
     CHECK(f.cop0(cop0::PAGEMASK) == 0x01FFE000u);
-    // The bus map is untouched: RAM at kBase still reads back.
+    // Both halves are invalid (V = 0): the bus map is untouched.
     CHECK(f.bus.read<u32>(B) == as::tlbwi());
     // Index >= 48 is ignored on both sides.
     f.load({as::tlbwi(), tlbr()});

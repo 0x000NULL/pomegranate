@@ -1,6 +1,6 @@
 // The remaining syscalls (lane P): Exit, GS CRT / IMR / H-V parameters,
-// COP0 access (GetCop0, CpuConfig, KSeg0, cache), the TLB family (recorded
-// into the COP0 scratch table, which is what TLBWI does too), OSD config 1
+// COP0 access (GetCop0, CpuConfig, KSeg0, cache), the TLB family (through
+// the same COP0 table and bus overlay TLBWI uses, ee_cop0.h), OSD config 1
 // and 2, Copy, _print, Deci2Call / MachineType / PSMode, the recorded-but-
 // inert handler registrations (CPU timer, PGIF, SBUS, vector overrides),
 // event flags (retail kernels do not implement them) and the reboot family
@@ -18,6 +18,7 @@
 #include "common/counters.h"
 #include "common/log.h"
 #include "common/savestate.h"
+#include "ee/ee_cop0.h"
 #include "ee/ee_core.h"
 #include "ee/ee_interp.h"
 #include "ee/ee_regs.h"
@@ -84,16 +85,10 @@ constexpr s32 kInitTLB = 0x82;
 constexpr s32 kExecPSX = 0x87;
 }  // namespace nr
 
-constexpr u32 kTlbEntries = 48;
-constexpr u32 kVpn2Mask = 0xFFFFE000u;
-constexpr u32 kPageMaskBits = 0x01FFE000u;
-
 inline u32 arg(const EeCore& c, unsigned n) { return c.s.gpr[mips::kA0 + n].w[0]; }
 inline u64 arg64(const EeCore& c, unsigned n) { return c.s.gpr[mips::kA0 + n].d[0]; }
 inline void ret(EeCore& c, s32 v) { interp::set_gpr32(c, mips::kV0, static_cast<u32>(v)); }
 inline void ret64(EeCore& c, u64 v) { interp::set_gpr64(c, mips::kV0, v); }
-
-inline void tlb_stub() { STUB("ee.kernel", "TLB syscalls (fixed map: entries are recorded, never applied)"); }
 
 /// Reads a NUL-terminated guest string (bounded).
 std::string read_guest_string(EeBus& bus, u32 addr, size_t limit) {
@@ -383,24 +378,31 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
             ret(core, static_cast<s32>(kRamSize));
             return true;
 
-        // --- TLB (recorded into the COP0 scratch table) -----------------------------------
+        // --- TLB (the COP0 table and its bus overlay, ee_cop0.h) -------------------------
+        //
+        // Contracts from ps2sdk ee/kernel/src/tlbsrc/src/tlbsrc.c, the code the
+        // kernel patch installs at 0x80075000; games that install that patch
+        // run it themselves through SetSyscall, these serve games that call
+        // the ROM kernel's entries directly.
         case nr::kPutTLBEntry:
         case -nr::kPutTLBEntry: {
             // PutTLBEntry(pagemask, entryhi, entrylo0, entrylo1) -> index:
-            // the first unused entry at or above Wired. TODO(verify): the
-            // kernel's allocation order.
-            tlb_stub();
+            // TLBWR (a random index in [Wired, 47]) then TLBP, for EntryHi
+            // EntryHi bits 31..28 = 0, 2, 3 or 4 only; -1 otherwise
+            // ((EntryHi >> 24) & 0xF0, as the patch code at 0x80075038
+            // tests it).
             s32 result = -1;
-            const u32 wired = cop0r[cop0::WIRED] & 0x3Fu;
-            for (u32 i = wired; i < kTlbEntries; ++i) {
-                TlbEntry& e = core.s.cop0.tlb[i];
-                if (e.entry_hi != 0 || e.entry_lo0 != 0 || e.entry_lo1 != 0) continue;
-                e.page_mask = a0 & kPageMaskBits;
-                e.entry_hi = a1;
-                e.entry_lo0 = a2;
-                e.entry_lo1 = a3;
-                result = static_cast<s32>(i);
-                break;
+            switch ((a1 >> 24) & 0xF0u) {
+                case 0x00:
+                case 0x20:
+                case 0x30:
+                case 0x40: {
+                    const TlbEntry e{a1, a2, a3, a0};
+                    tlb_write_entry(core, tlb_random_index(core), e);
+                    result = tlb_probe_index(core, a1);
+                    break;
+                }
+                default: break;
             }
             LOG(ee_kernel, "PutTLBEntry(mask=%08x hi=%08x lo0=%08x lo1=%08x) -> %d", a0, a1, a2, a3, result);
             ret(core, result);
@@ -409,15 +411,10 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
         case nr::kSetTLBEntry:
         case -nr::kSetTLBEntry: {
             // _SetTLBEntry(index, pagemask, entryhi, entrylo0, entrylo1) -> index
-            tlb_stub();
             if (a0 >= kTlbEntries) {
                 ret(core, -1);
             } else {
-                TlbEntry& e = core.s.cop0.tlb[a0];
-                e.page_mask = a1 & kPageMaskBits;
-                e.entry_hi = a2;
-                e.entry_lo0 = a3;
-                e.entry_lo1 = t0;
+                tlb_write_entry(core, a0, TlbEntry{a2, a3, t0, a1});
                 LOG(ee_kernel, "SetTLBEntry(%u, mask=%08x hi=%08x lo0=%08x lo1=%08x)", a0, a1, a2, a3, t0);
                 ret(core, static_cast<s32>(a0));
             }
@@ -426,7 +423,6 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
         case nr::kGetTLBEntry:
         case -nr::kGetTLBEntry: {
             // GetTLBEntry(index, pagemask*, entryhi*, entrylo0*, entrylo1*) -> index
-            tlb_stub();
             if (a0 >= kTlbEntries) {
                 ret(core, -1);
             } else {
@@ -444,34 +440,61 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
         case nr::kProbeTLBEntry:
         case -nr::kProbeTLBEntry: {
             // ProbeTLBEntry(entryhi, pagemask*, entrylo0*, entrylo1*) -> index or -1
-            // (same VPN2-under-PageMask match as TLBP; ASID ignored, DECISIONS #31).
-            tlb_stub();
-            s32 result = -1;
-            for (u32 i = 0; i < kTlbEntries; ++i) {
-                const TlbEntry& e = core.s.cop0.tlb[i];
-                if (e.entry_hi == 0 && e.entry_lo0 == 0 && e.entry_lo1 == 0) continue;
-                const u32 vpn_mask = kVpn2Mask & ~e.page_mask;
-                if (((e.entry_hi ^ a0) & vpn_mask) != 0) continue;
-                if (bus_) {
-                    if (a1) bus_->write<u32>(a1, e.page_mask);
-                    if (a2) bus_->write<u32>(a2, e.entry_lo0);
-                    if (a3) bus_->write<u32>(a3, e.entry_lo1);
-                }
-                result = static_cast<s32>(i);
-                break;
+            // (TLBP: VPN2 under the entry's PageMask, ASID ignored, DECISIONS #31).
+            const s32 result = tlb_probe_index(core, a0);
+            if (result >= 0 && bus_) {
+                const TlbEntry& e = core.s.cop0.tlb[result];
+                if (a1) bus_->write<u32>(a1, e.page_mask);
+                if (a2) bus_->write<u32>(a2, e.entry_lo0);
+                if (a3) bus_->write<u32>(a3, e.entry_lo1);
             }
             ret(core, result);
             return true;
         }
-        case nr::kExpandScratchPad:
-            // ExpandScratchPad(page): remaps the scratchpad TLB entry; the
-            // fixed map keeps SPR at 0x70000000 only.
-            tlb_stub();
-            LOG(ee_kernel, "ExpandScratchPad(%08x) ignored", a0);
-            ret(core, 0);
+        case nr::kExpandScratchPad: {
+            // ExpandScratchPad(page) -> index / 0 / -1. Behaviour of the
+            // kernel patch code the games copy to 0x800751A8 (determined from
+            // how that code behaves in games; ps2sdk's tlbsrc.c
+            // reconstruction differs in the no-entry path and the EntryLo
+            // order): an unaligned page or one in 0x1000..0xFFFFF -> -1.
+            // Probe 0x70004000 (right after the 16 KB scratchpad):
+            //   no entry, page 0   -> 0
+            //   no entry, page !=0 -> index = Wired, Wired + 1, map
+            //   entry,    page 0   -> Wired - 1, entry made invalid at
+            //                         EntryHi 0xE0010000 + (index-1) * 8 KB -> 0
+            //   entry,    page !=0 -> map at that index
+            // map: {PageMask 0, EntryHi 0x70004000, EntryLo0 = page,
+            //       EntryLo1 = page + 0x1000, C=3 D V G} -> index.
+            s32 result = -1;
+            if ((a0 & 0xFFFu) == 0 && a0 - 1u > 0xFFFFEu) {
+                constexpr u32 kHi = 0x70004000u;
+                s32 index = tlb_probe_index(core, kHi);
+                if (index < 0 && a0 == 0) {
+                    result = 0;
+                } else if (index >= 0 && a0 == 0) {
+                    cop0r[cop0::WIRED] = cop0r[cop0::WIRED] - 1u;
+                    const u32 hi = 0xE0010000u + (static_cast<u32>(index - 1) << 13);
+                    tlb_write_entry(core, static_cast<u32>(index), TlbEntry{hi, 0, 0, 0});
+                    result = 0;
+                } else {
+                    if (index < 0) {
+                        index = static_cast<s32>(cop0r[cop0::WIRED] & 0x3Fu);
+                        cop0r[cop0::WIRED] = cop0r[cop0::WIRED] + 1u;
+                    }
+                    const u32 lo0 = ((a0 & 0xFFFFF000u) >> 6) | 0x1Fu;
+                    const u32 lo1 = (((a0 + 0x1000u) & 0xFFFFF000u) >> 6) | 0x1Fu;
+                    tlb_write_entry(core, static_cast<u32>(index), TlbEntry{kHi, lo0, lo1, 0});
+                    result = index;
+                }
+            }
+            LOG(ee_kernel, "ExpandScratchPad(%08x) -> %d", a0, result);
+            ret(core, result);
             return true;
+        }
         case nr::kInitTLB:
-            tlb_stub();
+            // _InitTLB: back to the kernel's standard layout.
+            // TODO(verify): the return value (ps2sdk does not use it).
+            tlb_seed_kernel_layout(core);
             ret(core, 0);
             return true;
 
@@ -546,7 +569,12 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
 
         // --- misc queries --------------------------------------------------------------------
         case nr::kDeci2Call:
-            // No DECI2 (TOOL) hardware: every call fails.
+            // No DECI2 (TOOL) hardware: every call fails. kputs (function
+            // 16, args[0] = the string; ps2sdk ee/kernel/src/deci2.c) is
+            // still echoed to ee.stdout - debug-built games report their
+            // fatal errors through it.
+            LOG(ee_kernel, "Deci2Call(%d, %08x) -> -1", static_cast<s32>(a0), a1);
+            if (a0 == 16 && bus_) emit_print(read_guest_string(*bus_, bus_->read<u32>(a1), 1024));
             ret(core, -1);
             return true;
         case nr::kMachineType:

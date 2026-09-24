@@ -28,6 +28,7 @@ constexpr u32 kNop = 0u;
 
 void EeBus::install_fixed_map(EeMemory& ee, IopMemory& iop) {
     reset_maps();
+    tlb_saved_.clear();
 
     // RAM: kuseg, the uncached and uncached-accelerated windows, and the
     // kseg0/kseg1 mirrors. All five are the same 32 MB host buffer.
@@ -81,6 +82,96 @@ void EeBus::install_fixed_map(EeMemory& ee, IopMemory& iop) {
         const u32 words[4] = {encode_break(0x1000u + slot), kNop, kNop, kNop};
         std::memcpy(page + slot * 16u, words, sizeof(words));
     }
+}
+
+// --- TLB overlay -----------------------------------------------------------------
+
+namespace {
+constexpr u32 kPage = 0x1000u;
+constexpr u32 kPhysLimit = 0x20000000u;  // the fixed map's physical view is kuseg below 512 MB
+constexpr u32 kSprBase = 0x70000000u;
+constexpr u32 kSprBytes = 0x4000u;
+
+bool same_target(const PageEntry& a, const PageEntry& b) {
+    return a.host == b.host && a.kind == b.kind && a.flags == b.flags && (a.kind != PageKind::Mmio || a.aux == b.aux);
+}
+}  // namespace
+
+PageEntry EeBus::fixed_entry(u32 vaddr) {
+    const auto it = tlb_saved_.find(vaddr >> kPageBits);
+    return it != tlb_saved_.end() ? it->second : entry_ref(vaddr);
+}
+
+void EeBus::overlay_set(u32 vaddr, const PageEntry& e) {
+    PageEntry& cur = entry_ref(vaddr);
+    const u32 page = vaddr >> kPageBits;
+    const auto it = tlb_saved_.find(page);
+    const PageEntry fixed = it != tlb_saved_.end() ? it->second : cur;
+    if (same_target(e, fixed)) {
+        // Back to (an equivalent of) the fixed entry: nothing to remember.
+        cur = fixed;
+        if (it != tlb_saved_.end()) tlb_saved_.erase(it);
+        return;
+    }
+    if (it == tlb_saved_.end()) tlb_saved_.emplace(page, cur);
+    cur = e;
+}
+
+void EeBus::tlb_map(u32 vbase, u32 size, u32 pbase) {
+    const u32 pages = size / kPage;
+    u32 region = 0;  // allocated lazily: only remapped host pages need one
+    for (u32 i = 0; i < pages; ++i) {
+        const u32 va = vbase + i * kPage;
+        const u64 pa = static_cast<u64>(pbase) + static_cast<u64>(i) * kPage;
+        PageEntry e{};
+        if (pa < kPhysLimit) e = fixed_entry(static_cast<u32>(pa));
+        if (e.kind == PageKind::Mmio && (va >> kPageBits) != (pa >> kPageBits)) {
+            // Device ranges are registered per alias and matched against the
+            // address the core issued, so a register page moved to another
+            // virtual address finds no handler (reads 0, counted unmapped).
+            STUB("ee.tlb", "MMIO page mapped at a non-identity virtual address");
+        }
+        if (e.host && (va >> kPageBits) != (pa >> kPageBits)) {
+            // A host-backed page seen at a different virtual address: its
+            // neighbours in this range are contiguous physical pages, but
+            // the fixed neighbours of `va` are not, so it gets its own id.
+            // (The kseg-alias ids of the fixed map are left untouched when
+            // the target equals the fixed entry; overlay_set skips those.)
+            if (!same_target(e, fixed_entry(va))) {
+                if (region == 0) region = alloc_region_id();
+                e.aux = region;
+            }
+        }
+        overlay_set(va, e);
+    }
+}
+
+void EeBus::tlb_map_spr(u32 vbase) {
+    u32 region = 0;
+    for (u32 off = 0; off < kSprBytes; off += kPage) {
+        PageEntry e = fixed_entry(kSprBase + off);
+        if (vbase != kSprBase && !same_target(e, fixed_entry(vbase + off))) {
+            if (region == 0) region = alloc_region_id();
+            e.aux = region;
+        }
+        overlay_set(vbase + off, e);
+    }
+}
+
+void EeBus::tlb_unmap(u32 vbase, u32 size) {
+    const u32 pages = size / kPage;
+    for (u32 i = 0; i < pages; ++i) {
+        const u32 va = vbase + i * kPage;
+        const auto it = tlb_saved_.find(va >> kPageBits);
+        if (it == tlb_saved_.end()) continue;
+        entry_ref(va) = it->second;
+        tlb_saved_.erase(it);
+    }
+}
+
+void EeBus::tlb_clear() {
+    for (const auto& [page, e] : tlb_saved_) entry_ref(page << kPageBits) = e;
+    tlb_saved_.clear();
 }
 
 u64 IopBus::SprHandler::read(u32 phys, unsigned bytes) {
