@@ -83,6 +83,7 @@ void HleKernel::reset() {
 
     heap_start_ = heap_end_ = 0;
     stack_top_ = stack_size_ = 0;
+    boot_argv0_ = 0;
     root_func_ = thread_args_ = thread_gp_ = 0;
     fio_hook_pc_ = 0;
     syscalls_seen_ = 0;
@@ -91,7 +92,7 @@ void HleKernel::reset() {
 }
 
 void HleKernel::serialize(Stream& st) {
-    if (!st.section_begin("HLEK", 4)) return;
+    if (!st.section_begin("HLEK", 5)) return;
     serialize_threads(st);
     serialize_calls(st);
     serialize_misc(st);
@@ -105,6 +106,7 @@ void HleKernel::serialize(Stream& st) {
     st.value(thread_gp_);
     st.value(fio_hook_pc_);
     st.value(syscalls_seen_);
+    st.value(boot_argv0_);
     st.section_end();
     // EeState::hook_pc is saved by the core; keep the two in step on load.
     if (st.loading() && core_) core_->s.hook_pc = fio_hook_pc_;
@@ -245,6 +247,24 @@ void HleKernel::sys_setup_thread(EeCore& core) {
     base &= ~0xFu;
     top &= ~0xFu;
     stack_top_ = base;
+    // M6: the crt0 argument buffer (ps2sdk crt0 `_args`: {int argc; char
+    // *argv[16]; char payload[256]}) gets argc = 1 and argv[0] = the boot
+    // path, as the BIOS passes the disc path to the booted ELF. God of War
+    // only reboots the IOP and loads its modules when argv[0] starts with
+    // "cdrom"; M1..M5 left the buffer untouched (argc 0).
+    if (args && bus_ && boot_argv0_) {
+        const u32 payload = args + 4 + 16 * 4;
+        u32 n = 0;
+        for (; n < 255; ++n) {
+            const u8 c = bus_->read<u8>(boot_argv0_ + n);
+            bus_->write<u8>(payload + n, c);
+            if (!c) break;
+        }
+        bus_->write<u8>(payload + n, 0);
+        bus_->write<u32>(args, 1);
+        bus_->write<u32>(args + 4, payload);
+        for (u32 i = 1; i < 16; ++i) bus_->write<u32>(args + 4 + i * 4, 0);
+    }
     Tcb& main = threads_[1];
     main.gp = gp;
     main.root = root;

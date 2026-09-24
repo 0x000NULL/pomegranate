@@ -348,6 +348,7 @@ bool Machine::load_elf(std::span<const u8> bytes, const std::string& argv0, std:
     core_.s.gpr[mips::kA1].d[0] = argv_addr;
     core_.s.gpr[28].d[0] = 0;  // $gp
     kernel_.boot_main_thread(elf_entry_, kBootStackTop, 0);
+    kernel_.set_boot_argv0(str_addr);
 
     if (cfg_.libc_fio_hook) {
         u32 hook = 0;

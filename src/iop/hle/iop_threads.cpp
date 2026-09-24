@@ -723,8 +723,15 @@ s32 IopHle::thread_create(u32 attr, u32 entry, s32 prio, u32 stack_size, u32 opt
     t.gp = gp;
     t.attr = attr;
     t.option = option;
-    // ps2sdk CreateThread fills the stack with 0xFF (minus 0x30 bytes).
-    if (auto sp = ram_span(stack, static_cast<u32>(aligned) - 0x30u); !sp.empty()) std::memset(sp.data(), 0xFF, sp.size());
+    // M6: a fresh stack reads as zero. ps2sdk's reimplementation fills it
+    // with 0xFF (minus 0x30 bytes), but no hardware row pins the fill (the
+    // BIOS threadman even rejects TH_NO_FILLSTACK), and Sony's sio2d thread
+    // entry (0x21ae4 in Kingdom Hearts II) reads an uninitialized local as a
+    // slot index: with 0xFF it wrote its own device table at slot -1 and
+    // faulted (Kingdom Hearts II, Shadow of the Colossus, God of War I/II,
+    // Tales of Legendia, Viewtiful Joe), with zeros it runs.
+    // TODO(verify): the hardware's fresh-stack contents.
+    if (auto sp = ram_span(stack, static_cast<u32>(aligned) - 0x30u); !sp.empty()) std::memset(sp.data(), 0x00, sp.size());
     const u32 id = make_handle(htype::Thread, slot, g);
     LOG(iop_kernel, "CreateThread(entry=%08x prio=%d stack=%08x+%x attr=%08x) -> %08x", entry, prio, stack,
         static_cast<u32>(aligned), attr, id);
@@ -1242,7 +1249,7 @@ bool call_thbase(IopHle& h, u16 ord, Site site) {
             const Tcb& t = k.threads[s];
             u32 i = 0;
             for (; i < t.stack_size / 4; ++i)
-                if (h.rd32(t.stack + i * 4) != 0xFFFFFFFFu) break;
+                if (h.rd32(t.stack + i * 4) != 0u) break;  // untouched words of the zero fill (M6)
             h.ret(static_cast<s32>(i * 4));
             return true;
         }

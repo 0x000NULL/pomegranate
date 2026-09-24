@@ -198,6 +198,9 @@ public:
     /// boot registers already seeded by Machine::load_elf. ps2tek: ExecPS2
     /// "creates a thread with priority 0 (main thread)".
     void boot_main_thread(u32 pc, u32 sp, u32 gp);
+    /// M6: guest address of the boot argv[0] string (Machine's boot-args
+    /// block), copied by SetupThread into the crt0 argument buffer. 0 = none.
+    void set_boot_argv0(u32 addr) { boot_argv0_ = addr; }
 
     /// pc of the libc fioWrite to intercept (0 = none). Mirrored into
     /// EeState::hook_pc so the core's fetch loop sees it.
@@ -366,6 +369,7 @@ private:
     EeCore* core_ = nullptr;
     Intc* intc_ = nullptr;
     EeBus* bus_ = nullptr;
+    u32 boot_argv0_ = 0;
     Sio* sio_ = nullptr;
     EeTimers* timers_ = nullptr;
     EeDmac* dmac_ = nullptr;
