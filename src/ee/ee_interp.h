@@ -49,6 +49,22 @@ void exec_cop1(EeCore& core, u32 w);
 void exec_lwc1_swc1(EeCore& core, u32 w, bool store);
 void exec_cop2(EeCore& core, u32 w);
 void exec_lqc2_sqc2(EeCore& core, u32 w, bool store);
+// M7 JIT entry points (ee/jit/ee_jit.h). exec_cop2 / exec_lqc2_sqc2 are
+// "vu_sync, then the body"; vu_sync does nothing while VU0 is idle.
+/// Exactly the vu_sync exec_cop2 / exec_lqc2_sqc2 would do before `w`
+/// (waiting for VU0 unless it is a plain move); returns 1 if VU0 is idle
+/// afterwards (always, with no Cop2Host).
+u32 cop2_sync(EeCore& core, u32 w);
+/// The body of COP2 instruction `w` without the leading sync, for the
+/// register-only macro operations (every V* form except VCALLMS/VCALLMSR,
+/// VLQI/VSQI/VLQD/VSQD, VILWR/VISWR and reserved encodings; the FMAC,
+/// conversion, CLIP, DIV/SQRT/RSQRT, MOVE/MR32/ABS forms pre-decoded) and
+/// QMFC2/QMTC2/CFC2 (not VPU_STAT); null for anything
+/// else. Only valid while VU0 is idle (cop2_sync returned 1 and nothing
+/// since could start it).
+OpFn cop2_nosync_fn(u32 w);
+/// LQC2/SQC2 without the leading sync (same condition).
+void lqc2_sqc2_nosync(EeCore& core, u32 w);
 /// SYSCALL and BREAK (SPECIAL 0x0C/0x0D). Owned by the core (ee_core.cpp):
 /// routes to KernelHook::on_syscall / on_break, detects trampoline-page
 /// BREAKs, and raises the real exception when the hook declines.

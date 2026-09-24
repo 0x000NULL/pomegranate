@@ -73,6 +73,7 @@ void EeCore::reset(u32 entry_pc) {
     s.vu0.reset();
     spin.clear();
     blocks.clear();
+    jit.clear();
     // The TLB table is now all zero (every entry invalid): drop any overlay
     // a previous run installed. The HLE boot seeds the kernel layout.
     tlb_rebuild(*this);
@@ -254,6 +255,13 @@ StopReason EeCore::run_to(Cycles target) {
             check_interrupt();
             if (s.stop != StopReason::None) return s.stop;
         }
+        if (jit.enabled && jit.run_block(*this, target)) {
+            // A compiled block ran with step()'s per-instruction effects
+            // (ee/jit/ee_jit.h); same exits as the block executor below.
+            if (s.stop != StopReason::None) return s.stop;
+            if (s.in_delay_slot) after_slot(target);
+            continue;
+        }
         const BlockCache::Block* b = blocks.enabled ? blocks.get(*this, s.pc) : nullptr;
         if (!b) {
             step();
@@ -386,6 +394,7 @@ void EeCore::serialize(Stream& st) {
         s.irq_recheck = true;
         spin.clear();
         blocks.clear();
+        jit.clear();
         // The page-table overlay is derived state: rebuild it from the
         // loaded TLB table (M6).
         tlb_rebuild(*this);

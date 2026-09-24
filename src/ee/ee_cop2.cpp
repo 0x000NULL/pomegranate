@@ -339,23 +339,21 @@ void exec_special2(EeCore& c, u32 w) {
     }
 }
 
-}  // namespace
 
-void exec_cop2(EeCore& c, u32 w) {
+/// Every V* macro operation, after the leading sync.
+void exec_macro(EeCore& c, u32 w) {
+    if (mips::funct(w) >= opc::cop2::s1::SPECIAL2_MIN)
+        exec_special2(c, w);
+    else
+        exec_special1(c, w);
+}
+
+/// QMFC2 / CFC2 / QMTC2 / CTC2, after the leading sync.
+void exec_move(EeCore& c, u32 w) {
     namespace k = opc::cop2;
-    const u32 rs = mips::rs(w);
     const u32 rt = mips::rt(w), fs = opc::fs(w);
     vu::VuRegs& r = vu0(c);
-    if (rs >= k::SPECIAL_MIN) {
-        vu_sync(c, true);
-        if (mips::funct(w) >= k::s1::SPECIAL2_MIN)
-            exec_special2(c, w);
-        else
-            exec_special1(c, w);
-        return;
-    }
-    if (rs != k::BC2) vu_sync(c, (w & k::INTERLOCK) != 0);
-    switch (rs) {
+    switch (mips::rs(w)) {
         case k::QMFC2: {
             const vu::Vec4 v = vu::read_vf(r, fs);
             u128 q{};
@@ -384,16 +382,281 @@ void exec_cop2(EeCore& c, u32 w) {
             }
             break;
         }
-        case k::BC2: exec_bc2(c, w); break;
         default: reserved_instruction(c, w); break;
     }
 }
 
-void exec_lqc2_sqc2(EeCore& c, u32 w, bool store) {
+// --- M7 JIT entry points ---------------------------------------------------------
+//
+// exec_cop2 = vu_sync + body. While VU0 is idle vu_sync does nothing, so
+// the JIT calls cop2_sync once (it returns whether VU0 is idle afterwards)
+// and then the bodies of the following COP2 instructions directly, as long
+// as nothing in between can start VU0 (only VCALLMS/VCALLMSR, CTC2 and
+// device accesses can; those are never given a no-sync body here or end
+// the JIT's run). The FMAC bodies are additionally pre-decoded: exec_special1/2
+// read fs, ft, the broadcast, Q and I before every operation; each of those
+// is a pure read, so a body specialised for one FMAC operation that reads
+// only its own operands (still before writing anything) has exactly the
+// same effect.
+
+enum class Src : u8 { Ft, Bc, Q, I };
+using FmacFn = void (*)(vu::VuRegs&, unsigned, const vu::Vec4&, const vu::Vec4&, unsigned);
+
+/// vu::read_vf / broadcast / splat inline (the same values: vf0 reads as
+/// (0, 0, 0, 1.0), a broadcast repeats one lane, a splat one word).
+inline vu::Vec4 vf_of(const vu::VuRegs& r, unsigned n) {
+    if (n == 0) return vu::Vec4{{ps2float{0}, ps2float{0}, ps2float{0}, ps2float{vu::kVf0W}}};
+    const u128& v = r.vf[n & 31u];
+    return vu::Vec4{{ps2float{v.w[0]}, ps2float{v.w[1]}, ps2float{v.w[2]}, ps2float{v.w[3]}}};
+}
+inline vu::Vec4 same4(ps2float x) { return vu::Vec4{{x, x, x, x}}; }
+
+template <FmacFn F, Src K, bool Acc>
+void fmac_body(EeCore& c, u32 w) {
+    vu::VuRegs& r = vu0(c);
+    const vu::Vec4 fs = vf_of(r, opc::fs(w));
+    vu::Vec4 b;
+    if constexpr (K == Src::Ft)
+        b = vf_of(r, opc::ft(w));
+    else if constexpr (K == Src::Bc)
+        b = same4(vf_of(r, opc::ft(w)).c[opc::vbc(w)]);
+    else if constexpr (K == Src::Q)
+        b = same4(ps2float{r.q});
+    else
+        b = same4(ps2float{r.i});
+    F(r, Acc ? vu::kAcc : opc::fd(w), fs, b, opc::vdest(w));
+}
+
+void vnop_body(EeCore&, u32) {}
+
+// The other frequent register-only special2 forms, same reads as
+// exec_special2 minus the ones the operation does not use.
+template <unsigned Shift, bool ToInt>
+void conv_body(EeCore& c, u32 w) {
+    vu::VuRegs& r = vu0(c);
+    const vu::Vec4 fs = vf_of(r, opc::fs(w));
+    if constexpr (ToInt)
+        vu::conv_ftoi(r, opc::ft(w), fs, opc::vdest(w), Shift);
+    else
+        vu::conv_itof(r, opc::ft(w), fs, opc::vdest(w), Shift);
+}
+void vclip_body(EeCore& c, u32 w) {
+    vu::VuRegs& r = vu0(c);
+    const vu::Vec4 fs = vf_of(r, opc::fs(w));
+    const vu::Vec4 ft = vf_of(r, opc::ft(w));
+    vu::clip(r, fs, ft.c[3]);
+}
+void vdiv_body(EeCore& c, u32 w) {
+    vu::VuRegs& r = vu0(c);
+    const vu::Vec4 fs = vf_of(r, opc::fs(w));
+    const vu::Vec4 ft = vf_of(r, opc::ft(w));
+    vu::fdiv_div(r, fs.c[fsf(w)], ft.c[ftf(w)]);
+}
+void vsqrt_body(EeCore& c, u32 w) {
+    vu::VuRegs& r = vu0(c);
+    vu::fdiv_sqrt(r, vf_of(r, opc::ft(w)).c[ftf(w)]);
+}
+void vrsqrt_body(EeCore& c, u32 w) {
+    vu::VuRegs& r = vu0(c);
+    const vu::Vec4 fs = vf_of(r, opc::fs(w));
+    const vu::Vec4 ft = vf_of(r, opc::ft(w));
+    vu::fdiv_rsqrt(r, fs.c[fsf(w)], ft.c[ftf(w)]);
+}
+template <void (*F)(vu::VuRegs&, unsigned, const vu::Vec4&, unsigned)>
+void unary_body(EeCore& c, u32 w) {
+    vu::VuRegs& r = vu0(c);
+    F(r, opc::ft(w), vf_of(r, opc::fs(w)), opc::vdest(w));
+}
+
+template <Src K, bool Acc>
+OpFn fmac_pick(u32 base) {
+    // base: 0 add, 1 sub, 2 madd, 3 msub, 4 max, 5 mini, 6 mul
+    switch (base) {
+        case 0: return fmac_body<vu::fmac_add, K, Acc>;
+        case 1: return fmac_body<vu::fmac_sub, K, Acc>;
+        case 2: return fmac_body<vu::fmac_madd, K, Acc>;
+        case 3: return fmac_body<vu::fmac_msub, K, Acc>;
+        case 4: return Acc ? nullptr : fmac_body<vu::fmac_max, K, false>;
+        case 5: return Acc ? nullptr : fmac_body<vu::fmac_mini, K, false>;
+        case 6: return fmac_body<vu::fmac_mul, K, Acc>;
+        default: return nullptr;
+    }
+}
+
+template <bool Acc>
+OpFn fmac_family(u32 base, Src k) {
+    switch (k) {
+        case Src::Ft: return fmac_pick<Src::Ft, Acc>(base);
+        case Src::Bc: return fmac_pick<Src::Bc, Acc>(base);
+        case Src::Q: return fmac_pick<Src::Q, Acc>(base);
+        case Src::I: return fmac_pick<Src::I, Acc>(base);
+    }
+    return nullptr;
+}
+
+/// The pre-decoded FMAC body for a V* instruction, or null.
+OpFn fmac_fn(u32 w) {
+    namespace k = opc::cop2;
+    const u32 funct = mips::funct(w);
+    if (funct < k::s1::SPECIAL2_MIN) {
+        namespace s1 = k::s1;
+        if (funct < s1::VMULq) return fmac_family<false>((funct & 0x3Cu) >> 2, Src::Bc);
+        switch (funct) {
+            case s1::VMULq: return fmac_family<false>(6, Src::Q);
+            case s1::VMAXi: return fmac_family<false>(4, Src::I);
+            case s1::VMULi: return fmac_family<false>(6, Src::I);
+            case s1::VMINIi: return fmac_family<false>(5, Src::I);
+            case s1::VADDq: return fmac_family<false>(0, Src::Q);
+            case s1::VMADDq: return fmac_family<false>(2, Src::Q);
+            case s1::VADDi: return fmac_family<false>(0, Src::I);
+            case s1::VMADDi: return fmac_family<false>(2, Src::I);
+            case s1::VSUBq: return fmac_family<false>(1, Src::Q);
+            case s1::VMSUBq: return fmac_family<false>(3, Src::Q);
+            case s1::VSUBi: return fmac_family<false>(1, Src::I);
+            case s1::VMSUBi: return fmac_family<false>(3, Src::I);
+            case s1::VADD: return fmac_family<false>(0, Src::Ft);
+            case s1::VMADD: return fmac_family<false>(2, Src::Ft);
+            case s1::VMUL: return fmac_family<false>(6, Src::Ft);
+            case s1::VMAX: return fmac_family<false>(4, Src::Ft);
+            case s1::VSUB: return fmac_family<false>(1, Src::Ft);
+            case s1::VMSUB: return fmac_family<false>(3, Src::Ft);
+            case s1::VMINI: return fmac_family<false>(5, Src::Ft);
+            default: return nullptr;
+        }
+    }
+    namespace s2 = k::s2;
+    const u32 idx = opc::special2_index(w);
+    if (idx < s2::VITOF0) return fmac_family<true>((idx & 0x3Cu) >> 2, Src::Bc);
+    if (idx >= s2::VMULAbc && idx < s2::VMULAq) return fmac_family<true>(6, Src::Bc);
+    switch (idx) {
+        case s2::VMULAq: return fmac_family<true>(6, Src::Q);
+        case s2::VMULAi: return fmac_family<true>(6, Src::I);
+        case s2::VADDAq: return fmac_family<true>(0, Src::Q);
+        case s2::VMADDAq: return fmac_family<true>(2, Src::Q);
+        case s2::VADDAi: return fmac_family<true>(0, Src::I);
+        case s2::VMADDAi: return fmac_family<true>(2, Src::I);
+        case s2::VSUBAq: return fmac_family<true>(1, Src::Q);
+        case s2::VMSUBAq: return fmac_family<true>(3, Src::Q);
+        case s2::VSUBAi: return fmac_family<true>(1, Src::I);
+        case s2::VMSUBAi: return fmac_family<true>(3, Src::I);
+        case s2::VADDA: return fmac_family<true>(0, Src::Ft);
+        case s2::VMADDA: return fmac_family<true>(2, Src::Ft);
+        case s2::VMULA: return fmac_family<true>(6, Src::Ft);
+        case s2::VSUBA: return fmac_family<true>(1, Src::Ft);
+        case s2::VMSUBA: return fmac_family<true>(3, Src::Ft);
+        case s2::VNOP: return vnop_body;
+        case s2::VWAITQ: return vnop_body;  // Q is written immediately (exec_special2)
+        case s2::VITOF0: return conv_body<0, false>;
+        case s2::VITOF4: return conv_body<4, false>;
+        case s2::VITOF12: return conv_body<12, false>;
+        case s2::VITOF15: return conv_body<15, false>;
+        case s2::VFTOI0: return conv_body<0, true>;
+        case s2::VFTOI4: return conv_body<4, true>;
+        case s2::VFTOI12: return conv_body<12, true>;
+        case s2::VFTOI15: return conv_body<15, true>;
+        case s2::VCLIP: return vclip_body;
+        case s2::VDIV: return vdiv_body;
+        case s2::VSQRT: return vsqrt_body;
+        case s2::VRSQRT: return vrsqrt_body;
+        case s2::VMOVE: return unary_body<vu::move>;
+        case s2::VMR32: return unary_body<vu::mr32>;
+        case s2::VABS: return unary_body<vu::fmac_abs>;
+        default: return nullptr;
+    }
+}
+
+/// V* instructions whose body only reads/writes VU0 registers (no bus
+/// access, no VU start, never reserved).
+bool macro_register_only(u32 w) {
+    namespace k = opc::cop2;
+    const u32 funct = mips::funct(w);
+    if (funct < k::s1::SPECIAL2_MIN) {
+        namespace s1 = k::s1;
+        if (funct < s1::VIADD) return true;  // every FMAC form 0x00..0x2F
+        switch (funct) {
+            case s1::VIADD:
+            case s1::VISUB:
+            case s1::VIADDI:
+            case s1::VIAND:
+            case s1::VIOR: return true;
+            default: return false;  // VCALLMS/VCALLMSR, reserved
+        }
+    }
+    namespace s2 = k::s2;
+    const u32 idx = opc::special2_index(w);
+    if (idx < s2::VADDA) return true;  // 0x00..0x27: every form defined
+    switch (idx) {
+        case s2::VADDA:
+        case s2::VMADDA:
+        case s2::VMULA:
+        case s2::VSUBA:
+        case s2::VMSUBA:
+        case s2::VOPMULA:
+        case s2::VNOP:
+        case s2::VMOVE:
+        case s2::VMR32:
+        case s2::VDIV:
+        case s2::VSQRT:
+        case s2::VRSQRT:
+        case s2::VWAITQ:
+        case s2::VMTIR:
+        case s2::VMFIR:
+        case s2::VRNEXT:
+        case s2::VRGET:
+        case s2::VRINIT:
+        case s2::VRXOR: return true;
+        default: return false;  // VLQI/VSQI/VLQD/VSQD/VILWR/VISWR, reserved
+    }
+}
+
+}  // namespace
+
+OpFn cop2_nosync_fn(u32 w) {
+    namespace k = opc::cop2;
+    if (mips::op(w) != opc::COP2) return nullptr;
+    const u32 rs = mips::rs(w);
+    if (rs >= k::SPECIAL_MIN) {
+        if (!macro_register_only(w)) return nullptr;
+        if (OpFn f = fmac_fn(w)) return f;
+        return exec_macro;
+    }
+    switch (rs) {
+        case k::QMFC2:
+        case k::QMTC2: return exec_move;
+        case k::CFC2: return opc::fs(w) == vu::ctrl::VPU_STAT ? nullptr : exec_move;
+        default: return nullptr;  // CTC2 (may start VU1 / reset), BC2, reserved
+    }
+}
+
+u32 cop2_sync(EeCore& c, u32 w) {
+    const u32 op = mips::op(w);
+    const bool wait = op == opc::LQC2 || op == opc::SQC2 || mips::rs(w) >= opc::cop2::SPECIAL_MIN ||
+                      (w & opc::cop2::INTERLOCK) != 0;
+    vu_sync(c, wait);
+    return (c.cop2 == nullptr || !c.cop2->vu0_busy()) ? 1u : 0u;
+}
+
+void exec_cop2(EeCore& c, u32 w) {
+    namespace k = opc::cop2;
+    const u32 rs = mips::rs(w);
+    if (rs >= k::SPECIAL_MIN) {
+        vu_sync(c, true);
+        exec_macro(c, w);
+        return;
+    }
+    if (rs == k::BC2) {
+        exec_bc2(c, w);
+        return;
+    }
+    vu_sync(c, (w & k::INTERLOCK) != 0);
+    exec_move(c, w);
+}
+
+namespace {
+void lqc2_sqc2_body(EeCore& c, u32 w, bool store) {
     const u32 addr = gpr32(c, mips::rs(w)) + static_cast<u32>(mips::simm(w));
     const u32 ft = mips::rt(w);
     vu::VuRegs& r = vu0(c);
-    vu_sync(c, true);
     if (store) {
         const vu::Vec4 v = vu::read_vf(r, ft);
         u128 q{};
@@ -404,6 +667,14 @@ void exec_lqc2_sqc2(EeCore& c, u32 w, bool store) {
         c.bus->read128(addr, q);
         if (ft != 0) r.vf[ft] = q;
     }
+}
+}  // namespace
+
+void lqc2_sqc2_nosync(EeCore& c, u32 w) { lqc2_sqc2_body(c, w, mips::op(w) == opc::SQC2); }
+
+void exec_lqc2_sqc2(EeCore& c, u32 w, bool store) {
+    vu_sync(c, true);  // cannot change the GPR the address comes from
+    lqc2_sqc2_body(c, w, store);
 }
 
 }  // namespace ps2::ee::interp

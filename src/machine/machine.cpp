@@ -92,6 +92,7 @@ Machine::Machine(const MachineConfig& cfg)
       iop_hub_(iop::IopDevices{&iop_intc_, &iop_dmac_, &iop_timers_, &usb_, &sio2_, &spu2_, &sif_hw_.iop_view(),
                                &iop_exit_, nullptr}) {
     core_.attach(ee_bus_, kernel_);
+    core_.jit.enabled = cfg.jit;  // M7 lane J: x86-64 block JIT (--jit)
     iop_core_.attach(iop_bus_, iop_hle_);
     iop_hle_.attach(iop_core_, iop_bus_, iop_mem_, iop_intc_, iop_dmac_, sif_hw_);
     sif_hw_.set_ee_dmac(&dmac_);

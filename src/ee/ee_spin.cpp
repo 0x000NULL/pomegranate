@@ -47,6 +47,13 @@ bool closes_loop(u32 w, u32 pc, u32 head) {
                 default: return false;
             }
         case opc::J: return (((pc + 4u) & 0xF0000000u) | (mips::target(w) << 2)) == head;
+        case opc::COP0:
+            // BC0F/BC0T/BC0FL/BC0TL (M7, lane J): the condition is CPCOND0,
+            // which only the DMAC changes - from scheduler events, never
+            // inside an EE slice, and not from the loads a loop may contain
+            // (plain memory or the pure INTC registers). A DMA-wait loop is
+            // a pure poll like any other.
+            return mips::rs(w) == opc::cop0::BC0 && mips::rt(w) <= opc::cop0::BC0TL && rel == head;
         default: return false;
     }
 }

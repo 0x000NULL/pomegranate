@@ -23,6 +23,7 @@
 #include "ee/ee_kernel_hook.h"
 #include "ee/ee_spin.h"
 #include "ee/ee_state.h"
+#include "ee/jit/ee_jit.h"
 
 namespace ps2 {
 class Stream;
@@ -95,6 +96,11 @@ public:
     /// by reset() and a state load. `blocks.enabled = false` makes run_to()
     /// fetch and decode every instruction through step().
     BlockCache blocks;
+    /// x86-64 block JIT (M7, ee/jit/ee_jit.h): host-side, not state;
+    /// cleared by reset() and a state load. Off by default
+    /// (MachineConfig::jit turns it on); run_to() tries it before the
+    /// block cache for every block it may enter.
+    jit::EeJit jit;
 
 private:
     void check_interrupt();

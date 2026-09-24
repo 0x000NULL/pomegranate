@@ -19,8 +19,9 @@
 // A loop qualifies only if (static check, re-verified against memory every
 // time a positive verdict is used):
 //   - it is [head, slot]: straight-line code, one backward branch/jump at
-//     slot-4 whose target is head, and its delay slot; at most kMaxLen
-//     instructions;
+//     slot-4 whose target is head (a GPR branch, J, or BC0F/BC0T[L] on
+//     CPCOND0, which only DMAC scheduler events change), and its delay
+//     slot; at most kMaxLen instructions;
 //   - every other instruction writes only a GPR and has no other effect
 //     (the non-trapping SPECIAL/immediate ALU ops, MFHI/MFLO, SYNC) or is a
 //     plain load (LB/LBU/LH/LHU/LW/LWU/LD) whose base register the loop
