@@ -237,6 +237,78 @@ TEST_CASE("IOP devices: DMAC serialize round trip (registers)") {
     CHECK(dmac2.madr(2) == 0x40u);
 }
 
+namespace {
+/// Takes at most `budget` bytes until topped up (SPU2 AutoDMA-like).
+struct ThrottlePort final : IopDmaPort {
+    u32 budget = 0;
+    std::vector<u8> received;
+    u32 dma_to_device(const u8* src, u32 bytes) override {
+        const u32 n = bytes < budget ? bytes : budget;
+        received.insert(received.end(), src, src + n);
+        budget -= n;
+        return n;
+    }
+    u32 dma_from_device(u8*, u32 bytes) override { return bytes; }
+};
+}  // namespace
+
+TEST_CASE("IOP devices: DMAC port taking fewer bytes stalls the channel until kick()") {
+    Fix f;
+    ThrottlePort port;
+    port.budget = 16;
+    f.dmac.attach_port(dma::CH_SPU2_CORE0, &port);
+    dmac_enable_all(f, dma::CH_SPU2_CORE0);
+    const u32 base = dma::channel_base(dma::CH_SPU2_CORE0);
+    for (u32 i = 0; i < 16; ++i) std::memcpy(f.mem.ram + 0x100 + i * 4, &i, 4);
+    f.dmac.write(base + dma::MADR, 4, 0x100);
+    f.dmac.write(base + dma::BCR, 4, 16);
+    f.dmac.write(base + dma::CHCR, 4, dma::chcr::START | dma::chcr::DIR);
+    f.run(16 * 8);
+    CHECK(port.received.size() == 16u);
+    CHECK(f.dmac.busy(dma::CH_SPU2_CORE0));
+    CHECK(f.dmac.pending_words(dma::CH_SPU2_CORE0) == 12u);
+    CHECK(f.dmac.madr(dma::CH_SPU2_CORE0) == 0x110u);
+    f.run(100000);  // nothing moves without a kick
+    CHECK(port.received.size() == 16u);
+    port.budget = 1000;
+    f.dmac.kick(dma::CH_SPU2_CORE0);
+    f.run(12 * 8);
+    CHECK_FALSE(f.dmac.busy(dma::CH_SPU2_CORE0));
+    REQUIRE(port.received.size() == 64u);
+    u32 v;
+    std::memcpy(&v, port.received.data() + 60, 4);
+    CHECK(v == 15u);
+    CHECK(f.dmac.madr(dma::CH_SPU2_CORE0) == 0x140u);
+    CHECK(f.rec.rises == 1);
+}
+
+TEST_CASE("IOP devices: DMAC narrow writes merge into BCR (libspu2 writes size/count as halfwords)") {
+    Fix f;
+    const u32 base = dma::channel_base(dma::CH_SPU2_CORE1);
+    f.dmac.write(base + dma::BCR, 2, 0x10);
+    f.dmac.write(base + dma::BCR + 2, 2, 0x20);
+    CHECK(f.dmac.bcr(dma::CH_SPU2_CORE1) == 0x00200010u);
+    CHECK(f.dmac.read(base + dma::BCR + 2, 2) == 0x20u);
+    f.dmac.write(base + dma::MADR + 1, 1, 0xAB);
+    CHECK(f.dmac.madr(dma::CH_SPU2_CORE1) == 0xAB00u);
+}
+
+TEST_CASE("IOP devices: DMAC CHCR write clearing START stops an in-flight transfer without a flag") {
+    Fix f;
+    RecordPort port;
+    f.dmac.attach_port(dma::CH_SPU2_CORE0, &port);
+    dmac_enable_all(f, dma::CH_SPU2_CORE0);
+    const u32 base = dma::channel_base(dma::CH_SPU2_CORE0);
+    f.dmac.write(base + dma::BCR, 4, 8);
+    f.dmac.write(base + dma::CHCR, 4, dma::chcr::START | dma::chcr::DIR);
+    f.dmac.write(base + dma::CHCR, 4, dma::chcr::DIR);
+    f.run(1000);
+    CHECK(port.received.empty());
+    CHECK_FALSE(f.dmac.busy(dma::CH_SPU2_CORE0));
+    CHECK((f.dmac.read(dma::DICR, 4) & dma::dicr::flag_bit(dma::CH_SPU2_CORE0)) == 0u);
+    CHECK(f.rec.rises == 0);
+}
+
 // --- IopTimers ---------------------------------------------------------------------------
 
 namespace {

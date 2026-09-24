@@ -11,6 +11,15 @@
 // enabled and the master enable is on, raises INTC line DMA (3). Channels
 // without a port complete immediately, counted once under Cat::stub.
 //
+// Flow control (M6, SPU2 AutoDMA): a port may accept fewer bytes than it is
+// offered (dma_to_device's return value). The channel then stays busy with
+// MADR/the remaining word count advanced past what was taken and waits,
+// without a scheduled step, until the device calls kick(ch) when it can take
+// more. Writing CHCR with START clear while a transfer is in flight stops it
+// (no completion flag/IRQ; TODO(verify): what a real stop does to DICR).
+// Channel registers accept 8/16-bit accesses merged into the 32-bit value
+// (libspu2/libsd write BCR's block size and count as two halfwords at +4/+6).
+//
 // SIF channels 9/10 have no port: the HLE sifman moves SIF data through
 // sif::Sif directly (DECISIONS.md "M3 interface amendments"); only their
 // registers exist here.
@@ -51,6 +60,14 @@ public:
     /// Construction-time: attach a device to channel `ch` (not saved).
     void attach_port(unsigned ch, IopDmaPort* port);
 
+    /// A stalled channel (its port took less than offered) retries: the next
+    /// step is scheduled at once (after the remaining-words duration, capped
+    /// at one flow-control block). No-op when the channel is idle or already
+    /// has a step pending.
+    void kick(unsigned ch);
+    /// Remaining words of the in-flight transfer (0 when idle).
+    u32 pending_words(unsigned ch) const { return ch < kChannels ? pending_words_[ch] : 0; }
+
     u32 madr(unsigned ch) const;
     u32 bcr(unsigned ch) const;
     u32 chcr(unsigned ch) const;
@@ -60,11 +77,14 @@ public:
     void write(u32 addr, unsigned bytes, u32 value) override;
     const char* name() const override { return "iop.dmac"; }
 
-    void serialize(Stream& s);  ///< "IDMA" v1
+    void serialize(Stream& s);  ///< "IDMA" v2
 
 private:
     static void on_step(void* self, u64 param, Cycles now);
     void start_channel(unsigned ch);
+    void schedule_step(unsigned ch);
+    void stop_channel(unsigned ch);
+    void write_channel_reg(unsigned ch, unsigned reg, u32 value);
     void do_transfer(unsigned ch);
     void complete_channel(unsigned ch);
     bool channel_enabled(unsigned ch) const;
@@ -85,6 +105,9 @@ private:
     /// (which shouldn't happen while CHCR.START is set, but is not itself
     /// bounds-checked against the guest) can't corrupt an in-flight transfer.
     u32 pending_words_[kChannels]{};
+    /// 1 while a started channel waits for its port (kick()) with no step
+    /// scheduled.
+    u8 stalled_[kChannels]{};
     u32 dpcr_ = 0, dpcr2_ = 0, dicr_ = 0, dicr2_ = 0, dmacen_ = 0, dmacinten_ = 0;
     bool master_level_ = false;
     EventId step_[kChannels]{};

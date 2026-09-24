@@ -49,6 +49,10 @@ constexpr Cycles kCyclesPerWord = 8;
 /// in slice mode can nominally request up to 0xFFFF * 0x10000 words): never
 /// move more than one IOP RAM's worth of bytes in one block.
 constexpr u32 kMaxTransferBytes = IopMemory::kRamSize;
+/// After a kick(), the retry step is scheduled this many words out at most
+/// (one SPU2 AutoDMA block, 1024 bytes) - the device only frees that much at
+/// a time. TODO(verify): same placeholder rate as kCyclesPerWord.
+constexpr u32 kKickWords = 256;
 }  // namespace
 
 IopDmac::IopDmac(Scheduler& sched, IopIntc& intc, IopMemory& mem) : sched_(&sched), intc_(intc), mem_(mem) {}
@@ -61,6 +65,7 @@ void IopDmac::bind(Scheduler& sched) {
 void IopDmac::reset() {
     for (unsigned c = 0; c < kChannels; ++c) {
         madr_[c] = bcr_[c] = chcr_[c] = tadr_[c] = pending_words_[c] = 0;
+        stalled_[c] = 0;
         sched_->cancel(step_[c]);
         step_[c] = EventId{};
     }
@@ -160,8 +165,29 @@ void IopDmac::start_channel(unsigned ch) {
         words = kMaxTransferBytes / 4u;
     }
     pending_words_[ch] = words;
+    stalled_[ch] = 0;
     sched_->cancel(step_[ch]);
     step_[ch] = sched_->schedule_in(EventKind::IopDmaStep, static_cast<Cycles>(words) * kCyclesPerWord, ch);
+}
+
+void IopDmac::schedule_step(unsigned ch) {
+    const u32 words = std::min(pending_words_[ch], kKickWords);
+    sched_->cancel(step_[ch]);
+    step_[ch] = sched_->schedule_in(EventKind::IopDmaStep, static_cast<Cycles>(words) * kCyclesPerWord, ch);
+}
+
+void IopDmac::kick(unsigned ch) {
+    if (ch >= kChannels || !stalled_[ch] || !(chcr_[ch] & dma::chcr::START) || pending_words_[ch] == 0) return;
+    stalled_[ch] = 0;
+    schedule_step(ch);
+}
+
+void IopDmac::stop_channel(unsigned ch) {
+    sched_->cancel(step_[ch]);
+    step_[ch] = EventId{};
+    pending_words_[ch] = 0;
+    stalled_[ch] = 0;
+    LOG(iop_dma, "iop dmac ch%u stopped by CHCR write (MADR %08x)", ch, madr_[ch]);
 }
 
 void IopDmac::do_transfer(unsigned ch) {
@@ -180,11 +206,16 @@ void IopDmac::do_transfer(unsigned ch) {
             std::memcpy(&buf[i * 4u], mem_.ram + (a & mem::RAM_MASK), 4);
             a += step;
         }
-        // TODO(verify): partial acceptance (accepted < bytes) is not fed
-        // back into a stall/retry at M3; every port lane I owns always
-        // accepts in full.
-        const u32 accepted = port->dma_to_device(buf.data(), bytes);
-        (void)accepted;
+        // Flow control: a port that takes less than offered leaves the
+        // channel busy and stalled until it calls kick().
+        const u32 accepted_words = std::min(port->dma_to_device(buf.data(), bytes), bytes) / 4u;
+        if (accepted_words < words) {
+            madr_[ch] = (base + step * accepted_words) & dma::MADR_MASK;
+            pending_words_[ch] = words - accepted_words;
+            stalled_[ch] = 1;
+            step_[ch] = EventId{};
+            return;
+        }
     } else {
         std::vector<u8> buf(bytes, 0);
         const u32 produced = std::min(port->dma_from_device(buf.data(), bytes), bytes);
@@ -196,6 +227,8 @@ void IopDmac::do_transfer(unsigned ch) {
         }
     }
     madr_[ch] = (base + step * words) & dma::MADR_MASK;
+    pending_words_[ch] = 0;
+    step_[ch] = EventId{};
     complete_channel(ch);
 }
 
@@ -224,13 +257,14 @@ bool channel_reg(u32 a, unsigned& ch, unsigned& reg) {
 u32 IopDmac::read(u32 addr, unsigned bytes) {
     (void)bytes;
     const u32 a = addr & ~3u;
+    const unsigned sh = 8u * (addr & 3u);  // narrow reads see their lane
     unsigned ch = 0, reg = 0;
     if (channel_reg(a, ch, reg)) {
         switch (reg) {
-            case 0x0: return madr_[ch];
-            case 0x4: return bcr_[ch];
-            case 0x8: return chcr_[ch];
-            default: return tadr_[ch];
+            case 0x0: return madr_[ch] >> sh;
+            case 0x4: return bcr_[ch] >> sh;
+            case 0x8: return chcr_[ch] >> sh;
+            default: return tadr_[ch] >> sh;
         }
     }
     switch (a) {
@@ -244,23 +278,35 @@ u32 IopDmac::read(u32 addr, unsigned bytes) {
     }
 }
 
+void IopDmac::write_channel_reg(unsigned ch, unsigned reg, u32 value) {
+    switch (reg) {
+        case 0x0: madr_[ch] = value & dma::MADR_MASK; break;
+        case 0x4: bcr_[ch] = value; break;
+        case 0x8: {
+            const bool was_busy = (chcr_[ch] & dma::chcr::START) != 0;
+            chcr_[ch] = value;
+            LOG(iop_dma, "iop dmac ch%u CHCR <- %08x (MADR %08x BCR %08x)", ch, value, madr_[ch], bcr_[ch]);
+            if (!was_busy && (value & dma::chcr::START)) start_channel(ch);
+            if (was_busy && !(value & dma::chcr::START)) stop_channel(ch);
+            break;
+        }
+        default: tadr_[ch] = value & dma::TADR_MASK; break;
+    }
+}
+
 void IopDmac::write(u32 addr, unsigned bytes, u32 value) {
-    (void)bytes;
     const u32 a = addr & ~3u;
     unsigned ch = 0, reg = 0;
     if (channel_reg(a, ch, reg)) {
-        switch (reg) {
-            case 0x0: madr_[ch] = value & dma::MADR_MASK; break;
-            case 0x4: bcr_[ch] = value; break;
-            case 0x8: {
-                const bool was_busy = (chcr_[ch] & dma::chcr::START) != 0;
-                chcr_[ch] = value;
-                LOG(iop_dma, "iop dmac ch%u CHCR <- %08x (MADR %08x BCR %08x)", ch, value, madr_[ch], bcr_[ch]);
-                if (!was_busy && (value & dma::chcr::START)) start_channel(ch);
-                break;
-            }
-            default: tadr_[ch] = value & dma::TADR_MASK; break;
+        if (bytes < 4) {
+            // Narrow write: merge into the 32-bit register (libsd/libspu2
+            // write BCR as two halfwords, size at +4 and count at +6).
+            const u32 sh = 8u * (addr & 3u);
+            const u32 m = ((1u << (8u * bytes)) - 1u) << sh;
+            const u32 cur = reg == 0x0 ? madr_[ch] : reg == 0x4 ? bcr_[ch] : reg == 0x8 ? chcr_[ch] : tadr_[ch];
+            value = (cur & ~m) | ((value << sh) & m);
         }
+        write_channel_reg(ch, reg, value);
         return;
     }
     switch (a) {
@@ -275,12 +321,13 @@ void IopDmac::write(u32 addr, unsigned bytes, u32 value) {
 }
 
 void IopDmac::serialize(Stream& s) {
-    if (s.section_begin("IDMA", 1)) {
+    if (s.section_begin("IDMA", 2)) {
         s.array(madr_);
         s.array(bcr_);
         s.array(chcr_);
         s.array(tadr_);
         s.array(pending_words_);
+        s.array(stalled_);
         s.value(dpcr_);
         s.value(dpcr2_);
         s.value(dicr_);

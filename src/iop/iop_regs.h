@@ -855,8 +855,18 @@ constexpr u32 addr_reg(unsigned core, unsigned v, u32 r) {
 }
 }  // namespace voice
 
-/// Core registers, offsets from the core base. 24-bit voice masks: HI holds
-/// voices 16..23 in bits 7..0, LO holds voices 15..0.
+/// Core registers, offsets from the core base. 24-bit voice masks (PMON, NON,
+/// VMIX*, KON, KOFF, ENDX): the "_HI" register (lower address) holds voices
+/// 0..15 and "_LO" (address + 2) holds voices 16..23 in bits 7..0 - ps2sdk
+/// freesd.c ("HIgh is voices 0-15, LOw is 16-23"; InitVoices writes KON_HI
+/// 0xFFFF, KON_LO 0xFF) and libspu2 s_sk.c (0x1A0 = bits 15..0 of the voice
+/// mask). Addresses (TSA, IRQA, SSA, LSAX, NAX, ESA) are SPU RAM *halfword*
+/// addresses, HI = bits 19..16, LO = bits 15..0 (freesd writes TSA_LO =
+/// 0x5000 >> 1 for byte 0x5000; libspu2 _spu_FsetRXX: HI = byte >> 17, LO =
+/// byte >> 1). EEA holds only the upper bits: end = (EEA << 16) | 0xFFFF
+/// halfwords (freesd GetEEA). The reverb offsets (FB_SRC_A..MIX_DEST_B1) are
+/// halfword offsets from the work-area pointer (freesd SetEffectRegister:
+/// PSX 8-byte units << 2).
 namespace core {
 inline constexpr u32 PMON_HI = 0x180;    ///< pitch modulation on
 inline constexpr u32 PMON_LO = 0x182;
@@ -961,21 +971,55 @@ inline constexpr u32 PROTECT = 0x1F9007CC;
 ///   bit 0  core 0: start ADMA write / busy (no effect on core 1)
 ///   bit 1  core 1: start ADMA write / busy
 ///   bit 2  start ADMA read on this core (unknown behaviour)
-/// ADMA streams signed 16-bit stereo PCM into MEMIN (SPU2 RAM):
+/// ADMA streams signed 16-bit stereo PCM into MEMIN (SPU2 RAM, halfword
+/// addresses like every other SPU2 address):
 ///   core 0: L0 2000h-20FFh, L1 2100h-21FFh, R0 2200h-22FFh, R1 2300h-23FFh
 ///   core 1: L0 2400h-24FFh, L1 2500h-25FFh, R0 2600h-26FFh, R1 2700h-27FFh
-/// A full block is 1024 bytes: 512 left samples then 512 right, double-buffered.
+/// A full block is 1024 bytes: 512 bytes (256 samples) left then 512 bytes
+/// right, double-buffered; one block lasts 256 samples at 48 kHz.
 namespace adma {
 inline constexpr u32 START_CORE0 = 1u << 0;
 inline constexpr u32 START_CORE1 = 1u << 1;
 inline constexpr u32 READ = 1u << 2;
-inline constexpr u32 MEMIN_CORE0 = 0x2000;   ///< byte address in SPU2 RAM
+inline constexpr u32 MEMIN_CORE0 = 0x2000;   ///< halfword address in SPU2 RAM
 inline constexpr u32 MEMIN_CORE1 = 0x2400;
-inline constexpr u32 MEMIN_CORE_BYTES = 0x400;
-inline constexpr u32 MEMIN_HALF_BYTES = 0x100;  ///< one buffer of one channel
+inline constexpr u32 MEMIN_RIGHT = 0x200;    ///< right buffers, halfwords after the left ones
+inline constexpr u32 HALF_SAMPLES = 0x100;   ///< one buffer of one channel (256 samples, 0x200 bytes)
 inline constexpr u32 BLOCK_BYTES = 1024;
 constexpr u32 memin(unsigned core) { return core == 0 ? MEMIN_CORE0 : MEMIN_CORE1; }
 }  // namespace adma
+
+/// MMIX (core + 0x198) bits. Which pair of bits feeds which source is from
+/// the drivers: libspu2 AutoDMA sets 0xC0 when it starts sound-data input and
+/// clears 0xF0 on stop; freesd sets core 1 = 0xFFC (external input = core
+/// 0's output on) and core 0 = 0xFF0. Bit order within a pair (odd = left)
+/// is TODO(verify).
+namespace mmix {
+inline constexpr u32 EXT_WET_R = 1u << 0;   ///< external input (core 1: core 0 output) -> effect
+inline constexpr u32 EXT_WET_L = 1u << 1;
+inline constexpr u32 EXT_DRY_R = 1u << 2;   ///< external input -> dry output
+inline constexpr u32 EXT_DRY_L = 1u << 3;
+inline constexpr u32 IN_WET_R = 1u << 4;    ///< sound data input (MEMIN/ADMA) -> effect
+inline constexpr u32 IN_WET_L = 1u << 5;
+inline constexpr u32 IN_DRY_R = 1u << 6;    ///< sound data input -> dry output
+inline constexpr u32 IN_DRY_L = 1u << 7;
+inline constexpr u32 VOICE_WET_R = 1u << 8; ///< voices (VMIXEL/R) -> effect
+inline constexpr u32 VOICE_WET_L = 1u << 9;
+inline constexpr u32 VOICE_DRY_R = 1u << 10; ///< voices (VMIXL/R) -> dry output
+inline constexpr u32 VOICE_DRY_L = 1u << 11;
+}  // namespace mmix
+
+/// ATTR (core + 0x19A) bits, ps2sdk libsd-common.h SD_* names.
+namespace attr {
+inline constexpr u32 EX_INPUT = 1u << 0;
+inline constexpr u32 DMA_MASK = 3u << 4;     ///< 1 = PIO, 2 = DMA write, 3 = DMA read
+inline constexpr u32 IRQ_ENABLE = 1u << 6;
+inline constexpr u32 EFFECTS = 1u << 7;
+inline constexpr unsigned NOISE_SHIFT = 8;   ///< bits 13..8 noise clock
+inline constexpr u32 NOISE_MASK = 0x3Fu << NOISE_SHIFT;
+inline constexpr u32 MUTE = 1u << 14;
+inline constexpr u32 SPU2_ON = 1u << 15;
+}  // namespace attr
 
 /// IOP DMA channels feeding the cores: core 0 = channel 4 (0x1F8010C0),
 /// core 1 = channel 7 (0x1F801500); 1088 bytes apart. ps2sdk marks CHCR bit 9

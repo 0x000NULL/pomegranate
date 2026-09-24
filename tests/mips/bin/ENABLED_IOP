@@ -9,3 +9,5 @@ iop_threads.irx
 iop_intr.irx
 # lane R (M3): an LLE RPC server (parks in sceSifInitRpc when run alone)
 iop_rpc_server.irx
+# M6 (lane S): libsd plays a hand-made ADPCM block (NAX/ENDX/IRQ)
+iop_spu_voice.irx

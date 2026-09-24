@@ -1,0 +1,8 @@
+-- TEST BEGIN
+statx: 0
+nax: 2800 full 0
+nax: 2808 full 1
+nax: 2810 full 1
+endx: 1 nax 2800 lsax 2800 envx 0
+irqs: 1 attr 8000
+-- TEST END

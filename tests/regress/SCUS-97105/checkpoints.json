@@ -1,5 +1,5 @@
 { "image": "Fantavision (USA).iso",
   "checkpoints": [
-    { "frame": 300, "crc": "df71a6da", "note": "Sony Computer Entertainment America Presents card" },
+    { "frame": 300, "crc": "2cfc8163", "note": "Sony Computer Entertainment America Presents card" },
     { "frame": 600, "crc": "eea2a209", "note": "FMV mode, black (IPU output is M6)" }
   ] }
