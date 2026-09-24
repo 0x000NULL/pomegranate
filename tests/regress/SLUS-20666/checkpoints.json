@@ -2,6 +2,9 @@
   "image": "Disgaea - Hour of Darkness (USA).iso",
   "checkpoints": [
     { "frame": 490, "crc": "4ee65637", "note": "memory card not found dialog (Yes/No, cursor on No); first shown at 483 since M6 (padman talks to a real pad; was 480)" },
-    { "frame": 600, "crc": "4ee65637", "note": "same dialog, waiting for pad input (M6)" }
+    { "frame": 600, "crc": "4ee65637", "note": "same dialog, before the scripted Up + Cross (input.txt)" },
+    { "frame": 1680, "crc": "ba01af4d", "note": "title screen: Disgaea Hour of Darkness logo, moon and bats, Start/Continue/Settings menu (cursor on Continue)" },
+    { "frame": 2400, "crc": "f89e834b", "note": "new game narration over the Netherworld: 'His long reign came to an abrupt end...'" },
+    { "frame": 5550, "crc": "92d2763e", "note": "first 3D scene: Laharl's castle chamber, Etna beside his coffin, dialogue panel below" }
   ]
 }

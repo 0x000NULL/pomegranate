@@ -8,17 +8,18 @@
 #   make run1     target #1 for 600 frames (first picture at 480), frames every 60 to runs/run1/frames
 #   make run2     M5 game target (Fantavision) for 600 frames, frames every 60 to runs/run2/frames
 #   make regress  replay tests/regress/* and diff frame hashes
+#   make sweep    boot every ROM headless for 1800 frames -> runs/sweep/SUMMARY.md
 #   make mips     rebuild tests/mips/bin/* in the ps2dev container
 #   make image    (re)build the ps2emu-build docker image
 #   make win      Windows ps2emu.exe (mingw-w64 + SDL2 window) in the `win`
 #                 container -> runs/win/ (exe + SDL2.dll + libwinpthread-1.dll)
 
-.PHONY: all configure build check test info run1 run2 regress mips image clean shell win
+.PHONY: all configure build check test info run1 run2 regress sweep mips image clean shell win
 
 ifeq ($(PS2EMU_IN_CONTAINER),)
 # ---------------------------------------------------------------- host side
 COMPOSE := docker compose
-all build configure check test info run1 run2 regress clean:
+all build configure check test info run1 run2 regress sweep clean:
 	$(COMPOSE) run --rm build make $@
 mips:
 	$(COMPOSE) run --rm ps2dev make -C tests/mips
@@ -78,6 +79,12 @@ run2: build
 
 regress: build
 	$(PS2EMU) regress tests/regress --roms-dir roms
+
+# M6: boot every ROM headless (tools/sweep/sweep.py); runs/sweep/SUMMARY.md.
+SWEEP_FRAMES ?= 1800
+SWEEP_JOBS ?= 4
+sweep: build
+	python3 tools/sweep/sweep.py --ps2emu $(PS2EMU) --roms roms --out runs/sweep --frames $(SWEEP_FRAMES) --jobs $(SWEEP_JOBS) --dump-every 300
 
 clean:
 	rm -rf $(REL) $(CHK)

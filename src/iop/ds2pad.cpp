@@ -102,12 +102,22 @@ bool Ds2Pad::exchange(std::span<const u8> in, std::span<u8> out) {
             len = kConfigPayload;
             switch (cmd) {
                 case pad::CMD_SET_VREF_PARAM:
-                    // TODO(verify): reply content undocumented; padman only checks F3.
+                    // TODO(verify): reply content undocumented. ps2sdk padman
+                    // only checks F3; Sony's padman (Kingdom Hearts, Beyond
+                    // Good & Evil) retries until the reply has the config
+                    // commands' trailing 5Ah, like 41h/4Fh (M6).
+                    payload[2] = arg(4);
+                    payload[5] = pad::REPLY_ACK;
                     break;
                 case pad::CMD_QUERY_MASKED_MODE:
-                    payload[0] = static_cast<u8>(press_mask_);
-                    payload[1] = static_cast<u8>(press_mask_ >> 8);
-                    payload[2] = static_cast<u8>(press_mask_ >> 16);
+                    // The DS2's capability mask (all 18 buttons/sticks report
+                    // pressure/analog data: FF FF 03), not the 4Fh mask set so
+                    // far - Sony's padman reads it before any 4Fh to decide the
+                    // pad is a DUALSHOCK 2 (Kingdom Hearts, Beyond Good & Evil
+                    // refused a mask of 0). TODO(verify) the exact bytes.
+                    payload[0] = 0xFF;
+                    payload[1] = 0xFF;
+                    payload[2] = 0x03;
                     payload[5] = pad::REPLY_ACK;
                     break;
                 case pad::CMD_SET_MAIN_MODE:
