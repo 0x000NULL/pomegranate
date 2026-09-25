@@ -5,10 +5,13 @@
 #   make check    build release + check presets, run unit tests under ASan/UBSan
 #   make build    release build only
 #   make info     ps2emu info over roms/ -> runs/recon/, refresh roms/MANIFEST.md
-#   make run1     target #1 for 600 frames (first picture at 480), frames every 60 to runs/run1/frames
-#   make run2     M5 game target (Fantavision) for 600 frames, frames every 60 to runs/run2/frames
+#   make run ID=<serial> [FRAMES=1800] [RUNFLAGS=...]
+#                 one COMPAT row's ROM with its tests/regress/<id>/input.txt, --jit
+#                 --gs-threads 6 (RUNFLAGS=--plain for the interpreter) -> runs/run/<id>/
+#   make run1     target #1 (Disgaea) for 600 frames, frames every 60 to runs/run1/frames
+#   make run2     Fantavision (B1) for 600 frames, frames every 60 to runs/run2/frames
 #   make regress  replay tests/regress/* and diff frame hashes
-#   make sweep    boot every ROM headless for 1800 frames -> runs/sweep/SUMMARY.md
+#   make sweep    boot every ROM headless for 1800 frames -> runs/sweep/SUMMARY.md, COMPAT.md
 #   make ledger   recompute the determinism ledger hashes (M7: must stay identical)
 #   make bench    Disgaea 3D-scene / boot speed benchmark (M7)
 #   make mips     rebuild tests/mips/bin/* in the ps2dev container
@@ -16,13 +19,15 @@
 #   make win      Windows ps2emu.exe (mingw-w64 + SDL2 window) in the `win`
 #                 container -> runs/win/ (exe + SDL2.dll + libwinpthread-1.dll)
 
-.PHONY: all configure build check test info run1 run2 regress sweep ledger bench mips image clean shell win
+.PHONY: all configure build check test info run run1 run2 regress sweep ledger bench mips image clean shell win
 
 ifeq ($(PS2EMU_IN_CONTAINER),)
 # ---------------------------------------------------------------- host side
 COMPOSE := docker compose
 all build configure check test info run1 run2 regress sweep ledger bench clean:
 	$(COMPOSE) run --rm build make $@
+run:
+	$(COMPOSE) run --rm build make run ID="$(ID)" FRAMES="$(FRAMES)" RUNFLAGS="$(RUNFLAGS)"
 mips:
 	$(COMPOSE) run --rm ps2dev make -C tests/mips
 image:
@@ -65,6 +70,12 @@ info: build
 	mkdir -p runs/recon
 	$(PS2EMU) info --rank --json runs/recon --manifest roms/MANIFEST.md roms/*.chd roms/*.iso
 
+# Phase 2: any COMPAT row by serial (tools/sweep/run_id.py).
+FRAMES ?= 1800
+run: build
+	@test -n "$(ID)" || (echo "usage: make run ID=<serial> [FRAMES=N] [RUNFLAGS=...]" && exit 1)
+	python3 tools/sweep/run_id.py --ps2emu $(PS2EMU) --id $(ID) --frames $(or $(FRAMES),1800) $(RUNFLAGS)
+
 run1: build
 	@test -n "$(TARGET1)" || (echo "tests/regress/TARGET1 is empty - run make info and rank first" && exit 1)
 	mkdir -p runs/run1
@@ -93,6 +104,7 @@ SWEEP_FRAMES ?= 1800
 SWEEP_JOBS ?= 4
 sweep: build
 	python3 tools/sweep/sweep.py --ps2emu $(PS2EMU) --roms roms --out runs/sweep --frames $(SWEEP_FRAMES) --jobs $(SWEEP_JOBS) --dump-every 300
+	python3 tools/sweep/compat.py
 
 clean:
 	rm -rf $(REL) $(CHK)
