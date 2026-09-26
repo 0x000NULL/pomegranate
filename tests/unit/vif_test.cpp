@@ -324,7 +324,7 @@ TEST_CASE("VIF: DIRECT IMM 0 is 65536 quadwords; DIRECT on VIF0 is invalid") {
     g_counters.clear();
 }
 
-TEST_CASE("VIF: a DIRECT the GIF refuses stalls the VIF until the GIF takes it") {
+TEST_CASE("VIF: a DIRECT the GIF refuses stalls the VIF (the rest queues in the FIFO) until the GIF takes it") {
     Fix f;
     f.gif.write32(ps2::ee::gif::CTRL, ps2::ee::gif::ctrl::PSE);
     u128 empty{};
@@ -334,13 +334,16 @@ TEST_CASE("VIF: a DIRECT the GIF refuses stalls the VIF until the GIF takes it")
         return;
     }
     std::vector<u128> s{qw4(0, 0, 0, vc(VR::cmd::DIRECT, 0, 1)), empty, qw4(vc(VR::cmd::MARK, 0, 3), 0, 0, 0)};
-    CHECK(f.vif1.push(std::span<const u128>(s.data(), s.size())) == 1);
+    // M8: the VIFcode quadword is decoded, the two refused ones queue in the FIFO.
+    CHECK(f.vif1.push(std::span<const u128>(s.data(), s.size())) == 3);
     CHECK((f.r1(VR::STAT) & VR::stat::VGW) != 0);
     CHECK(vps(f.r1(VR::STAT)) == 1);
+    CHECK((f.r1(VR::STAT) & VR::stat::FQC_MASK) == (2u << VR::stat::FQC_SHIFT));
     f.gif.write32(ps2::ee::gif::CTRL, 0);
-    CHECK(f.vif1.push(std::span<const u128>(s.data() + 1, 2)) == 2);
+    f.vif1.gif_path_free();  // what the Machine's GIF hook does
     CHECK(f.r1(VR::MARK) == 3u);
     CHECK((f.r1(VR::STAT) & VR::stat::VGW) == 0);
+    CHECK((f.r1(VR::STAT) & VR::stat::FQC_MASK) == 0u);
 }
 
 TEST_CASE("VIF: the I bit raises INTC VIF1 after the command and stalls the next one until FBRST.STC") {
@@ -886,17 +889,18 @@ TEST_CASE("VIF: MSCAL waits for the VU (VEW, VPS 2, CODE), then sets TOP/ITOP an
     f.vu1.running_ = true;  // a program is running
     const std::vector<u128> s = pack({vc(VR::cmd::BASE, 0, 0x20), vc(VR::cmd::ITOP, 0, 5), vc(VR::cmd::MSCAL, 0, 4),
                                       vc(VR::cmd::MARK, 0, 1)});
-    CHECK(f.vif1.push(s) == 0);  // stopped at word 2
-    CHECK(f.r1(VR::STAT) == (VR::stat::VEW | 2u));
+    CHECK(f.vif1.push(s) == 1);  // stopped at word 2; M8: the quadword waits in the FIFO
+    CHECK(f.r1(VR::STAT) == (VR::stat::VEW | 2u | (1u << VR::stat::FQC_SHIFT)));
     CHECK(f.r1(VR::CODE) == vc(VR::cmd::MSCAL, 0, 4));
     CHECK(f.r1(VR::ITOP) == 0u);  // not executed yet
-    CHECK(f.vif1.push(s) == 0);   // the retry waits too
+    f.vif1.vu_ended();            // the VU still runs: nothing changes
     CHECK(f.r1(VR::MARK) == 0u);
+    CHECK((f.r1(VR::STAT) & VR::stat::VEW) != 0);
 
     f.vu1.running_ = false;  // the program ended
-    f.vif1.vu_ended();
+    f.vif1.vu_ended();       // decodes the FIFO
     CHECK((f.r1(VR::STAT) & VR::stat::VEW) == 0);
-    CHECK(f.vif1.push(s) == 1);
+    CHECK((f.r1(VR::STAT) & VR::stat::FQC_MASK) == 0u);
     CHECK(f.r1(VR::MARK) == 1u);
     CHECK(f.r1(VR::ITOP) == 5u);
     CHECK(f.r1(VR::TOP) == 0u);  // TOPS before the call
@@ -927,12 +931,12 @@ TEST_CASE("VIF: MPG and FLUSHE wait for the VU; MSCALF/FLUSH wait for PATH1, FLU
     // MPG while VU0 runs.
     f.vu0.running_ = true;
     const std::vector<u128> m = pack({vc(VR::cmd::MPG, 1, 0), 0, 0x11111111u, 0x22222222u, vc(VR::cmd::MARK, 0, 1), 0, 0, 0});
-    CHECK(f.vif0.push(m) == 0);
+    CHECK(f.vif0.push(m) == 2);  // M8: queued in the FIFO behind the wait
     CHECK((f.r0(VR::STAT) & (VR::stat::VEW | VR::stat::VPS_MASK)) == (VR::stat::VEW | 2u));
+    CHECK((f.r0(VR::STAT) & VR::stat::FQC_MASK) == (2u << VR::stat::FQC_SHIFT));
     CHECK(rd32(f.mem.vu0_micro, 0) == 0u);
     f.vu0.running_ = false;
     f.vif0.vu_ended();
-    CHECK(f.vif0.push(m) == 2);
     CHECK(rd32(f.mem.vu0_micro, 0) == 0x11111111u);
     CHECK(rd32(f.mem.vu0_micro, 1) == 0x22222222u);
     CHECK(f.r0(VR::MARK) == 1u);
@@ -940,11 +944,11 @@ TEST_CASE("VIF: MPG and FLUSHE wait for the VU; MSCALF/FLUSH wait for PATH1, FLU
     // FLUSHE while VU0 runs.
     f.vu0.running_ = true;
     const std::vector<u128> fe = pack({vc(VR::cmd::FLUSHE), vc(VR::cmd::MARK, 0, 2), 0, 0});
-    CHECK(f.vif0.push(fe) == 0);
+    CHECK(f.vif0.push(fe) == 1);
     CHECK((f.r0(VR::STAT) & VR::stat::VEW) != 0);
+    CHECK(f.r0(VR::MARK) == 1u);
     f.vu0.running_ = false;
     f.vif0.vu_ended();
-    CHECK(f.vif0.push(fe) == 1);
     CHECK(f.r0(VR::MARK) == 2u);
 
     // PATH1 mid-packet (a tag without EOP): FLUSH and MSCALF wait (VGW), FLUSHE does not.
@@ -953,25 +957,24 @@ TEST_CASE("VIF: MPG and FLUSHE wait for the VU; MSCALF/FLUSH wait for PATH1, FLU
     REQUIRE(f.gif.path_busy(1));
     CHECK(f.feed(f.vif1, {vc(VR::cmd::FLUSHE), vc(VR::cmd::MARK, 0, 3), 0, 0}) == 1);
     const std::vector<u128> fl = pack({vc(VR::cmd::FLUSH), vc(VR::cmd::MARK, 0, 4), 0, 0});
-    CHECK(f.vif1.push(fl) == 0);
+    CHECK(f.vif1.push(fl) == 1);
     constexpr u32 kWaitBits = VR::stat::VGW | VR::stat::VEW | VR::stat::VPS_MASK;
     CHECK((f.r1(VR::STAT) & kWaitBits) == (VR::stat::VGW | 2u));
     f.vif1.gif_path_free();  // still busy: nothing changes
     CHECK((f.r1(VR::STAT) & VR::stat::VGW) != 0);
+    CHECK(f.r1(VR::MARK) == 3u);
     REQUIRE(f.gif.push(1, std::span<const u128>(&close, 1)) == 1);
     f.vif1.gif_path_free();
     CHECK((f.r1(VR::STAT) & VR::stat::VGW) == 0);
-    CHECK(f.vif1.push(fl) == 1);
     CHECK(f.r1(VR::MARK) == 4u);
 
     REQUIRE(f.gif.push(1, std::span<const u128>(&open, 1)) == 1);
     put_end_prog(f.mem.vu1_micro, 0);
     const std::vector<u128> cf = pack({vc(VR::cmd::MSCALF, 0, 0), vc(VR::cmd::MARK, 0, 5), 0, 0});
-    CHECK(f.vif1.push(cf) == 0);
+    CHECK(f.vif1.push(cf) == 1);
     CHECK((f.r1(VR::STAT) & VR::stat::VGW) != 0);
     REQUIRE(f.gif.push(1, std::span<const u128>(&close, 1)) == 1);
     f.vif1.gif_path_free();
-    CHECK(f.vif1.push(cf) == 1);
     CHECK(f.r1(VR::MARK) == 5u);
     CHECK(f.vu1.run_to_idle());
 
@@ -980,14 +983,23 @@ TEST_CASE("VIF: MPG and FLUSHE wait for the VU; MSCALF/FLUSH wait for PATH1, FLU
     CHECK(f.feed(f.vif1, {vc(VR::cmd::FLUSH), vc(VR::cmd::MARK, 0, 6), 0, 0}) == 1);
     CHECK(f.r1(VR::MARK) == 6u);
     const std::vector<u128> fa = pack({vc(VR::cmd::FLUSHA), vc(VR::cmd::MARK, 0, 7), 0, 0});
-    CHECK(f.vif1.push(fa) == 0);
+    CHECK(f.vif1.push(fa) == 1);
     CHECK((f.r1(VR::STAT) & kWaitBits) == (VR::stat::VGW | 2u));
     CHECK(f.r1(VR::CODE) == vc(VR::cmd::FLUSHA));
     REQUIRE(f.gif.push(3, std::span<const u128>(&close, 1)) == 1);
     f.vif1.gif_path_free();
-    CHECK(f.vif1.push(fa) == 1);
     CHECK(f.r1(VR::MARK) == 7u);
     CHECK((f.r1(VR::STAT) & kWaitBits) == 0);
+
+    // M8: FLUSHA does not wait for a masked PATH3 between packets, even with
+    // data queued in the PATH3 FIFO (ps2tek: "no pending transfer request").
+    f.gif.set_path3_vif_mask(true);
+    REQUIRE(f.gif.path3_sink().push(std::span<const u128>(&close, 1)) == 1);
+    REQUIRE(f.gif.fifo_count() == 1u);
+    CHECK(f.feed(f.vif1, {vc(VR::cmd::FLUSHA), vc(VR::cmd::MARK, 0, 8), 0, 0}) == 1);
+    CHECK(f.r1(VR::MARK) == 8u);
+    f.gif.set_path3_vif_mask(false);
+    CHECK(f.gif.fifo_count() == 0u);
 }
 
 TEST_CASE("VIF: DIRECTHL waits while a PATH3 IMAGE transfer is active, then goes to PATH2") {
@@ -999,20 +1011,19 @@ TEST_CASE("VIF: DIRECTHL waits while a PATH3 IMAGE transfer is active, then goes
     REQUIRE(f.gif.path3_image_active());
     u128 empty = gif_tag(0, true, 0);
     const std::vector<u128> s{qw4(0, 0, 0, vc(VR::cmd::DIRECTHL, 0, 1)), empty, qw4(vc(VR::cmd::MARK, 0, 8), 0, 0, 0)};
-    CHECK(f.vif1.push(std::span<const u128>(s.data(), s.size())) == 0);
-    CHECK(f.r1(VR::STAT) == (VR::stat::VGW | 2u));
+    CHECK(f.vif1.push(std::span<const u128>(s.data(), s.size())) == 3);  // M8: queued behind the wait
+    CHECK(f.r1(VR::STAT) == (VR::stat::VGW | 2u | (3u << VR::stat::FQC_SHIFT)));
     CHECK(f.r1(VR::CODE) == vc(VR::cmd::DIRECTHL, 0, 1));
     const std::vector<u128> rest(3);
     REQUIRE(f.gif.push(3, std::span<const u128>(rest.data(), rest.size())) == 3);
     REQUIRE(!f.gif.path3_image_active());
     f.vif1.gif_path_free();
-    CHECK(f.vif1.push(std::span<const u128>(s.data(), s.size())) == 3);
     CHECK(f.r1(VR::MARK) == 8u);
     CHECK(f.r1(VR::STAT) == VR::stat::MRK);
     CHECK(f.gif.idle());
 }
 
-TEST_CASE("VIF: vu_ended kicks the DMAC so a transfer stalled on MSCAL resumes at once") {
+TEST_CASE("VIF: a transfer behind MSCAL fills the FIFO, stalls with STR set when it is full, and vu_ended resumes it at once") {
     VuFix f;
     Scheduler sched;
     IopMemory iop;
@@ -1026,18 +1037,28 @@ TEST_CASE("VIF: vu_ended kicks the DMAC so a transfer stalled on MSCAL resumes a
     f.vif1.set_dmac(&dmac);
     put_end_prog(f.mem.vu1_micro, 0);
     f.vu1.running_ = true;
+    // MSCAL + MARK 9, then 17 quadwords of NOPs, the last one a MARK 10.
     const u128 d = qw4(vc(VR::cmd::MSCAL, 0, 0), vc(VR::cmd::MARK, 0, 9), 0, 0);
     std::memcpy(f.mem.ram + 0x2000, &d, 16);
+    const u128 last = qw4(vc(VR::cmd::MARK, 0, 10), 0, 0, 0);
+    std::memcpy(f.mem.ram + 0x2000 + 17 * 16, &last, 16);
     dmac.write32(dmac::VIF1_BASE + dmac::MADR, 0x2000);
-    dmac.write32(dmac::VIF1_BASE + dmac::QWC, 1);
+    dmac.write32(dmac::VIF1_BASE + dmac::QWC, 18);
     dmac.write32(dmac::VIF1_BASE + dmac::CHCR, dmac::chcr::STR | dmac::chcr::DIR | dmac::chcr::MOD_NORMAL);
     run_to(sched, 1000);
+    // The FIFO (16 quadwords) is full, the DMAC stalls with 2 left.
     CHECK((dmac.chcr(dmac::CH_VIF1) & dmac::chcr::STR) != 0);
+    CHECK(dmac.qwc(dmac::CH_VIF1) == 2u);
+    CHECK(dmac.madr(dmac::CH_VIF1) == 0x2000u + 16u * 16u);
     CHECK((f.r1(VR::STAT) & VR::stat::VEW) != 0);
+    CHECK((f.r1(VR::STAT) & VR::stat::FQC_MASK) == (16u << VR::stat::FQC_SHIFT));
+    CHECK(f.r1(VR::MARK) == 0u);
     f.vu1.running_ = false;
     f.vif1.vu_ended();
-    run_to(sched, 1000 + 16);  // well inside the 128-cycle stall poll
-    CHECK(f.r1(VR::MARK) == 9u);
+    CHECK(f.r1(VR::MARK) == 9u);  // the FIFO decodes at once
+    run_to(sched, 1000 + 16);     // the kick retries well inside the 128-cycle stall poll
+    CHECK(f.r1(VR::MARK) == 10u);
     CHECK((dmac.chcr(dmac::CH_VIF1) & dmac::chcr::STR) == 0);
+    CHECK((f.r1(VR::STAT) & VR::stat::FQC_MASK) == 0u);
     CHECK(f.vu1.run_to_idle());
 }

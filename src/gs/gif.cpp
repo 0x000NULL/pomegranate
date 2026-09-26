@@ -12,6 +12,8 @@
 // consumed data last, and is what TAG0-3 / CNT read back.
 #include "gs/gif.h"
 
+#include <algorithm>
+
 #include "common/counters.h"
 #include "common/log.h"
 #include "common/savestate.h"
@@ -44,16 +46,46 @@ void Gif::reset() {
     ctrl_ = mode_ = 0;
     vif_m3p_ = false;
     notify_mask_ = 0;
+    for (u128& q : fifo_) q = u128{};
+    fifo_n_ = 0;
 }
 
-size_t Gif::push(unsigned path, std::span<const u128> qw) {
+size_t Gif::push_counted(unsigned path, std::span<const u128> qw) {
     const u64 before = gs_.prims_drawn();
     ++push_depth_;
     const size_t n = push_packets(path, qw);
     --push_depth_;
     if (path < 4) prims_path_[path] += gs_.prims_drawn() - before;
+    return n;
+}
+
+size_t Gif::push(unsigned path, std::span<const u128> qw) {
+    const size_t n = push_counted(path, qw);
     flush_notify();
     return n;
+}
+
+// --- M8: the PATH3 FIFO (gif.h) ------------------------------------------------
+
+void Gif::drain_fifo() {
+    if (fifo_n_ == 0) return;
+    const size_t k = push_counted(3, std::span<const u128>(fifo_, fifo_n_));
+    for (u32 j = static_cast<u32>(k); j < fifo_n_; ++j) fifo_[j - k] = fifo_[j];
+    fifo_n_ -= static_cast<u32>(k);
+    if (fifo_n_ != 0) path_[3].waiting = true;  // still refused: P3Q, notified at the next release
+}
+
+size_t Gif::path3_in(std::span<const u128> qw) {
+    ++push_depth_;  // notifications wait for the end of this call
+    drain_fifo();
+    size_t n = 0;
+    if (fifo_n_ == 0) n = push_counted(3, qw);
+    const size_t take = std::min<size_t>(qw.size() - n, kFifoQw - fifo_n_);
+    for (size_t k = 0; k < take; ++k) fifo_[fifo_n_++] = qw[n + k];
+    if (fifo_n_ != 0) path_[3].waiting = true;
+    --push_depth_;
+    flush_notify();
+    return n + take;
 }
 
 // --- M5: deferred "path free" notifications -----------------------------------
@@ -85,13 +117,16 @@ void Gif::flush_notify() {
         unsigned q = 1;
         while (!(notify_mask_ & (1u << q))) ++q;  // PATH1 > PATH2 > PATH3
         notify_mask_ = static_cast<u8>(notify_mask_ & ~(1u << q));
+        if (q == 3) drain_fifo();  // M8: the FIFO goes first; the hook then refills it
         notify_free(q);
     }
     notify_mask_ = 0;
     flushing_ = false;
 }
 
-bool Gif::path_busy(unsigned path) const { return path >= 1 && path <= 3 && (owner_ == path || path_[path].in_packet); }
+bool Gif::path_busy(unsigned path) const {
+    return path >= 1 && path <= 3 && (owner_ == path || path_[path].in_packet || (path == 3 && fifo_n_ != 0));
+}
 
 bool Gif::path3_image_active() const {
     const PathState& p = path_[3];
@@ -254,7 +289,15 @@ void Gif::set_path3_vif_mask(bool masked) {
     }
 }
 
-bool Gif::idle() const { return owner_ == 0 && !path_[1].waiting && !path_[2].waiting && !path_[3].waiting; }
+bool Gif::idle() const {
+    // M8: a masked PATH3 between packets is no pending transfer request even
+    // with data queued in its FIFO (ps2tek VIF FLUSHA: "no pending transfer
+    // request for PATH3"; Persona 3/4, Max Payne 2 and Tales of the Abyss fill
+    // the FIFO under MSKPATH3 and then send a VIF1 FLUSHA before the unmask).
+    const bool p3_held = path3_masked() && !path_[3].in_packet;
+    const bool p3_pending = !p3_held && (fifo_n_ != 0 || path_[3].waiting);
+    return owner_ == 0 && !path_[1].waiting && !path_[2].waiting && !p3_pending;
+}
 
 u32 Gif::read32(u32 addr) {
     const PathState& last = path_[0];
@@ -269,7 +312,8 @@ u32 Gif::read32(u32 addr) {
             if (path_[2].waiting) v |= GI::stat::P2Q;
             if (path_[1].waiting) v |= GI::stat::P1Q;
             if (owner_ != 0) v |= GI::stat::OPH | (owner_ << GI::stat::APATH_SHIFT);
-            return v;  // FQC 0: transfers are consumed synchronously
+            v |= (fifo_n_ << GI::stat::FQC_SHIFT) & GI::stat::FQC_MASK;  // M8: PATH3 FIFO occupancy
+            return v;
         }
         // TODO(verify): ps2tek documents TAG0-3/CNT as readable only while
         // paused (and P3CNT/P3TAG while PATH3 is interrupted); they always
@@ -300,6 +344,7 @@ void Gif::write32(u32 addr, u32 value) {
                     if (path_[q].waiting) wake = static_cast<u8>(wake | (1u << q));
                 for (PathState& p : path_) p = PathState{};
                 owner_ = 0;
+                fifo_n_ = 0;  // TODO(verify): RST empties the PATH3 FIFO
             }
             ctrl_ = value & GI::ctrl::PSE;
             if (was_paused && !(ctrl_ & GI::ctrl::PSE)) queue_waiters();
@@ -331,8 +376,8 @@ void Gif::write32(u32 addr, u32 value) {
 
 void Gif::write128(u32 addr, const u128& v) {
     if ((addr & ~0xFu) == GI::FIFO) {
-        if (push(3, std::span<const u128>(&v, 1)) == 0) {
-            LOG_ONCE(gif, "GIF FIFO write refused (GIF busy / paused / PATH3 masked): quadword dropped");
+        if (path3_in(std::span<const u128>(&v, 1)) == 0) {
+            LOG_ONCE(gif, "GIF FIFO write with the PATH3 FIFO full: quadword dropped");
             g_counters.bump(Cat::gs_reg, 0x2001u, "gif: FIFO write dropped");
         }
         return;
@@ -341,7 +386,7 @@ void Gif::write128(u32 addr, const u128& v) {
 }
 
 void Gif::serialize(Stream& s) {
-    if (!s.section_begin("GIF ", 2)) return;
+    if (!s.section_begin("GIF ", 3)) return;
     for (PathState& p : path_) {
         u8 f = static_cast<u8>((p.in_packet ? 1 : 0) | (p.tag_pending ? 2 : 0) | (p.reglist_half ? 4 : 0) |
                                (p.waiting ? 8 : 0));
@@ -365,6 +410,13 @@ void Gif::serialize(Stream& s) {
     u8 m = vif_m3p_ ? 1 : 0;
     s.value(m);
     s.value(notify_mask_);  // empty between pushes; saved so a load can never lose a wakeup
+    // v3 (M8): the PATH3 FIFO.
+    s.value(fifo_n_);
+    for (u128& q : fifo_) s.quad(q);
+    if (s.loading() && fifo_n_ > kFifoQw) {
+        s.fail("gif: bad FIFO count");
+        fifo_n_ = 0;
+    }
     if (s.loading()) {
         notify_mask_ &= 0xEu;
         vif_m3p_ = m != 0;

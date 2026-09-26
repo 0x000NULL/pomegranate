@@ -636,3 +636,78 @@ TEST_CASE("GIF: save state v2 round trip keeps waiting paths notifiable") {
     CHECK(g.calls[0] == 2);
     CHECK(g.gs.regs().r[R::TEXA] == 9);
 }
+
+// --- M8 (lane T): the PATH3 FIFO ---------------------------------------------------
+
+namespace {
+std::vector<u128> texa_run(u32 n) {  // one PACKED A+D packet: n TEXA writes 1..n
+    std::vector<u128> v = {tag(n, true, GT::FLG_PACKED, 1, 0xE)};
+    for (u32 i = 1; i <= n; ++i) v.push_back(qd(i, R::TEXA));
+    return v;
+}
+u32 fqc(u32 stat) { return (stat & GI::stat::FQC_MASK) >> GI::stat::FQC_SHIFT; }
+}  // namespace
+
+TEST_CASE("GIF FIFO: PATH3 input queues up to 16 quadwords while masked (FQC, P3Q); the lift drains it before the hook") {
+    HookFix f;
+    f.gif.set_path3_vif_mask(true);
+    const std::vector<u128> pk = texa_run(19);
+    CHECK(f.gif.path3_in(pk) == 16u);
+    CHECK(fqc(f.stat()) == 16u);
+    CHECK((f.stat() & GI::stat::P3Q) != 0);
+    CHECK(f.gs.regs().r[R::TEXA] == 0u);
+    CHECK(f.gif.path3_in(std::span<const u128>(pk).subspan(16)) == 0u);  // full
+    CHECK(f.calls.empty());
+    f.retry[3] = std::vector<u128>(pk.begin() + 16, pk.end());  // the DMAC's refill
+    f.gif.set_path3_vif_mask(false);
+    REQUIRE(f.calls.size() == 1u);
+    CHECK(f.calls[0] == 3u);
+    CHECK(f.accepted[3] == 4u);
+    CHECK(f.gs.regs().r[R::TEXA] == 19u);
+    CHECK(fqc(f.stat()) == 0u);
+    CHECK(f.stat() == 0u);
+}
+
+TEST_CASE("GIF FIFO: PATH3 data queues behind another path's packet and drains at its EOP, in order") {
+    HookFix f;
+    CHECK(f.push(2, {tag(1, true, GT::FLG_PACKED, 1, 0xE)}) == 1);  // PATH2 owns the GIF
+    CHECK(f.gif.path3_in(texa_run(2)) == 3u);
+    CHECK(fqc(f.stat()) == 3u);
+    CHECK(f.gif.path_busy(3));
+    CHECK_FALSE(f.gif.idle());
+    // More PATH3 input goes behind the queue, never around it.
+    CHECK(f.gif.path3_in(texa_run(1)) == 2u);
+    CHECK(fqc(f.stat()) == 5u);
+    CHECK(f.push(2, {qd(0x77, R::FOGCOL)}) == 1);  // PATH2's EOP
+    CHECK(f.gs.regs().r[R::FOGCOL] == 0x77u);
+    CHECK(f.gs.regs().r[R::TEXA] == 1u);  // the second packet (TEXA 1) ran last
+    CHECK(fqc(f.stat()) == 0u);
+    CHECK(f.gif.idle());
+}
+
+TEST_CASE("GIF FIFO: register writes queue while masked, are dropped only when full; RST empties it; save/load keeps it") {
+    Fix f;
+    g_counters.clear();
+    f.gif.set_path3_vif_mask(true);
+    const std::vector<u128> pk = texa_run(16);  // 17 quadwords
+    for (const u128& q : pk) f.gif.write128(GI::FIFO, q);
+    CHECK(fqc(f.stat()) == 16u);
+    CHECK(g_counters.get(Cat::gs_reg, 0x2001u) == 1u);  // the 17th was dropped
+
+    MemoryStream out;
+    f.gif.serialize(out);
+    REQUIRE(out.ok());
+    Fix g;
+    MemoryStream in(out.data());
+    g.gif.serialize(in);
+    REQUIRE(in.ok());
+    CHECK(fqc(g.stat()) == 16u);
+    g.gif.set_path3_vif_mask(false);
+    CHECK(g.gs.regs().r[R::TEXA] == 15u);
+    CHECK(fqc(g.stat()) == 0u);
+
+    f.gif.write32(GI::CTRL, GI::ctrl::RST);
+    CHECK(fqc(f.stat()) == 0u);
+    f.gif.set_path3_vif_mask(false);
+    CHECK(f.gs.regs().r[R::TEXA] == 0u);
+}

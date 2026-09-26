@@ -6,16 +6,13 @@
 // sif::Sif directly, DECISIONS.md "M3 interface amendments"); every other
 // channel (MDEC in/out, SIF2, CDVD, PIO, OTC, DEV9) also has none at M3.
 //
-// Engine shape: one scheduler event per started channel
-// (EventKind::IopDmaStep, param = channel number), fired after a duration
-// proportional to the word count (see kCyclesPerWord below - TODO(verify):
+// Engine shape (M8, iop_dmac.h "M8 progress model"): scheduler steps
+// (EventKind::IopDmaStep, param = channel number) of one burst, one slice
+// block or one chain tag each, lasting words * kCyclesPerWord (TODO(verify):
 // no cycle-accurate IOP DMA rate is documented by any allowed source, this
-// is a plausible placeholder, not a hardware-measured number). The whole
-// block moves in one shot when the event fires (no per-slice bus
-// arbitration modelled): burst mode moves BCR's word count, slice mode
-// moves count*size; linked-list/chain mode (only meaningful for SIF0/1's
-// tag lists, which have no port here, and the task's scope excludes chain
-// mode for ch4/7) is STUB-counted and treated as a single best-effort block.
+// is a plausible placeholder, not a hardware-measured number). Slice blocks
+// advance MADR / BCR.count as they go; the device port's data call happens
+// at the end of the last block (or of each chain tag).
 //
 // DICR/DICR2 (ps2tek): FLAG bits are write-1-to-clear; a channel's flag is
 // only ever latched if its MASK bit is enabled at completion time ("INTRMAN
@@ -65,7 +62,8 @@ void IopDmac::bind(Scheduler& sched) {
 void IopDmac::reset() {
     for (unsigned c = 0; c < kChannels; ++c) {
         madr_[c] = bcr_[c] = chcr_[c] = tadr_[c] = pending_words_[c] = 0;
-        stalled_[c] = 0;
+        xfer_madr_[c] = blocks_left_[c] = 0;
+        stalled_[c] = wait_enable_[c] = tag_end_[c] = tag_irq_[c] = 0;
         sched_->cancel(step_[c]);
         step_[c] = EventId{};
     }
@@ -118,62 +116,119 @@ void IopDmac::write_dicr2(u32 v) {
     recompute();
 }
 
-void IopDmac::complete_channel(unsigned ch) {
-    chcr_[ch] &= ~dma::chcr::START;
+void IopDmac::latch_flag(unsigned ch) {
+    // ps2tek / psx-spx: a flag is only raised if its mask bit is enabled.
     if (ch < 7) {
         if (dicr_ & dma::dicr::mask_bit(ch)) dicr_ |= dma::dicr::flag_bit(ch);
     } else {
         if (dicr2_ & dma::dicr2::mask_bit(ch)) dicr2_ |= dma::dicr2::flag_bit(ch);
     }
+}
+
+void IopDmac::complete_channel(unsigned ch) {
+    chcr_[ch] &= ~dma::chcr::START;
+    pending_words_[ch] = 0;
+    blocks_left_[ch] = 0;
+    stalled_[ch] = 0;
+    wait_enable_[ch] = 0;
+    latch_flag(ch);
     if (ports_[ch]) ports_[ch]->dma_done();
     LOG(iop_dma, "iop dmac ch%u complete (dicr %08x dicr2 %08x)", ch, dicr_, dicr2_);
     recompute();
 }
 
-// --- transfer engine -------------------------------------------------------------
+// --- transfer engine (iop_dmac.h "M8 progress model") ----------------------------
 
 void IopDmac::start_channel(unsigned ch) {
     if (!channel_enabled(ch)) {
-        // TODO(verify): DPCR/DMACEN are not re-polled once a channel is
-        // already started, so a channel enabled after the fact never
-        // resumes here. No ps2sdk driver is expected to rely on that order.
-        STUB("iop.dmac", "channel start with DPCR/DMACEN disabled");
+        // START stays set; the transfer begins when DPCR/DPCR2/DMACEN enable
+        // the channel (retry_waiting). TODO(verify): hardware keeps the
+        // request pending across the enable.
+        wait_enable_[ch] = 1;
+        LOG(iop_dma, "iop dmac ch%u started while disabled: waits for the enable", ch);
         return;
     }
-    IopDmaPort* port = ports_[ch];
-    if (!port) {
-        STUB("iop.dmac", "channel start with no attached device port");
-        complete_channel(ch);
-        return;
-    }
-    u32 words;
-    switch (dma::chcr_mode(chcr_[ch])) {
-        case 0: words = dma::bcr::size_words(bcr_[ch]); break;  // burst
-        case 1: {                                                // slice: count * size
-            u32 count = dma::bcr::count(bcr_[ch]);
-            if (count == 0) count = 1;
-            words = dma::bcr::size_words(bcr_[ch]) * count;
-            break;
+    begin_transfer(ch);
+}
+
+void IopDmac::retry_waiting() {
+    for (unsigned ch = 0; ch < kChannels; ++ch)
+        if (wait_enable_[ch] && (chcr_[ch] & dma::chcr::START) && channel_enabled(ch)) {
+            wait_enable_[ch] = 0;
+            begin_transfer(ch);
         }
-        default:  // linked-list / chain: not modelled for the ported channels
-            STUB("iop.dmac", "linked-list/chain DMA mode not modelled");
-            words = dma::bcr::size_words(bcr_[ch]);
-            break;
-    }
+}
+
+void IopDmac::read_tag(unsigned ch) {
+    const u32 a = tadr_[ch] & dma::TADR_MASK;
+    u32 w0 = 0, w1 = 0;
+    std::memcpy(&w0, mem_.ram + (a & mem::RAM_MASK), 4);
+    std::memcpy(&w1, mem_.ram + ((a + 4u) & mem::RAM_MASK), 4);
+    const bool payload = (chcr_[ch] & dma::chcr::CHOP) != 0;
+    if (payload && ports_[ch]) STUB("iop.dmac", "chain tag payload words (CHCR.8) not sent to the device");
+    tadr_[ch] = (a + (payload ? dma::tag::SIZE_BYTES_WITH_PAYLOAD : dma::tag::SIZE_BYTES)) & dma::TADR_MASK;
+    xfer_madr_[ch] = w0 & dma::tag::ADDR_MASK;
+    madr_[ch] = xfer_madr_[ch];
+    u32 words = w1 & dma::tag::SIZE_MASK;
     if (static_cast<u64>(words) * 4u > kMaxTransferBytes) {
         STUB("iop.dmac", "transfer size clamped to one IOP RAM");
         words = kMaxTransferBytes / 4u;
     }
     pending_words_[ch] = words;
+    tag_end_[ch] = (w0 & dma::tag::END) ? 1 : 0;
+    tag_irq_[ch] = (w0 & dma::tag::IRQ) ? 1 : 0;
+    blocks_left_[ch] = 1;
+    LOG(iop_dma, "iop dmac ch%u tag %08x %08x (TADR now %08x)", ch, w0, w1, tadr_[ch]);
+}
+
+void IopDmac::begin_transfer(unsigned ch) {
+    if (!ports_[ch]) STUB("iop.dmac", "channel with no attached device port: paced, data discarded");
     stalled_[ch] = 0;
+    tag_end_[ch] = tag_irq_[ch] = 0;
     sched_->cancel(step_[ch]);
-    step_[ch] = sched_->schedule_in(EventKind::IopDmaStep, static_cast<Cycles>(words) * kCyclesPerWord, ch);
+    step_[ch] = EventId{};
+    const u32 mode = dma::chcr_mode(chcr_[ch]);
+    u32 step_words = 0;
+    if (mode == 1) {  // slice: count blocks of size words
+        u32 size = dma::bcr::size_words(bcr_[ch]);
+        u32 count = dma::bcr::count(bcr_[ch]);
+        if (count == 0) count = 1;  // TODO(verify): psx-spx reads BA 0 as 0x10000 blocks
+        if (static_cast<u64>(size) * count * 4u > kMaxTransferBytes) {
+            STUB("iop.dmac", "transfer size clamped to one IOP RAM");
+            size = std::min<u32>(size, kMaxTransferBytes / 4u);
+            count = std::max<u32>(1u, (kMaxTransferBytes / 4u) / size);
+        }
+        blocks_left_[ch] = count;
+        pending_words_[ch] = size * count;
+        xfer_madr_[ch] = madr_[ch];
+        step_words = size;
+    } else if (mode == 3) {  // chain: tags from TADR
+        read_tag(ch);
+        step_words = pending_words_[ch];
+    } else {  // burst (all at once); linked-list is not modelled
+        if (mode == 2) STUB("iop.dmac", "linked-list DMA mode not modelled: one BCR block");
+        u32 words = dma::bcr::size_words(bcr_[ch]);
+        if (static_cast<u64>(words) * 4u > kMaxTransferBytes) {
+            STUB("iop.dmac", "transfer size clamped to one IOP RAM");
+            words = kMaxTransferBytes / 4u;
+        }
+        blocks_left_[ch] = 1;
+        pending_words_[ch] = words;
+        xfer_madr_[ch] = madr_[ch];
+        step_words = words;
+    }
+    step_at(ch, sched_->now() + static_cast<Cycles>(std::max<u32>(step_words, 1u)) * kCyclesPerWord);
+}
+
+void IopDmac::step_at(unsigned ch, Cycles at) {
+    step_time_[ch] = at;
+    step_[ch] = sched_->schedule(EventKind::IopDmaStep, at, ch);
 }
 
 void IopDmac::schedule_step(unsigned ch) {
     const u32 words = std::min(pending_words_[ch], kKickWords);
     sched_->cancel(step_[ch]);
-    step_[ch] = sched_->schedule_in(EventKind::IopDmaStep, static_cast<Cycles>(words) * kCyclesPerWord, ch);
+    step_at(ch, sched_->now() + static_cast<Cycles>(std::max<u32>(words, 1u)) * kCyclesPerWord);
 }
 
 void IopDmac::kick(unsigned ch) {
@@ -186,49 +241,95 @@ void IopDmac::stop_channel(unsigned ch) {
     sched_->cancel(step_[ch]);
     step_[ch] = EventId{};
     pending_words_[ch] = 0;
+    blocks_left_[ch] = 0;
     stalled_[ch] = 0;
+    wait_enable_[ch] = 0;
     LOG(iop_dma, "iop dmac ch%u stopped by CHCR write (MADR %08x)", ch, madr_[ch]);
 }
 
 void IopDmac::do_transfer(unsigned ch) {
+    step_[ch] = EventId{};
+    if (!(chcr_[ch] & dma::chcr::START)) return;
+    const u32 mode = dma::chcr_mode(chcr_[ch]);
+    const bool dec = (chcr_[ch] & dma::chcr::STEP) != 0;  // MADR step -4 instead of +4
+    const u32 step = dec ? static_cast<u32>(0u - 4u) : 4u;
+
+    if (mode == 1 && blocks_left_[ch] > 1) {
+        // A slice block that is not the last: the registers progress (psx-spx).
+        const u32 size = dma::bcr::size_words(bcr_[ch]);
+        madr_[ch] = (madr_[ch] + step * size) & dma::MADR_MASK;
+        const u32 count = dma::bcr::count(bcr_[ch]);
+        bcr_[ch] = (bcr_[ch] & dma::bcr::SIZE_MASK) | ((count ? count - 1u : 0u) << dma::bcr::COUNT_SHIFT);
+        --blocks_left_[ch];
+        if (ch < 7 && (dicr_ & (1u << ch))) {  // DICR bits 0-6: an interrupt per slice
+            latch_flag(ch);
+            recompute();
+        }
+        // Timed from this step's own due time, not the dispatch time, so a
+        // slice transfer's blocks never drift with the slice length.
+        step_at(ch, step_time_[ch] + static_cast<Cycles>(size) * kCyclesPerWord);
+        return;
+    }
+
+    // The data call: pending_words_ words at xfer_madr_ (the whole transfer,
+    // or the current tag's block).
     const u32 words = pending_words_[ch];
     const u32 bytes = words * 4u;
     const bool from_ram = (chcr_[ch] & dma::chcr::DIR) != 0;  // 1 = memory -> device
-    const bool dec = (chcr_[ch] & dma::chcr::STEP) != 0;      // MADR step -4 instead of +4
-    const u32 step = dec ? static_cast<u32>(0u - 4u) : 4u;
     IopDmaPort* port = ports_[ch];
-    const u32 base = madr_[ch] & dma::MADR_MASK;
-
-    if (from_ram) {
-        std::vector<u8> buf(bytes);
-        u32 a = base;
-        for (u32 i = 0; i < words; ++i) {
-            std::memcpy(&buf[i * 4u], mem_.ram + (a & mem::RAM_MASK), 4);
-            a += step;
-        }
-        // Flow control: a port that takes less than offered leaves the
-        // channel busy and stalled until it calls kick().
-        const u32 accepted_words = std::min(port->dma_to_device(buf.data(), bytes), bytes) / 4u;
-        if (accepted_words < words) {
-            madr_[ch] = (base + step * accepted_words) & dma::MADR_MASK;
-            pending_words_[ch] = words - accepted_words;
-            stalled_[ch] = 1;
-            step_[ch] = EventId{};
-            return;
-        }
-    } else {
-        std::vector<u8> buf(bytes, 0);
-        const u32 produced = std::min(port->dma_from_device(buf.data(), bytes), bytes);
-        const u32 produced_words = produced / 4u;
-        u32 a = base;
-        for (u32 i = 0; i < produced_words; ++i) {
-            std::memcpy(mem_.ram + (a & mem::RAM_MASK), &buf[i * 4u], 4);
-            a += step;
+    const u32 base = xfer_madr_[ch] & dma::MADR_MASK;
+    if (port && words != 0) {
+        if (from_ram) {
+            std::vector<u8> buf(bytes);
+            u32 a = base;
+            for (u32 i = 0; i < words; ++i) {
+                std::memcpy(&buf[i * 4u], mem_.ram + (a & mem::RAM_MASK), 4);
+                a += step;
+            }
+            // Flow control: a port that takes less than offered leaves the
+            // channel busy and stalled until it calls kick().
+            const u32 accepted_words = std::min(port->dma_to_device(buf.data(), bytes), bytes) / 4u;
+            if (accepted_words < words) {
+                xfer_madr_[ch] = (base + step * accepted_words) & dma::MADR_MASK;
+                madr_[ch] = xfer_madr_[ch];
+                pending_words_[ch] = words - accepted_words;
+                stalled_[ch] = 1;
+                return;
+            }
+        } else {
+            std::vector<u8> buf(bytes, 0);
+            const u32 produced = std::min(port->dma_from_device(buf.data(), bytes), bytes);
+            const u32 produced_words = produced / 4u;
+            u32 a = base;
+            for (u32 i = 0; i < produced_words; ++i) {
+                std::memcpy(mem_.ram + (a & mem::RAM_MASK), &buf[i * 4u], 4);
+                a += step;
+            }
         }
     }
-    madr_[ch] = (base + step * words) & dma::MADR_MASK;
+    const u32 end = (base + step * words) & dma::MADR_MASK;
+    xfer_madr_[ch] = end;
     pending_words_[ch] = 0;
-    step_[ch] = EventId{};
+    // MADR ends at the end address (psx-spx for slice mode; kept for burst
+    // too, TODO(verify): psx-spx says a PS1 burst leaves MADR at its start).
+    madr_[ch] = end;
+    if (mode == 1) {
+        bcr_[ch] &= dma::bcr::SIZE_MASK;  // psx-spx: BA decremented to zero
+    } else if (mode == 3) {
+        if (tag_irq_[ch] && (dicr2_ & dma::dicr2::tag_irq_bit(ch))) {
+            // ps2tek: the tag interrupt works independently of the mask.
+            if (ch < 7)
+                dicr_ |= dma::dicr::flag_bit(ch);
+            else
+                dicr2_ |= dma::dicr2::flag_bit(ch);
+            recompute();
+        }
+        if (!tag_end_[ch]) {
+            read_tag(ch);
+            step_at(ch, step_time_[ch] + static_cast<Cycles>(std::max<u32>(pending_words_[ch], 1u)) * kCyclesPerWord);
+            return;
+        }
+    }
     complete_channel(ch);
 }
 
@@ -310,18 +411,27 @@ void IopDmac::write(u32 addr, unsigned bytes, u32 value) {
         return;
     }
     switch (a) {
-        case dma::DPCR: dpcr_ = value; break;
+        case dma::DPCR:
+            dpcr_ = value;
+            retry_waiting();
+            break;
         case dma::DICR: write_dicr(value); break;
-        case dma::DPCR2: dpcr2_ = value; break;
+        case dma::DPCR2:
+            dpcr2_ = value;
+            retry_waiting();
+            break;
         case dma::DICR2: write_dicr2(value); break;
-        case dma::DMACEN: dmacen_ = value; break;
+        case dma::DMACEN:
+            dmacen_ = value;
+            retry_waiting();
+            break;
         case dma::DMACINTEN: dmacinten_ = value; break;
         default: break;
     }
 }
 
 void IopDmac::serialize(Stream& s) {
-    if (s.section_begin("IDMA", 2)) {
+    if (s.section_begin("IDMA", 3)) {
         s.array(madr_);
         s.array(bcr_);
         s.array(chcr_);
@@ -341,6 +451,13 @@ void IopDmac::serialize(Stream& s) {
             s.value(ev.slot);
             s.value(ev.gen);
         }
+        // v3 (M8).
+        s.array(xfer_madr_);
+        s.array(blocks_left_);
+        s.array(wait_enable_);
+        s.array(tag_end_);
+        s.array(tag_irq_);
+        s.array(step_time_);
         s.section_end();
     }
 }

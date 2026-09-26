@@ -40,15 +40,23 @@
 // VIFcode and, once it may run, drain the FIFO and kick the DMAC channel.
 // UNPACK never waits for the VU (double buffering is the program's job).
 //
-// FIFO. ps2autotests intstall shows a VIF stalled on the I bit still lets a
-// 3-quadword DMA transfer finish (no timeout, MADR advanced), so a stall
-// that only an FBRST.STC write clears (VIS, VSS, VFS, ER1) lets the FIFO
-// take up to 8 (VIF0) / 16 (VIF1) more quadwords; STC decodes them at once.
-// Waits do not fill the FIFO (the DMAC retries, per the M5 plan), and a
-// FIFO write (write128) the VIF cannot take while waiting is dropped and
-// counted as at M4. STAT.FQC reads 0 even with quadwords queued: that is
-// what intstall.expected shows in exactly this state (TODO(verify) other
-// states).
+// FIFO (ps2tek "VIF I/O Registers": STAT.FQC "Amount of quadwords in FIFO,
+// max 8 for VIF0, 16 for VIF1"). ps2autotests intstall shows a VIF stalled
+// on the I bit still lets a 3-quadword DMA transfer finish (no timeout,
+// MADR advanced), so a stall that only an FBRST.STC write clears (VIS, VSS,
+// VFS, ER1) lets the FIFO take up to 8 (VIF0) / 16 (VIF1) more quadwords;
+// STC decodes them at once. M8 (lane T): a wait fills the FIFO the same way
+// - a VIFcode held for the VU or the GIF (VEW/VGW), and a DIRECT/DIRECTHL
+// whose data the GIF refuses - so DMA (or EE FIFO stores) keep flowing
+// until the FIFO is full, and only then does the DMAC stall with STR set;
+// vu_ended() / gif_path_free() decode the queue and kick the DMAC. STAT.FQC
+// reads the queued quadwords during a wait; in an FBRST-cleared stall it
+// reads 0 even with quadwords queued, which is what intstall.expected shows
+// in exactly that state (TODO(verify): why the hardware reports 0 there).
+// Decoding itself is modelled as instantaneous (TODO(verify): per-VIFcode
+// and UNPACK cycle costs), so the FIFO holds data only while the VIF waits
+// or stalls. A FIFO write (write128) with the FIFO full is dropped and
+// counted.
 //
 // UNPACK. IMM bits 9..0 are the quadword address, bit 14 USN (zero- instead
 // of sign-extension of 8/16-bit components), bit 15 FLG (VIF1: + TOPS);
@@ -607,8 +615,14 @@ size_t Vif::decode(std::span<const u128> qw) {
     return i;
 }
 
+bool Vif::blocked() const {
+    if (is_stalled(stat_, err_) || (cmd_ & kWait)) return true;
+    const u32 c = cmd_ & 0x7Fu;  // a DIRECT whose data the GIF refused
+    return (cmd_ & kActive) && (c == C::DIRECT || c == C::DIRECTHL) && (stat_ & V::stat::VGW);
+}
+
 size_t Vif::absorb(std::span<const u128> qw) {
-    if (qw.empty() || !is_stalled(stat_, err_)) return 0;
+    if (qw.empty() || !blocked()) return 0;
     const size_t n = std::min<size_t>(qw.size(), fifo_cap() - fifo_n_);
     for (size_t k = 0; k < n; ++k) fifo_[fifo_n_++] = qw[k];
     return n;
@@ -642,7 +656,10 @@ u32 Vif::read32(u32 addr) {
     const u32 off = addr - V::base(n_);
     if (off & 0xCu) return 0;
     switch (off & ~0xFu) {
-        case V::STAT: return stat_;
+        case V::STAT:
+            // M8: FIFO occupancy, except in an FBRST-cleared stall (intstall).
+            if (is_stalled(stat_, err_)) return stat_;
+            return stat_ | ((fifo_n_ << V::stat::FQC_SHIFT) & V::stat::FQC_MASK);
         case V::ERR: return err_;
         case V::MARK: return mark_;
         case V::CYCLE: return cycle_;
@@ -713,10 +730,9 @@ void Vif::write128(u32 addr, const u128& v) {
     const u32 fifo = n_ ? V::VIF1_FIFO : V::VIF0_FIFO;
     if ((addr & ~0xFu) == fifo) {
         if (push(std::span<const u128>(&v, 1)) == 0) {
-            // The VIF waits (VU/GIF) and could not finish this quadword: the
-            // FIFO does not queue behind a wait, so the rest is lost. Counted.
-            g_counters.bump(Cat::unmapped, fifo, "vif: FIFO write while stalled (dropped)");
-            LOG_ONCE(vif, "%s: FIFO write while stalled: dropped", name());
+            // The VIF is blocked and its FIFO is full: the quadword is lost. Counted.
+            g_counters.bump(Cat::unmapped, fifo, "vif: FIFO write with the FIFO full (dropped)");
+            LOG_ONCE(vif, "%s: FIFO write with the FIFO full: dropped", name());
             if (fifo_n_ == 0) cmd_ &= ~kWposMask;  // the next FIFO quadword starts at word 0
         }
         return;

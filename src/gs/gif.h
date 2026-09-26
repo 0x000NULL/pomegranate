@@ -40,12 +40,33 @@
 // PATH3 packet boundary only (ps2tek: "once GIF DMA ends its transfer";
 // TODO(verify) packet vs DMA-transfer granularity).
 //
+// M8 (lane T): the PATH3 FIFO (ps2tek "GIF PATH3 Masking": "PATH1 and
+// PATH2 transfer to the GS without any internal buffering. However, PATH3
+// has a 16-quadword GIF FIFO. When PATH3 masking is enabled, data sent by
+// PATH3 will reside in the FIFO until the mask is lifted"; GIF_STAT bits
+// 24-28 "Data in GIF FIFO (in quadwords, max 16)"). Everything that enters
+// PATH3 from outside - DMAC channel 2 (path3_sink) and EE stores to the
+// FIFO register 0x10006000 - goes through path3_in(): quadwords the parser
+// can take now go straight through; quadwords it refuses (PATH3 masked by
+// M3R/MSKPATH3, another path owns the GIF, PSE, held at a packet boundary)
+// queue in the FIFO, up to 16; only the rest is refused (the DMAC stalls
+// with STR still set). The FIFO drains, oldest first, the moment PATH3 may
+// be served again (at the deferred path-3 notification, before the DMAC
+// is kicked to refill it). Drain rate: the GIF -> GS side is modelled as
+// never slower than the DMA feeding it (one quadword per bus cycle,
+// ps2tek "DMAC"), so the FIFO holds data only while PATH3 is blocked and
+// FQC is the number of quadwords waiting there (TODO(verify): the GS
+// host-interface rate for PACKED/IMAGE data; if it is slower the FIFO also
+// fills during unblocked transfers). push(3, ...) is the parser's own entry
+// (no FIFO), kept for the device-level tests. GIF_CTRL.RST empties the FIFO
+// (TODO(verify)).
+//
 // Registers (0x10003000 block, ee_regs.h ee::gif): CTRL (RST resets the GIF
 // state and every path's packet; PSE pauses: every push returns 0), MODE
 // (M3R, IMT stored), STAT (M3R, M3P, IMT, PSE, P3Q/P2Q/P1Q = that path is
-// waiting, OPH = a packet is in progress, APATH = the owning path, FQC = 0:
-// transfers are consumed synchronously), TAG0-3 (last GIFtag), CNT, P3CNT,
-// P3TAG read back what the parser holds.
+// waiting (PATH3: also while its FIFO holds data), OPH = a packet is in
+// progress, APATH = the owning path, FQC = PATH3 FIFO occupancy), TAG0-3
+// (last GIFtag), CNT, P3CNT, P3TAG read back what the parser holds.
 #pragma once
 #include <span>
 
@@ -71,12 +92,21 @@ public:
     /// accepted (0 = the GIF is owned by another path / paused / PATH3
     /// masked). path is 1, 2 or 3.
     size_t push(unsigned path, std::span<const u128> qw);
-    /// The DMAC channel 2 endpoint (PATH3).
+    /// The DMAC channel 2 endpoint (PATH3, through the FIFO).
     DmaSink& path3_sink() { return path3_; }
+    /// M8: PATH3 input through the 16-quadword FIFO (DMAC ch2 and the FIFO
+    /// register): returns the quadwords parsed or queued; fewer than offered
+    /// only when the FIFO is full.
+    size_t path3_in(std::span<const u128> qw);
+    /// M8: PATH3 FIFO depth and occupancy (GIF_STAT.FQC).
+    static constexpr u32 kFifoQw = 16;
+    u32 fifo_count() const { return fifo_n_; }
 
     /// VIF1 MSKPATH3.
     void set_path3_vif_mask(bool masked);
     /// No path owns the GIF and nothing is queued (FLUSHA / SyncPath view).
+    /// M8: a masked PATH3 between packets does not count as queued, even
+    /// with data in its FIFO.
     bool idle() const;
 
     // --- M5 ------------------------------------------------------------------------------
@@ -102,13 +132,13 @@ public:
     void write128(u32 addr, const u128& v) override;
     const char* name() const override { return "gif"; }
 
-    void serialize(Stream& s);  ///< "GIF " v2 (v1 + pending notifications)
+    void serialize(Stream& s);  ///< "GIF " v3 (v2 + the PATH3 FIFO)
 
 private:
     class Path3Sink final : public DmaSink {
     public:
         explicit Path3Sink(Gif& g) : gif_(g) {}
-        size_t push(std::span<const u128> qw) override { return gif_.push(3, qw); }
+        size_t push(std::span<const u128> qw) override { return gif_.path3_in(qw); }
         const char* name() const override { return "gif.path3"; }
 
     private:
@@ -135,6 +165,12 @@ private:
 
     // M5.
     size_t push_packets(unsigned path, std::span<const u128> qw);
+    /// push_packets plus the per-path primitive statistic.
+    size_t push_counted(unsigned path, std::span<const u128> qw);
+    /// M8: hands queued FIFO quadwords to the parser (as far as PATH3 may go).
+    void drain_fifo();
+    u128 fifo_[kFifoQw]{};  ///< M8: PATH3 FIFO, fifo_[0] oldest (saved)
+    u32 fifo_n_ = 0;
     void notify_free(unsigned path);
     bool path3_masked() const;
     /// Marks every waiting (and servable) path except `except` for a

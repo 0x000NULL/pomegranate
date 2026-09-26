@@ -6,6 +6,8 @@
 // VIF1, GIF); every other channel's STR write still completes at once.
 // M5 (lane D): kick() for stalled channels; the scratchpad channels 8/9
 // (normal, chain - destination chain on ch8 -, interleave with D_SQWC).
+// M8 (lane T): MFIFO (fromSPR ring + VIF1/GIF drain, MEIS) and paced
+// no-device channels (ee_dmac.h "M8 ... transfer-progress model").
 #include "ee/ee_dmac.h"
 
 #include <algorithm>
@@ -185,8 +187,8 @@ void EeDmac::attach_source(unsigned ch, DmaSource* src) {
 //
 // ps2tek "EE DMAC" (normal / source chain / destination chain / interleave
 // mode, "Source Chain Tag ID", "Dest Chain Tag ID", D_SQWC).
-// Timing (TODO(verify) rates, chosen for determinism and QWC-proportional
-// durations):
+// Timing (the M8 model and its sources: ee_dmac.h; the rate is ps2tek's one
+// quadword per bus cycle, the step and poll sizes are model choices):
 //   * STR 0->1 schedules the first DmaStep at now + kEeCyclesPerQw (the
 //     MMIO write itself never pushes into the sink).
 //   * A step moves up to kDmaChunkQw quadwords (a TTE tag quadword counts as
@@ -255,10 +257,18 @@ u8* dma_qw_ptr(EeMemory& m, u32 addr) {
     return m.ram + off;
 }
 
-bool mfifo_drain(u32 ctrl, unsigned ch) {
+/// The MFIFO drain channel selected by D_CTRL.MFD (ps2tek: 2 VIF1, 3 GIF;
+/// 0 none, 1 reserved), or kNoDrain.
+constexpr unsigned kNoDrain = 0xFFu;
+unsigned mfifo_drain_ch(u32 ctrl) {
     const u32 mfd = (ctrl & dmac::ctrl::MFD_MASK) >> dmac::ctrl::MFD_SHIFT;
-    return (mfd == dmac::ctrl::MFD_VIF1 && ch == dmac::CH_VIF1) || (mfd == dmac::ctrl::MFD_GIF && ch == dmac::CH_GIF);
+    if (mfd == dmac::ctrl::MFD_VIF1) return dmac::CH_VIF1;
+    if (mfd == dmac::ctrl::MFD_GIF) return dmac::CH_GIF;
+    return kNoDrain;
 }
+
+/// Source-chain tag ids whose data is not in the ring (ps2tek "DMAC MFIFO").
+constexpr bool ref_tag(u32 id) { return id == dmatag::id::REFE || id == dmatag::id::REF || id == dmatag::id::REFS; }
 
 bool stall_drain(u32 ctrl, unsigned ch) {
     const u32 std_ = (ctrl & dmac::ctrl::STD_MASK) >> dmac::ctrl::STD_SHIFT;
@@ -290,24 +300,27 @@ void EeDmac::src_fail(unsigned ch, u32 addr, const char* what) {
     src_finish(ch);
 }
 
+bool EeDmac::mfifo_drain(unsigned ch) const {
+    return mfifo_drain_ch(ctrl_) == ch && (ch_[ch].chcr & dmac::chcr::MOD_MASK) == dmac::chcr::MOD_CHAIN;
+}
+
+bool EeDmac::mfifo_fill(unsigned ch) const { return ch == dmac::CH_FROM_SPR && mfifo_drain_ch(ctrl_) != kNoDrain; }
+
 void EeDmac::src_start(unsigned ch) {
     Channel& c = ch_[ch];
     Engine& e = eng_[ch];
     if (sched_ && e.pending) sched_->cancel(e.ev);
     e = Engine{};
-    if (!sink_[ch] && !source_[ch] && !spr_channel(ch)) {
-        STUB("ee.dmac", "channel transfer with no device attached");
-        src_finish(ch);
-        return;
-    }
     const u32 mod = c.chcr & dmac::chcr::MOD_MASK;
+    if (!sink_[ch] && !source_[ch] && !spr_channel(ch)) {
+        // M8: no device (SIF1 written by the guest, SIF2): the transfer runs
+        // at bus pace (STR stays set, MADR/QWC/TADR advance) and its data
+        // goes nowhere. Counted.
+        STUB("ee.dmac", "channel transfer with no device attached: paced, data discarded");
+        e.discard = true;
+    }
     if (source_[ch] && !sink_[ch] && mod != dmac::chcr::MOD_NORMAL) {
         STUB("ee.dmac", "device-to-memory channel (fromIPU) in chain/interleave mode: completed");
-        src_finish(ch);
-        return;
-    }
-    if (mfifo_drain(ctrl_, ch)) {
-        STUB("ee.dmac", "MFIFO drain transfer (D_CTRL.MFD)");
         src_finish(ch);
         return;
     }
@@ -318,9 +331,16 @@ void EeDmac::src_start(unsigned ch) {
         return;
     }
     if (ch == dmac::CH_VIF1 && (c.chcr & dmac::chcr::DIR) == 0) {
-        STUB("ee.dmac", "VIF1 to-memory transfer (CHCR.DIR = 0)");
-        src_finish(ch);
-        return;
+        // VIF1 -> memory (a GS local->host download through the VIF1 FIFO;
+        // the GS side is a counted STUB, gs.cpp). M8: normal mode runs at
+        // bus pace with RAM untouched; chain mode still completes at once.
+        if (mod != dmac::chcr::MOD_NORMAL) {
+            STUB("ee.dmac", "VIF1 to-memory transfer (CHCR.DIR = 0) in chain mode: completed");
+            src_finish(ch);
+            return;
+        }
+        STUB("ee.dmac", "VIF1 to-memory transfer (CHCR.DIR = 0): paced, RAM untouched");
+        e.discard = true;
     }
     if (stall_drain(ctrl_, ch)) STUB("ee.dmac", "stall control (D_CTRL.STD) ignored: drain never waits");
     const u32 qwc = c.qwc & dmac::QWC_MASK;
@@ -341,6 +361,7 @@ void EeDmac::src_start(unsigned ch) {
                                                     : (id == dmatag::id::REFE || id == dmatag::id::END);
         e.in_tag = true;
         e.end_after = end_id || (irq && (c.chcr & dmac::chcr::TIE));
+        e.in_ring = mfifo_drain(ch) && !ref_tag(id);
     }
     e.pending = true;
     e.ev = sched_->schedule_in(EventKind::DmaStep, kEeCyclesPerQw, ch);
@@ -357,19 +378,42 @@ bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled)
     const bool stadr_follow = (ch == dmac::CH_FROM_SPR && sts == dmac::ctrl::STS_FROM_SPR) ||
                               (ch == dmac::CH_FROM_IPU && sts == dmac::ctrl::STS_FROM_IPU);
     DmaSource* const src = sink_[ch] ? nullptr : source_[ch];
+    // M8 MFIFO: the drain channel reads a tag's in-ring data only up to
+    // fromSPR's MADR (what has been written so far); fromSPR writes wrap
+    // inside the ring. Both walk contiguous runs up to the ring's end.
+    const bool drain_ring = e.in_ring;
+    const bool fill_ring = mfifo_fill(ch);
+    const u32 rmask = rbsr_mask();
     u32 qwc = c.qwc & dmac::QWC_MASK;
     u128 buf[kDmaChunkQw];
     while (qwc > 0 && moved < budget) {
         size_t want = std::min<size_t>(qwc, budget - moved);
         if (ilv) want = std::min<size_t>(want, tq - e.ilv_pos);
+        if (drain_ring || fill_ring) {
+            c.madr = ring(c.madr);
+            const u32 pos = c.madr & rmask;
+            want = std::min<size_t>(want, ((rmask - pos) >> 4) + 1u);
+            if (drain_ring) {
+                const u32 avail = ((ch_[dmac::CH_FROM_SPR].madr - pos) & rmask) >> 4;
+                if (avail == 0) {  // the data has not been written into the ring yet
+                    stalled = true;
+                    return true;
+                }
+                want = std::min<size_t>(want, avail);
+            }
+        }
         size_t n = 0;  // quadwords at MADR that are mapped
-        while (n < want && mem_qw(ch, c.madr + static_cast<u32>(n) * 16u)) ++n;
+        if (e.discard)
+            n = want;  // M8: nothing is read or written
+        else
+            while (n < want && mem_qw(ch, c.madr + static_cast<u32>(n) * 16u)) ++n;
         if (n == 0) {
             src_fail(ch, c.madr, "MADR");
             return false;
         }
         size_t acc = n;
-        if (ch == dmac::CH_FROM_SPR) {
+        if (e.discard) {
+        } else if (ch == dmac::CH_FROM_SPR) {
             for (size_t i = 0; i < n; ++i)
                 std::memcpy(mem_qw(ch, c.madr + static_cast<u32>(i) * 16u),
                             spr_qw(ee_, c.sadr + static_cast<u32>(i) * 16u), 16);
@@ -409,6 +453,12 @@ bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled)
             return false;
         }
     }
+    if (drain_ring || fill_ring) c.madr = ring(c.madr);
+    if (fill_ring && moved != 0) {
+        // New ring data: a drain channel stalled on the empty ring retries.
+        const unsigned d = mfifo_drain_ch(ctrl_);
+        if (d != kNoDrain) kick(d);
+    }
     if (ilv && qwc == 0 && e.ilv_pos != 0) {
         // Hardware hangs or misbehaves (interleave.cpp's "transfer more than
         // qwc" case is commented out); complete deterministically instead.
@@ -426,7 +476,7 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
     e.stalled = false;
     e.kick_seen = false;
     DmaSink* sink = sink_[ch];
-    if (!dmac::chcr_str(c.chcr) || (!sink && !source_[ch] && !spr_channel(ch))) return;
+    if (!dmac::chcr_str(c.chcr) || (!sink && !source_[ch] && !spr_channel(ch) && !e.discard)) return;
     if (!e.in_tag && e.end_after) {
         src_finish(ch);
         return;
@@ -469,6 +519,24 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
             continue;
         }
         // Source chain: read the tag at TADR.
+        const bool drain = mfifo_drain(ch);
+        if (drain) {
+            // M8 MFIFO (ps2tek "DMAC MFIFO"): the tag is read from the ring;
+            // when TADR has caught up with fromSPR's MADR the ring is empty:
+            // MFIFO empty interrupt status (D_STAT.MEIS), channel stalled.
+            c.tadr = ring(c.tadr);
+            if (((c.tadr ^ ch_[dmac::CH_FROM_SPR].madr) & rbsr_mask()) == 0) {
+                if (!e.mfifo_empty) {
+                    e.mfifo_empty = true;
+                    stat_ |= dmac::stat::MEIS;
+                    recompute();
+                    LOG(dma, "ch%u MFIFO empty at TADR %08x", ch, c.tadr);
+                }
+                stalled = true;
+                break;
+            }
+            e.mfifo_empty = false;
+        }
         const u8* tp = mem_qw(ch, c.tadr);
         if (!tp) {
             src_fail(ch, c.tadr, "TADR");
@@ -482,6 +550,7 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
             if (ch == dmac::CH_TO_SPR) {
                 std::memcpy(spr_qw(ee_, c.sadr), &t, 16);  // TODO(verify): TTE on toSPR
                 c.sadr = (c.sadr + 16u) & dmac::SADR_MASK;
+            } else if (e.discard) {
             } else if (sink->push(std::span<const u128>(&t, 1)) == 0) {
                 stalled = true;
                 break;
@@ -553,6 +622,19 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
         if (dmatag::irq(lo) && (c.chcr & dmac::chcr::TIE)) end = true;
         e.in_tag = true;
         e.end_after = end;
+        if (drain) {
+            // ps2tek: TADR = RBOR | (TADR & RBSR), and MADR the same when
+            // QWC != 0 and the data follows the tag in the ring (not
+            // REF/REFE/REFS). A REF-type tag that leaves the ring empty still
+            // raises MEIS but its data (outside the ring) goes on.
+            c.tadr = ring(c.tadr);
+            e.in_ring = !ref_tag(id);
+            if (e.in_ring && qwc != 0) c.madr = ring(c.madr);
+            if (!e.in_ring && qwc != 0 && ((c.tadr ^ ch_[dmac::CH_FROM_SPR].madr) & rbsr_mask()) == 0) {
+                stat_ |= dmac::stat::MEIS;
+                recompute();
+            }
+        }
     }
 
     const Cycles delay = stalled ? (e.kick_seen ? Cycles{1} : kDmaStallPoll)
@@ -742,10 +824,11 @@ void EeDmac::step_sif0(Cycles) {
 // --- save state ----------------------------------------------------------------
 
 void EeDmac::serialize(Stream& s) {
-    if (!s.section_begin("DMAC", 5)) return;
+    if (!s.section_begin("DMAC", 6)) return;
     for (Engine& e : eng_) {
-        u8 f = static_cast<u8>((e.pending ? 1 : 0) | (e.in_tag ? 2 : 0) | (e.end_after ? 4 : 0) | (e.tte_sent ? 8 : 0) |
-                               (e.stalled ? 16 : 0) | (e.kick_seen ? 32 : 0));
+        u16 f = static_cast<u16>((e.pending ? 1 : 0) | (e.in_tag ? 2 : 0) | (e.end_after ? 4 : 0) |
+                                 (e.tte_sent ? 8 : 0) | (e.stalled ? 16 : 0) | (e.kick_seen ? 32 : 0) |
+                                 (e.discard ? 64 : 0) | (e.in_ring ? 128 : 0) | (e.mfifo_empty ? 256 : 0));
         s.value(f);
         s.value(e.ev.slot);
         s.value(e.ev.gen);
@@ -758,6 +841,9 @@ void EeDmac::serialize(Stream& s) {
             e.tte_sent = (f & 8) != 0;
             e.stalled = (f & 16) != 0;
             e.kick_seen = (f & 32) != 0;
+            e.discard = (f & 64) != 0;
+            e.in_ring = (f & 128) != 0;
+            e.mfifo_empty = (f & 256) != 0;
         }
     }
     for (auto& c : ch_) {

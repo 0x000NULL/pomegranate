@@ -21,3 +21,9 @@ files), then cite them at the marker.
 | 11 | Write a page twice without erasing (first all 0F0Fh, then all 3333h) and read it back. | programming ANDs vs overwrites, `iop/memcard.cpp` |
 | 12 | Send the PS1 probe `81 52` and the PocketStation probe `81 58` to a PS2 card and record the replies. | PS1 commands unanswered, `iop/memcard.cpp` |
 | 13 | Log the card's `81 F0` sub-command 01/02/04/0F/11/13 replies after a known `81 F7` key select. | MagicGate framing (only needed if secrman ever runs LLE) |
+| 14 | Start a 20-qw GIF DMA with PATH3 masked by MSKPATH3 and read GIF_STAT.FQC and D2_QWC once STR stops changing (FQC 16, QWC 4?). | the PATH3 FIFO under masking (DECISIONS #74) |
+| 15 | Time a 4096-qw PACKED GIF DMA with PATH3 unmasked and sample GIF_STAT.FQC mid-transfer. | the GS drain rate vs the DMA (FIFO fills without a block?) |
+| 16 | With VU1 running a long program, DMA 20 qw beginning with MSCAL to VIF1 and read VIF1_STAT.FQC and D1_QWC. | VIF1 FIFO fill during a VU wait |
+| 17 | With D_CTRL.MFD = GIF and an empty ring, start the drain and read D_STAT.MEIS and D2_TADR; check whether MEIS with MEIM set raises INT1. | MFIFO empty behaviour |
+| 18 | Read D4_MADR and D4_BCR in the middle of a slice-mode SPU2 DMA, and D4_MADR after a burst-mode DMA completes. | IOP DMAC register progress |
+| 19 | Stall VIF1 on an I bit with quadwords queued and read VIF1_STAT.FQC. | FQC in an FBRST/interrupt stall (ps2autotests intstall reads 0) |

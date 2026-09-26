@@ -3,13 +3,42 @@
 // 0x1F8010F4, DPCR2 0x1F801570, DICR2 0x1F801574, DMACEN 0x1F801578,
 // DMACINTEN 0x1F80157C (constants: iop_regs.h namespace dma).
 //
-// Transfers: a channel whose device registered an IopDmaPort runs when
-// CHCR.start is written with its DPCR enable bit set: the engine moves
-// BCR-many words between IOP RAM and the port in scheduler steps
-// (EventKind::IopDmaStep, QWC-proportional, deterministic) and on completion
-// clears CHCR.start, sets the channel's DICR/DICR2 flag and, when the flag is
-// enabled and the master enable is on, raises INTC line DMA (3). Channels
-// without a port complete immediately, counted once under Cat::stub.
+// Transfers: a channel runs when CHCR.start is written with its DPCR/DPCR2
+// enable bit and DMACEN set (a start while disabled waits, START set, and
+// begins when the enable is written). On completion it clears CHCR.start,
+// sets the channel's DICR/DICR2 flag and, when the flag is enabled and the
+// master enable is on, raises INTC line DMA (3).
+//
+// M8 (lane T), progress model (sources: ps2tek "IOP DMA"; nocash psx-spx
+// "DMA Channels" for the PS1-lineage register behaviour):
+//   * Rate: kCyclesPerWord = 8 EE cycles (one word per IOP cycle,
+//     TODO(verify): no allowed source gives the IOP DMA rate).
+//   * Burst (mode 0, "transfer data all at once"): one step of words * 8
+//     cycles; BCR unchanged (psx-spx); MADR ends at the end address as
+//     before M8 (TODO(verify): psx-spx says the PS1 leaves MADR at the start
+//     address in this mode, unless chopping).
+//   * Slice (mode 1, "transfer in units of BCR blocks"): one step per block
+//     of BCR.size words (size * 8 cycles); after each block MADR advances by
+//     the block and BCR.count decrements (psx-spx: "SyncMode=1 decrements BA
+//     to zero", MADR "will contain the start address of the currently
+//     transferred block; at transfer end, it'll hold the end-address"). A
+//     block that is not the last raises the channel's flag when DICR bit ch
+//     (ch 0-6, "interrupts can occur for every slice") and its mask are set.
+//   * Chain (mode 3, ps2tek "Chain Mode Tag Format"): a tag (ADDR, IRQ, END;
+//     SIZE; with CHCR.8 two more words sent first) is read from TADR (TADR
+//     += 8, or 16 with CHCR.8) at the start of each tag step; the step lasts
+//     SIZE * 8 cycles; an IRQ tag raises the channel's flag when DICR2 bit
+//     ch is set ("works independently of the channel's interrupt mask");
+//     END completes the transfer. Linked-list mode 2 is a counted STUB moving
+//     one BCR block.
+//   * Device ports see one data call per transfer (burst, slice) or per tag
+//     (chain), made at the end of the transfer's last step - the port
+//     protocols (SIO2 descriptor blocks, SPU2 AutoDMA) are whole-transfer -
+//     so a slice transfer's registers progress block by block while its data
+//     reaches the device when the last block's time is up (TODO(verify):
+//     per-block device delivery once the ports take partial transfers).
+//     A channel with no port runs the same steps with its data discarded
+//     (counted STUB).
 //
 // Flow control (M6, SPU2 AutoDMA): a port may accept fewer bytes than it is
 // offered (dma_to_device's return value). The channel then stays busy with
@@ -77,7 +106,7 @@ public:
     void write(u32 addr, unsigned bytes, u32 value) override;
     const char* name() const override { return "iop.dmac"; }
 
-    void serialize(Stream& s);  ///< "IDMA" v2
+    void serialize(Stream& s);  ///< "IDMA" v3 (v2 + the M8 progress state)
 
 private:
     static void on_step(void* self, u64 param, Cycles now);
@@ -111,6 +140,24 @@ private:
     u32 dpcr_ = 0, dpcr2_ = 0, dicr_ = 0, dicr2_ = 0, dmacen_ = 0, dmacinten_ = 0;
     bool master_level_ = false;
     EventId step_[kChannels]{};
+    // M8 progress model (iop_dmac.h top comment).
+    /// RAM address of the data call still to be made (pending_words_ words).
+    u32 xfer_madr_[kChannels]{};
+    /// Slice mode: blocks still to step through (the data call is made at
+    /// the last one); chain mode: 1 while a tag's step is running.
+    u32 blocks_left_[kChannels]{};
+    /// 1 = START written while the channel was disabled: begins on enable.
+    u8 wait_enable_[kChannels]{};
+    /// Chain mode: the current tag had END / IRQ set.
+    u8 tag_end_[kChannels]{};
+    u8 tag_irq_[kChannels]{};
+    void begin_transfer(unsigned ch);
+    void read_tag(unsigned ch);
+    void latch_flag(unsigned ch);
+    void retry_waiting();
+    /// Schedules channel `ch`'s next step at `at` (remembered in step_time_).
+    void step_at(unsigned ch, Cycles at);
+    Cycles step_time_[kChannels]{};  ///< due time of the scheduled step
 };
 
 }  // namespace ps2::iop

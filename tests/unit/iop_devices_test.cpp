@@ -145,14 +145,19 @@ void dmac_enable_all(Fix& f, unsigned ch) {
 }
 }  // namespace
 
-TEST_CASE("IOP devices: DMAC channel with no port completes immediately and is STUB-counted") {
+TEST_CASE("IOP devices: DMAC channel with no port runs at the word rate, data discarded, STUB-counted (M8)") {
     Fix f;
     dmac_enable_all(f, dma::CH_MDEC_IN);  // never attached a port
     const u32 base = dma::channel_base(dma::CH_MDEC_IN);
     f.dmac.write(base + dma::BCR, 4, 4);
     f.dmac.write(base + dma::CHCR, 4, dma::chcr::START);
+    CHECK(f.dmac.busy(dma::CH_MDEC_IN));
+    CHECK(g_counters.get(Cat::stub, fnv1a32("iop.dmac: channel with no attached device port: paced, data discarded")) == 1);
+    f.run(4 * 8 - 1);
+    CHECK(f.dmac.busy(dma::CH_MDEC_IN));
+    f.run(1);
     CHECK_FALSE(f.dmac.busy(dma::CH_MDEC_IN));
-    CHECK(g_counters.get(Cat::stub, fnv1a32("iop.dmac: channel start with no attached device port")) == 1);
+    CHECK((f.dmac.read(dma::DICR, 4) & dma::dicr::flag_bit(dma::CH_MDEC_IN)) != 0u);
 }
 
 TEST_CASE("IOP devices: DMAC channel with a port transfers after a duration proportional to words") {
@@ -211,13 +216,25 @@ TEST_CASE("IOP devices: DMAC master flag rises INTC line DMA(3) only when MASTER
     CHECK((f.intc.stat() & (1u << intc::DMA)) != 0);
 }
 
-TEST_CASE("IOP devices: DMAC DPCR-disabled channel stalls (stays busy) and is STUB-counted") {
+TEST_CASE("IOP devices: DMAC channel started while disabled stays busy and runs once DMACEN/DPCR enable it (M8)") {
     Fix f;
+    RecordPort port;
+    f.dmac.attach_port(dma::CH_SPU2_CORE0, &port);
     // DMACEN left disabled entirely.
-    const u32 base = dma::channel_base(dma::CH_MDEC_IN);
-    f.dmac.write(base + dma::CHCR, 4, dma::chcr::START);
-    CHECK(f.dmac.busy(dma::CH_MDEC_IN));
-    CHECK(g_counters.get(Cat::stub, fnv1a32("iop.dmac: channel start with DPCR/DMACEN disabled")) == 1);
+    const u32 base = dma::channel_base(dma::CH_SPU2_CORE0);
+    f.dmac.write(base + dma::BCR, 4, 2);
+    f.dmac.write(base + dma::CHCR, 4, dma::chcr::START | dma::chcr::DIR);
+    CHECK(f.dmac.busy(dma::CH_SPU2_CORE0));
+    f.run(1000);
+    CHECK(f.dmac.busy(dma::CH_SPU2_CORE0));
+    CHECK(port.received.empty());
+    f.dmac.write(dma::DMACEN, 4, dma::dmacen::ENABLE);  // DPCR still off
+    f.run(1000);
+    CHECK(port.received.empty());
+    f.dmac.write(dma::DPCR, 4, dma::dpcr_enable_bit(dma::CH_SPU2_CORE0));
+    f.run(2 * 8);
+    CHECK_FALSE(f.dmac.busy(dma::CH_SPU2_CORE0));
+    CHECK(port.received.size() == 8u);
 }
 
 TEST_CASE("IOP devices: DMAC serialize round trip (registers)") {

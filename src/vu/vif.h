@@ -14,7 +14,8 @@
 //         (VIF1), INT set by a VIFcode with the I bit, VIS (the stall on the
 //         next VIFcode that follows it, unless the I-bit command was MARK or
 //         ERR.MII), VSS/VFS (FBRST STP/FBK), ER1 (invalid VIFcode; stalls
-//         unless ERR.ME1), ER0 unused, FDR 0, FQC reads 0 (TODO(verify)).
+//         unless ERR.ME1), ER0 unused, FDR 0, FQC = quadwords queued in the
+//         FIFO while the VIF waits (0 in an FBRST-cleared stall: intstall).
 //   FBRST RST resets the VIF (registers except ERR, decoder, FIFO), FBK/STP
 //         set VFS/VSS (stall), STC clears VSS/VFS/VIS/INT/ER0/ER1 and resumes
 //         (what the FIFO holds is decoded at once, then the DMAC is kicked).
@@ -36,9 +37,10 @@
 // also for PATH1/PATH2 -, ITOP/TOP/DBF/TOPS bookkeeping, Vu::set_vif_tops,
 // Vu::start). An unknown command sets STAT.ER1 and, unless ERR.ME1, stalls
 // (counted).
-// A wait never consumes the waiting VIFcode: push() returns the whole
-// quadwords consumed so far and the DMAC retries; vu_ended() /
-// gif_path_free() re-check the condition and kick the DMAC.
+// A wait never consumes the waiting VIFcode; the data behind it queues in
+// the FIFO (8 / 16 quadwords, M8), push() returns what was decoded or queued
+// and the DMAC retries the rest; vu_ended() / gif_path_free() re-check the
+// condition, decode the FIFO and kick the DMAC.
 // A VIFcode with bit 31 (I) raises INTC VIF0/VIF1 after the command.
 #pragma once
 #include <span>
@@ -139,6 +141,7 @@ private:
     u32 fifo_cap() const { return n_ ? 16u : 8u; }
     size_t decode(std::span<const u128> qw);
     size_t absorb(std::span<const u128> qw);
+    bool blocked() const;  ///< M8: stalled, waiting, or a DIRECT refused by the GIF (the FIFO fills)
     void drain_fifo();
     bool wait_clear(u32 code);  ///< the held VIFcode may run now (sets VEW/VGW)
     void resume();

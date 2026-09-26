@@ -22,10 +22,41 @@
 //   schedules the next step at now + accepted * kEeCyclesPerQw
 //   (TODO(verify) rate), or kDmaStallPoll later if the sink accepted fewer.
 //   Completion: STR clears, CIS sets (-> INT1 if CIM), CPCOND0 recomputes.
-//   MFIFO (D_CTRL.MFD) and stall control drains (STD) are counted STUBs;
-//   interleave mode on a non-SPR channel is a counted STUB; a channel with
-//   no sink (other than 8/9) keeps the M3 behaviour (completes at once,
-//   counted STUB).
+//   Stall control drains (STD) are a counted STUB; interleave mode on a
+//   non-SPR channel is a counted STUB.
+// M8 (lane T), the transfer-progress model. Every number and its source:
+//   * Rate: one quadword per bus cycle = kEeCyclesPerQw = 2 EE cycles
+//     (ps2tek "DMA Controller": "It can transfer one quadword (16 bytes) at
+//     bus speed (half the rate of the EE's clock)"; bus = 147.456 MHz,
+//     scheduler.h bus_cycles). A tag read costs the same (TODO(verify)).
+//   * Granularity: a DmaStep moves at most kDmaChunkQw = 64 quadwords and
+//     reads at most 64 tags (common/dma.h), so a polling EE sees MADR, QWC,
+//     TADR and CHCR.TAG advance in steps of at most 64 quadwords / 128 EE
+//     cycles, and CHCR.STR stays set until the step after the last data
+//     (ps2tek: "MADR and TADR update while a transfer is ongoing ... Certain
+//     games expect MADR and TADR to increment during a transfer"). The step
+//     size is a model choice, not hardware (TODO(verify): the DMAC's burst
+//     length / D_CTRL.RCYC arbitration with the EE is not modelled).
+//   * Back-pressure: a sink that is full accepts fewer quadwords; the
+//     channel keeps STR set and retries after kDmaStallPoll = 128 EE cycles
+//     or at kick(). The GIF (PATH3, 16 quadwords) and VIF0/VIF1 (8/16)
+//     FIFOs sit behind the sinks (gif.h, vif.h), so e.g. a GIF DMA with
+//     PATH3 masked moves 16 quadwords (GIF_STAT.FQC = 16) and then stalls.
+//   * A channel with no device behind it (SIF2, SIF1 started by the guest,
+//     VIF1 with DIR = 0 in normal mode) runs at the same pace with its data
+//     discarded (counted STUB) instead of completing at once.
+//   * MFIFO (ps2tek "DMAC MFIFO"): with D_CTRL.MFD = VIF1/GIF, fromSPR's
+//     RAM writes wrap in the ring D_RBOR | (addr & D_RBSR) (MADR follows);
+//     the drain channel in chain mode reads its tags and in-ring data from
+//     the ring (TADR, and MADR for non-REF tags with QWC != 0, wrapped the
+//     same way), never past fromSPR's MADR. A tag read with TADR ==
+//     fromSPR's MADR finds the ring empty: D_STAT.MEIS is set (once per
+//     empty spell) and the drain stalls, STR set, until fromSPR writes more
+//     (it kicks the drain). A REF/REFE/REFS tag that leaves the ring empty
+//     raises MEIS but its data (outside the ring) still goes. MEIS/SIS do
+//     not drive INT1 here: the HLE kernel's INT1 dispatcher takes channel
+//     lines only (TODO(verify) the BIOS's MEIS handling); a full ring is not
+//     detected (fromSPR overwrites, as software is expected to prevent).
 // M5 (lane D):
 //   kick(ch): a channel whose last step stalled (the sink accepted fewer
 //     quadwords than offered) has its pending DmaStep moved to now + 1.
@@ -64,6 +95,7 @@
 #include "common/scheduler.h"
 #include "common/types.h"
 #include "ee/ee_intc.h"
+#include "ee/ee_regs.h"
 #include "ee/io_device.h"
 
 namespace ps2 {
@@ -112,8 +144,8 @@ public:
     void sync();  ///< push INT1 and CPCOND0 unconditionally (after load)
 
     // --- M4: source channels ----------------------------------------------------------
-    /// EE cycles per quadword moved (2: one qword per 147 MHz bus cycle,
-    /// TODO(verify)).
+    /// EE cycles per quadword moved (2: one qword per 147.456 MHz bus cycle,
+    /// ps2tek "DMA Controller").
     static constexpr Cycles kEeCyclesPerQw = 2;
     /// The device behind channel `ch` (0 VIF0, 1 VIF1, 2 GIF). Null = no
     /// device (STUB completion). Construction-time wiring, not saved.
@@ -137,7 +169,7 @@ public:
     void write32(u32 addr, u32 value) override;
     const char* name() const override { return "ee.dmac"; }
 
-    void serialize(Stream& s);  ///< "DMAC" v5 (v4 + source channels: same fields, fromIPU MADR/D_STADR semantics)
+    void serialize(Stream& s);  ///< "DMAC" v6 (v5 + M8 engine flags: discard, MFIFO ring data / empty)
 
 private:
     static void on_step(void* self, u64 param, Cycles now);
@@ -187,7 +219,18 @@ private:
         bool stalled = false;    ///< M5: the last step moved fewer quadwords than offered
         u32 ilv_pos = 0;         ///< M5: interleave: quadwords moved in the current TQWC block
         bool kick_seen = false;  ///< M5: kick() arrived during this channel's own step
+        bool discard = false;    ///< M8: no device behind the channel: paced, data not moved
+        bool in_ring = false;    ///< M8: MFIFO drain: the current tag's data lies in the ring
+        bool mfifo_empty = false;  ///< M8: MFIFO drain stalled on an empty ring (MEIS raised once)
     };
+    /// M8: MFIFO ring address (ps2tek: D_RBOR | (addr & D_RBSR)) and the
+    /// ring position of an address.
+    u32 ring(u32 addr) const { return (rbor_ & dmac::ADDR_MASK) | (addr & rbsr_mask()); }
+    u32 rbsr_mask() const { return rbsr_ & dmac::ADDR_MASK; }
+    /// M8: the MFIFO drain channel (D_CTRL.MFD) is `ch` and runs in chain mode.
+    bool mfifo_drain(unsigned ch) const;
+    /// M8: fromSPR writes into the MFIFO ring (D_CTRL.MFD selects a drain).
+    bool mfifo_fill(unsigned ch) const;
     /// M5: the memory side of a transfer at `addr` (RAM only for ch8/9).
     u8* mem_qw(unsigned ch, u32 addr);
     /// M5: moves up to `budget` quadwords of the current tag's data; returns
