@@ -32,6 +32,10 @@
 // --wav F writes the SPU2 output (M6). --dump-frames DIR writes every
 // (--dump-every N-th) vblank capture as DIR/frame_NNNNN.png (M4); the
 // summary adds the GS counters (cli::print_gs_summary).
+//
+// M8: the summary ends with the hang-triage dump (machine/triage.h): both
+// CPUs' thread tables with wait objects, interrupt lines, DMA, SIF, the IOP
+// callback queue, the RPC history and the "triage:" verdict line.
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -52,6 +56,7 @@
 #include "disc/system_cnf.h"
 #include "gs_output.h"
 #include "machine/machine.h"
+#include "machine/triage.h"
 
 using namespace ps2;
 
@@ -294,6 +299,10 @@ int cmd_run(int argc, char** argv) {
         std::fprintf(f, "iop_events:\n");
         print_indented(f, ih.event_log());
         g_counters.print_ranked(f);
+        // M8 hang triage: thread tables with wait objects, interrupt lines
+        // with their last delivery, DMA, the #64 callback queue, the last 8
+        // RPCs per direction, and the "triage:" verdict line (machine/triage.h).
+        print_triage(f, m);
         if (f != stdout)
             std::fclose(f);
         else

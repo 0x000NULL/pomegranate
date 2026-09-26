@@ -11,6 +11,7 @@
 #include "common/mips_decode.h"
 #include "common/savestate.h"
 #include "common/sha256.h"
+#include "common/triage.h"
 #include "ee/ee_regs.h"
 #include "iop/iop_regs.h"
 
@@ -93,6 +94,9 @@ Machine::Machine(const MachineConfig& cfg)
                                &iop_exit_, nullptr}) {
     core_.attach(ee_bus_, kernel_);
     core_.jit.enabled = cfg.jit;  // M7 lane J: x86-64 block JIT (--jit)
+    // M8 hang triage: interrupt history timestamps (diagnostic only).
+    intc_.set_diag_clock(core_.clock());
+    iop_intc_.set_diag_clock(iop_core_.clock());
     iop_core_.attach(iop_bus_, iop_hle_);
     iop_hle_.attach(iop_core_, iop_bus_, iop_mem_, iop_intc_, iop_dmac_, sif_hw_);
     sif_hw_.set_ee_dmac(&dmac_);
@@ -190,6 +194,19 @@ void Machine::cpcond_sink(void* self, bool level) { static_cast<Machine*>(self)-
 
 void Machine::vblank_start_hook(void* self, u64 field) {
     Machine* m = static_cast<Machine*>(self);
+    {
+        // M8 hang triage: how much of the frame each CPU spent parked.
+        TriageDiag& d = m->triage_;
+        TriageDiag::Frame& fr = d.frame[d.frames++ % TriageDiag::kFrames];
+        const Cycles now = m->core_.s.cycles;
+        fr.cycles = now - d.mark_cycles;
+        fr.ee_idle = m->idle_cycles_ - d.mark_ee_idle;
+        fr.iop_idle = m->iop_idle_cycles_ - d.mark_iop_idle;
+        fr.ee_pc = m->core_.s.pc;
+        d.mark_cycles = now;
+        d.mark_ee_idle = m->idle_cycles_;
+        d.mark_iop_idle = m->iop_idle_cycles_;
+    }
     // M6: sample the pads for the frame that starts now (frames() already
     // counts it), so input replay depends only on the frame index.
     if (m->input_) {
@@ -217,7 +234,14 @@ void Machine::irq_sink(void* self, bool level) {
 
 void Machine::iop_irq_sink(void* self, bool level) { static_cast<Machine*>(self)->iop_core_.set_int_line(level); }
 
-void Machine::dmac_irq_sink(void* self, bool level) { static_cast<Machine*>(self)->core_.set_int_line(1, level); }
+void Machine::dmac_irq_sink(void* self, bool level) {
+    Machine* m = static_cast<Machine*>(self);
+    if (level) {  // M8 hang triage (diagnostic only)
+        ++m->triage_.int1_rises;
+        m->triage_.int1_last_rise = m->core_.s.cycles;
+    }
+    m->core_.set_int_line(1, level);
+}
 
 void Machine::iop_stop_sink(void* self, int code) {
     Machine* m = static_cast<Machine*>(self);
@@ -307,6 +331,8 @@ void Machine::reset() {
     ee_hist_ = PcHist{};
     iop_hist_ = PcHist{};
     ee_ra_hist_ = PcHist{};
+    triage_ = TriageDiag{};
+    triage::g_rpc.clear();
     iop_hle_.reset();
     iop_hle_.set_disc(iso_.get());
     iop_hle_.boot();
@@ -646,6 +672,10 @@ void Machine::serialize(Stream& st) {
         dmac_.sync();
         core_.s.irq_recheck = true;
         iop_core_.s.irq_recheck = true;
+        // M8 hang triage: per-frame idle deltas restart from the loaded state.
+        triage_.mark_cycles = core_.s.cycles;
+        triage_.mark_ee_idle = idle_cycles_;
+        triage_.mark_iop_idle = iop_idle_cycles_;
     }
 }
 

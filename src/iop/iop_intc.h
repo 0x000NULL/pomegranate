@@ -8,6 +8,7 @@
 // (ps2sdk intrman's CpuSuspendIntr/CpuResumeIntr use it as a global gate).
 // Line numbers: iop_regs.h namespace intc.
 #pragma once
+#include "common/triage.h"
 #include "common/types.h"
 #include "iop/iop_device.h"
 
@@ -47,6 +48,13 @@ public:
 
     void serialize(Stream& s);    ///< "IINT" v1
 
+    /// M8 hang triage: per-line raise / acknowledge counts and times
+    /// (common/triage.h). Diagnostic only: not saved, not hashed, never read
+    /// by emulation; reset() clears it. `clock` = the IOP core's cycle
+    /// counter (EE cycles).
+    void set_diag_clock(const Cycles* clock) { diag_.clock = clock; }
+    const triage::IrqLineStats& diag() const { return diag_; }
+
 private:
     void recompute();
 
@@ -55,6 +63,7 @@ private:
     u32 mask_ = 0;
     u32 ctrl_ = 1;
     bool level_ = false;
+    triage::IrqLineStats diag_;  ///< diagnostic only (not serialized)
 };
 
 }  // namespace ps2::iop

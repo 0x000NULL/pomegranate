@@ -45,6 +45,7 @@
 
 #include "common/counters.h"
 #include "common/log.h"
+#include "common/triage.h"
 #include "iop/hle/iop_hle.h"
 #include "iop/hle/iop_hle_kpriv.h"
 
@@ -147,11 +148,31 @@ void zero_packet(IopHle& h, u32 pkt) {
     for (u32 i = 0; i < kRpcPacket; i += 4) h.wr32(pkt + i, 0);
 }
 
+/// M8 hang triage: append to an RPC history ring (common/triage.h;
+/// diagnostic only, never read back by emulation).
+triage::RpcRecord& diag_push(IopHle& h, triage::RpcRing& ring, u8 kind) {
+    return ring.push(kind, static_cast<Cycles>(rint::now(h)));
+}
+
+void diag_done(IopHle& h, triage::RpcRing& ring, u32 pkt, u32 cd) {
+    if (triage::RpcRecord* r = ring.find_pending(pkt, cd)) {
+        r->state = triage::rpc_state::Done;
+        r->t_done = static_cast<Cycles>(rint::now(h));
+    }
+}
+
 // --- system commands from the EE ---------------------------------------------------------
 
 void on_bind(IopHle& h, const u8* p) {
     const u32 pkt_addr = w(p, 5), cd = w(p, 7), sid = w(p, 8);
     const u32 sd = find_sid(h, sid);
+    triage::RpcRecord& d = diag_push(h, triage::g_rpc.ee_to_iop, triage::rpc_kind::Bind);
+    d.sid = sid;
+    d.sd = sd;
+    d.pkt = pkt_addr;
+    d.cd = cd;
+    d.state = sd ? triage::rpc_state::Done : triage::rpc_state::Unbound;
+    d.t_done = d.t_call;
     const u32 rend = rint::ring_slot(h);
     zero_packet(h, rend);
     h.wr32(rend + 20, pkt_addr);
@@ -180,9 +201,24 @@ void wake_server(IopHle& h, u32 thread) {
             return;
         }
     }
-    // Not parked in sceSifRpcLoop: it is still on its way there (and will
-    // find the request), or it runs its own GetNextRequest loop.
+    // Not parked in sceSifRpcLoop. ps2sdk iop/system/sifcmd sifrpc.c
+    // (sif_cmd_handler_call) wakes the queue's thread with iWakeupThread, so
+    // a server that runs its own sceSifGetNextRequest / SleepThread loop
+    // (FFX's IopSound) is released from its sleep, and any other live thread
+    // gets a wakeup counted for its next SleepThread. A thread that already
+    // runs our sceSifRpcLoop never calls SleepThread (the loop parks in
+    // RExec instead), so it is left alone: it will find the request.
     LOG(sif, "RPC call for server thread %08x that is not parked in sceSifRpcLoop", thread);
+    for (const RExec& e : h.r.exec)
+        if (e.used && e.thread == thread && e.loop) return;
+    const s32 slot = kint::thread_slot(h, thread);
+    if (slot <= 0) return;
+    Tcb& t = h.k.threads[slot];
+    if (!t.used || t.status == ths::DORMANT) return;
+    if ((t.status & ths::WAIT) && t.wait_type == wait::Sleep)
+        h.thread_release(thread, 0, true);
+    else
+        ++t.wakeup_count;
 }
 
 void on_call(IopHle& h, const u8* p, Site site) {
@@ -197,11 +233,20 @@ void on_call(IopHle& h, const u8* p, Site site) {
     c.recv_size = w(p, 11);
     c.rmode = w(p, 12);
     c.sd = w(p, 13);
+    triage::RpcRecord& d = diag_push(h, triage::g_rpc.ee_to_iop, triage::rpc_kind::Call);
+    d.sd = c.sd;
+    d.fno = c.fno;
+    d.send_size = c.send_size;
+    d.recv_size = c.recv_size;
+    d.pkt = c.pkt_addr;
+    d.cd = c.cd;
     if (!sd_registered(h, c.sd)) {
+        d.state = triage::rpc_state::Dropped;
         LOG(sif, "RPC call for unregistered sd %08x (fno %u): dropped", c.sd, c.fno);
         STUB("iop.rpc", "call for an unregistered server (dropped)");
         return;
     }
+    d.sid = h.rd32(c.sd + SD_SID);
     const int idx = rint::hle_server_of(c.sd);
     if (idx >= 0) {
         rint::hle_call(h, static_cast<unsigned>(idx), c, site);
@@ -210,6 +255,7 @@ void on_call(IopHle& h, const u8* p, Site site) {
     const u32 sd = c.sd;
     const u32 base = h.rd32(sd + SD_BASE);
     if (!queue_registered(h, base)) {
+        d.state = triage::rpc_state::Dropped;
         LOG(sif, "RPC call: sd %08x has no registered queue (%08x): dropped", sd, base);
         STUB("iop.rpc", "call for a server without a queue (dropped)");
         return;
@@ -260,6 +306,7 @@ bool client_end(IopHle& h, u32 cd, u32 cid, const u8* p) {
     if (!guest_ptr_ok(cd, 0x28)) return false;
     const u32 pkt = h.rd32(cd + 0);
     if (pkt < rlay::kClientPkt || pkt >= rlay::kClientPkt + rlay::kClientPkts * kRpcPacket) return false;
+    diag_done(h, triage::g_rpc.iop_to_ee, pkt, cd);
     if (cid == kCidRpcCall) {
         const u32 fn = h.rd32(cd + 0x1C);
         if (fn) rint::cb_queue(h, cbkind::RpcEnd, fn, h.rd32(cd + 0x20), 0);
@@ -417,7 +464,12 @@ bool rint::call_rpc_client(IopHle& h, u16 ord, Site site) {
             h.wr32(pkt + 28, cd);
             h.wr32(pkt + 32, sid);
             LOG(sif, "IOP sceSifBindRpc(cd %08x, sid %08x, mode %u)", cd, sid, mode);
+            triage::RpcRecord& d = diag_push(h, triage::g_rpc.iop_to_ee, triage::rpc_kind::Bind);
+            d.sid = sid;
+            d.pkt = pkt;
+            d.cd = cd;
             client_send(h, cd, kCidRpcBind, pkt, mode, 0, 0, 0, site);
+            if (!(h.rd32(pkt + 16) & 2u)) d.state = triage::rpc_state::Dropped;  // freed: never sent
             return true;
         }
         case ord::sifcmd::sceSifCallRpc: {
@@ -449,8 +501,17 @@ bool rint::call_rpc_client(IopHle& h, u16 ord, Site site) {
             h.wr32(pkt + 48, (mode & 1u) ? (end_fn ? 1u : 0u) : 1u);
             LOG(sif, "IOP sceSifCallRpc(cd %08x, fno %u, mode %u, send %d, recv %08x/%u)", cd, fno, mode, ssize,
                 recvbuf, rsize);
+            triage::RpcRecord& d = diag_push(h, triage::g_rpc.iop_to_ee, triage::rpc_kind::Call);
+            d.sd = h.rd32(cd + 0x24);  // the EE server (its sid is resolved from EE RAM when printed)
+            d.fno = fno;
+            d.send_size = static_cast<u32>(ssize);
+            d.recv_size = rsize;
+            d.pkt = pkt;
+            d.cd = cd;
+            if (h.rd32(pkt + 48) == 0) d.state = triage::rpc_state::NoWait;
             client_send(h, cd, kCidRpcCall, pkt, mode, sendbuf, h.rd32(cd + 0x14), ssize > 0 ? static_cast<u32>(ssize) : 0,
                         site);
+            if (!(h.rd32(pkt + 16) & 2u)) d.state = triage::rpc_state::Dropped;  // freed: never sent
             return true;
         }
         case ord::sifcmd::sceSifCheckStatRpc: {
@@ -509,6 +570,7 @@ void rint::rpc_packet(IopHle& h, u32 cid, const u8* pkt, u32 size, Site site) {
 
 void rint::rpc_reply(IopHle& h, const RCall& c, u32 data, u32 size) {
     if (c.recvbuf == 0 || data == 0) size = 0;
+    diag_done(h, triage::g_rpc.ee_to_iop, c.pkt_addr, c.cd);
     const u32 rend = rint::ring_slot(h);
     zero_packet(h, rend);
     h.wr32(rend + 20, c.pkt_addr);

@@ -16,6 +16,7 @@
 
 #include "common/counters.h"
 #include "common/log.h"
+#include "common/triage.h"
 #include "disc/block_device.h"
 #include "machine/machine.h"
 #include "sif/sif.h"
@@ -527,4 +528,55 @@ TEST_CASE("IOP RPC: malformed SIF1 packets are counted and dropped") {
     CHECK(e.m->iop_hle().r.ee_cmd_buf == kEeCmdBuf);
     CHECK(g_counters.total(Cat::stub) >= 1);
     CHECK(g_counters.total(Cat::iop_import) == 0);
+}
+
+TEST_CASE("IOP RPC: a CALL wakes a server sleeping in its own GetNextRequest/SleepThread loop (iWakeupThread)") {
+    // ps2sdk iop/system/sifcmd sif_cmd_handler_call: iWakeupThread(qd->thread_id)
+    // when the queue is not active. FFX's IopSound runs such a loop instead
+    // of sceSifRpcLoop. The test builds the queue, the server and a sleeping
+    // thread by hand; the thread's code is a spin loop.
+    EeSim e;
+    e.init_rpc();
+    iop::hle::IopHle& h = e.m->iop_hle();
+    constexpr u32 kQd = 0x00180000u, kSd = 0x00180100u, kCode = 0x00180200u, kSid = 0x00004321u;
+    constexpr u32 kSlot = 100;
+    auto iw32 = [&](u32 a, u32 v) { std::memcpy(e.iop(a), &v, 4); };
+    iw32(kCode, 0x1000FFFFu);  // beq $0, $0, -1
+    iw32(kCode + 4, 0);
+    iop::hle::Tcb& t = h.k.threads[kSlot];
+    REQUIRE(!t.used);
+    t = iop::hle::Tcb{};
+    t.used = 1;
+    t.gen = 1;
+    t.status = iop::hle::ths::WAIT;
+    t.wait_type = iop::hle::wait::Sleep;
+    t.prio = t.init_prio = 64;
+    t.ctx.pc = kCode;
+    t.ctx.sr = 0x401u;  // IEc + IM2, as the kernel starts threads (kThreadSr)
+    t.ctx.ictrl = 1;
+    const u32 tid = (iop::hle::htype::Thread << 16) | (kSlot << 8) | 1u;
+    // SifRpcDataQueue_t {thread_id, active, link, start, end, next} and one
+    // SifRpcServerData_t {sid ... link 0x38, next 0x3C, base 0x40}.
+    std::memset(e.iop(kQd), 0, 0x200);
+    iw32(kQd + 0x00, tid);
+    iw32(kQd + 0x08, kSd);
+    iw32(kSd + 0x00, kSid);
+    iw32(kSd + 0x40, kQd);
+    iw32(iop::hle::rlay::kHleQueue + 0x14, kQd);  // chain it after the HLE queue
+    const Pkt b = e.bind(kSid, kEeCd);
+    REQUIRE(word(b, 9) == kSd);
+    e.call(kSd, 0, 1, {}, kEeRecv, 4, 1);
+    e.pump(40000);
+    CHECK(e.iop32(kQd + 0x0C) == kSd);  // queued
+    CHECK(!(h.k.threads[kSlot].status & iop::hle::ths::WAIT));
+    CHECK(h.k.threads[kSlot].wakeup_count == 0);
+    // Not asleep any more: the next CALL counts a wakeup for its next SleepThread.
+    e.call(kSd, 0, 1, {}, kEeRecv, 4, 1);
+    e.pump(40000);
+    CHECK(h.k.threads[kSlot].wakeup_count == 1);
+    // The hang-triage history holds both calls, unanswered.
+    const triage::RpcRing& r = triage::g_rpc.ee_to_iop;
+    REQUIRE(r.size() >= 2);
+    CHECK(r.at(r.size() - 1).sid == kSid);
+    CHECK(r.at(r.size() - 1).state == triage::rpc_state::Pending);
 }

@@ -8,6 +8,7 @@
 // INT0 level = (stat & mask) != 0, pushed to the IrqLine only on change.
 // Sources: ps2tek "INTC"; ps2sdk ee/kernel/include/kernel.h (line numbers).
 #pragma once
+#include "common/triage.h"
 #include "common/types.h"
 #include "ee/io_device.h"
 
@@ -51,6 +52,12 @@ public:
 
     void serialize(Stream& s);      ///< "INTC" v1
 
+    /// M8 hang triage: per-line raise / acknowledge counts and times
+    /// (common/triage.h). Diagnostic only: not saved, not hashed, never read
+    /// by emulation; reset() clears it. `clock` = the EE cycle counter.
+    void set_diag_clock(const Cycles* clock) { diag_.clock = clock; }
+    const triage::IrqLineStats& diag() const { return diag_; }
+
 private:
     void recompute();
 
@@ -58,6 +65,7 @@ private:
     u32 stat_ = 0;
     u32 mask_ = 0;
     bool level_ = false;            ///< last level pushed to line_
+    triage::IrqLineStats diag_;     ///< diagnostic only (not serialized)
 };
 
 }  // namespace ps2::ee

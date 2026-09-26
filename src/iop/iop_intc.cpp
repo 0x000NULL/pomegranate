@@ -13,6 +13,7 @@ void IopIntc::reset() {
     mask_ = 0;
     ctrl_ = 1;
     level_ = false;
+    diag_.clear();
     out_.set(false);
 }
 
@@ -20,11 +21,13 @@ void IopIntc::raise(unsigned line) {
     if (line >= 32) return;
     LOG(intc, "iop intc raise line %u", line);
     stat_ |= 1u << line;
+    diag_.on_raise(line);
     recompute();
 }
 
 void IopIntc::ack(unsigned line) {
     if (line >= 32) return;
+    diag_.on_ack(stat_ & (1u << line));
     stat_ &= ~(1u << line);
     recompute();
 }
@@ -70,7 +73,10 @@ u32 IopIntc::read(u32 addr, unsigned bytes) {
 void IopIntc::write(u32 addr, unsigned bytes, u32 value) {
     (void)bytes;
     switch (addr & ~3u) {
-        case intc::I_STAT: stat_ &= value; break;  // write 0 to acknowledge
+        case intc::I_STAT:  // write 0 to acknowledge
+            diag_.on_ack(stat_ & ~value);
+            stat_ &= value;
+            break;
         case intc::I_MASK: mask_ = value; break;
         case intc::I_CTRL: ctrl_ = value; break;
         default: return;

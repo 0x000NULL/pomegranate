@@ -29,6 +29,7 @@
 #include "gs_output.h"
 #include "common/input.h"
 #include "machine/machine.h"
+#include "machine/triage.h"
 
 using namespace ps2;
 
@@ -230,6 +231,7 @@ int cmd_elf(int argc, char** argv) {
                      r.frames, m.core().s.instructions, m.sio().captured().size(), m.fio_hook_pc(), m.state_hash());
         cli::print_gs_summary(f, m, dumper);
         g_counters.print_ranked(f);
+        print_triage(f, m);  // M8 hang triage (machine/triage.h), ends with the "triage:" verdict
         if (f != stdout) std::fclose(f);
         else std::fflush(f);
     }

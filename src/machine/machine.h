@@ -244,6 +244,25 @@ public:
     const PcHist& iop_pc_hist() const { return iop_hist_; }
     const PcHist& ee_ra_hist() const { return ee_ra_hist_; }
 
+    /// M8 hang triage (machine/triage.h): per-frame idle accounting and the
+    /// DMAC INT1 edge history. Diagnostic only, like PcHist: not saved, not
+    /// in state_hash(), never read by emulation; reset() clears it.
+    struct TriageDiag {
+        static constexpr unsigned kFrames = 64;
+        struct Frame {
+            Cycles cycles = 0;    ///< EE cycles this frame (vblank start to vblank start)
+            Cycles ee_idle = 0;   ///< of which the EE was parked
+            Cycles iop_idle = 0;  ///< of which the IOP was parked
+            u32 ee_pc = 0;        ///< EE pc when the frame ended (spin-loop detection)
+        };
+        Frame frame[kFrames]{};
+        u64 frames = 0;  ///< frames recorded (frame[(frames - 1) % kFrames] is the newest)
+        Cycles mark_cycles = 0, mark_ee_idle = 0, mark_iop_idle = 0;
+        u64 int1_rises = 0;
+        Cycles int1_last_rise = -1;
+    };
+    const TriageDiag& triage_diag() const { return triage_; }
+
     Cycles iop_idle_cycles() const { return iop_idle_cycles_; }
     u64 frames() const { return vblank_.frames(); }
     Cycles idle_cycles() const { return idle_cycles_; }
@@ -351,6 +370,7 @@ private:
     PcHist ee_hist_;
     PcHist iop_hist_;
     PcHist ee_ra_hist_;
+    TriageDiag triage_;
 
     u8 elf_sha_[32]{};
     bool elf_loaded_ = false;

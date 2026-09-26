@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One compact block per ROM from a sweep directory (tools/sweep/sweep.py):
-progress numbers, the last IOP events, and the top counters.
+progress numbers, the last IOP events, the top counters, and (M8) the
+hang-triage verdict line with its idle share and first hints.
 
     python3 tools/sweep/triage.py runs/sweep [--only SUBSTR]
 """
@@ -48,6 +49,15 @@ def main():
             print('   ev:', e[:150])
         for c in counters[:6]:
             print('   ct:', c[:150])
+        # M8 hang triage (src/machine/triage.h): the verdict, the idle share
+        # and the first few hints (unanswered RPCs, masked lines, ...).
+        if 'triage' in kv:
+            print(f"   triage: {kv['triage'][:300]}")
+            if 'idle' in kv:
+                print(f"   idle: {kv['idle']}")
+            hints = [ln[len('triage_hint: '):] for ln in text if ln.startswith('triage_hint: ')]
+            for h in hints[:4]:
+                print('   hint:', h[:150])
 
 
 if __name__ == '__main__':

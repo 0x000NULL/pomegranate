@@ -92,6 +92,12 @@ public:
     // --- the kernel's view (HLE syscalls) -----------------------------------------
     u32 stat() const { return stat_; }
     u32 chcr(unsigned ch) const;
+    /// M8 hang triage (read-only views of the channel / control registers).
+    u32 madr(unsigned ch) const { return ch < kChannels ? ch_[ch].madr : 0; }
+    u32 qwc(unsigned ch) const { return ch < kChannels ? ch_[ch].qwc : 0; }
+    u32 tadr(unsigned ch) const { return ch < kChannels ? ch_[ch].tadr : 0; }
+    u32 ctrl() const { return ctrl_; }
+    u32 pcr() const { return pcr_; }
     /// _EnableDmac / _DisableDmac: set / clear CIM bit `ch`.
     void set_irq_enabled(unsigned ch, bool on);
     /// The kernel's DMAC dispatcher acknowledges CIS bit `ch`.

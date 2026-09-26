@@ -15,6 +15,7 @@ Intc::Intc(IrqLine int0) : line_(int0) {}
 void Intc::reset() {
     stat_ = 0;
     mask_ = 0;
+    diag_.clear();
     recompute();
 }
 
@@ -36,10 +37,12 @@ void Intc::raise(unsigned line) {
     if (!bit) return;
     LOG(intc, "raise line %u (stat %04x -> %04x, mask %04x)", line, stat_, stat_ | bit, mask_);
     stat_ |= bit;
+    diag_.on_raise(line);
     recompute();
 }
 
 void Intc::ack(unsigned line) {
+    diag_.on_ack(stat_ & line_bit(line));
     stat_ &= ~line_bit(line);
     recompute();
 }
@@ -79,6 +82,7 @@ void Intc::write32(u32 addr, u32 v) {
     switch (reg) {
         case intc::I_STAT:
             // Write 1 to clear (acknowledge).
+            diag_.on_ack(stat_ & v & intc::VALID_MASK);
             stat_ &= ~(v & intc::VALID_MASK);
             recompute();
             return;
