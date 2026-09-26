@@ -102,19 +102,29 @@ bool Ds2Pad::exchange(std::span<const u8> in, std::span<u8> out) {
             len = kConfigPayload;
             switch (cmd) {
                 case pad::CMD_SET_VREF_PARAM:
-                    // TODO(verify): reply content undocumented. ps2sdk padman
-                    // only checks F3; Sony's padman (Kingdom Hearts, Beyond
-                    // Good & Evil) retries until the reply has the config
-                    // commands' trailing 5Ah, like 41h/4Fh (M6).
+                    // Byte 8 = 5Ah is pinned by Sony's ds2o 2.02 (Kingdom
+                    // Hearts disc): its 40h routine (.text+0xF2C) succeeds iff
+                    // `outbuf[8] == 0x5A` (lbu 40(sp); xori 0x5a; sltiu 1),
+                    // and its state machine gives up after 10 failures
+                    // (+0x5F4, `sltiu v0,v0,10`) - B2's "not inserted"
+                    // screen. ps2sdk padman VrefParam checks F3 only.
+                    // TODO(verify): byte 5 echoes byte 4 of the command; every
+                    // Sony driver seen (ds2o, padman) sends 02h there, so the
+                    // echo and a constant 02h cannot be told apart.
                     payload[2] = arg(4);
                     payload[5] = pad::REPLY_ACK;
                     break;
                 case pad::CMD_QUERY_MASKED_MODE:
-                    // The DS2's capability mask (all 18 buttons/sticks report
-                    // pressure/analog data: FF FF 03), not the 4Fh mask set so
-                    // far - Sony's padman reads it before any 4Fh to decide the
-                    // pad is a DUALSHOCK 2 (Kingdom Hearts, Beyond Good & Evil
-                    // refused a mask of 0). TODO(verify) the exact bytes.
+                    // nocash psx-spx (Controllers, DualShock config commands):
+                    // 41h reports the controller's enabled input capabilities
+                    // and the response varies with the current mode; it gives
+                    // no bytes. Both ps2sdk padman QueryButtonMask (padCmds.c)
+                    // and Sony's ds2o 2.02 (.text+0xD88) take bytes 3..6 as
+                    // the mask only `if (outbuffer[8] == 0x5A)` and use 0
+                    // otherwise. The DS2's full capability FF FF 03 (+ 5Ah) is
+                    // answered in every mode, not the 4Fh mask set so far.
+                    // TODO(verify): the digital-mode reply (psx-spx: mode
+                    // dependent, bytes not given); see the capture request.
                     payload[0] = 0xFF;
                     payload[1] = 0xFF;
                     payload[2] = 0x03;
@@ -154,7 +164,10 @@ bool Ds2Pad::exchange(std::span<const u8> in, std::span<u8> out) {
                     press_mask_ = static_cast<u32>(arg(3)) | (static_cast<u32>(arg(4)) << 8) |
                                   (static_cast<u32>(arg(5)) << 16);
                     recompute_mode();
-                    payload[5] = pad::REPLY_ACK;  // TODO(verify): reply content
+                    // Byte 8 = 5Ah is pinned by Sony's ds2o 2.02 (.text+0xE64,
+                    // which sends the mask FF FF 03 00): it accepts iff
+                    // `outbuf[8] == 0x5A`. TODO(verify): bytes 3..7 (zeros).
+                    payload[5] = pad::REPLY_ACK;
                     break;
                 default: break;
             }

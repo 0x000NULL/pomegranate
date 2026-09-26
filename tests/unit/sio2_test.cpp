@@ -166,6 +166,18 @@ TEST_CASE("IOP devices: SIO2 unplugged pad reports no device in RECV1") {
     CHECK(f.sio2.read(sio2::RECV1, 4) == sio2::recv1::VALUE_DISCONNECTED);
 }
 
+TEST_CASE("IOP devices: SIO2 RECV1 passes Sony ds2o's transfer check only for an answered pad") {
+    // ds2o 2.02 (.text+0x12E8): a transfer failed iff (RECV1 >> 14) & 3.
+    Fix f;
+    fifo_transfer(f, {desc(0, 5, 5)}, {0x01, 0x42, 0x00, 0x00, 0x00}, 5);
+    CHECK(((f.sio2.read(sio2::RECV1, 4) >> 14) & 3u) == 0);
+    input::PadState st;
+    st.connected = false;
+    f.sio2.pad(0).set_state(st);
+    fifo_transfer(f, {desc(0, 5, 5)}, {0x01, 0x42, 0x00, 0x00, 0x00}, 5);
+    CHECK(((f.sio2.read(sio2::RECV1, 4) >> 14) & 3u) != 0);
+}
+
 TEST_CASE("IOP devices: SIO2 DMA transfer - ch11 blocks in, completion waits for ch12, one reply per block") {
     Fix f;
     const u32 flags = sio2::send3::TX_DMA | sio2::send3::RX_DMA | sio2::send3::NORMAL_TR;

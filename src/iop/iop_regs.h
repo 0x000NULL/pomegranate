@@ -712,8 +712,11 @@ inline constexpr u32 VALUE_DISCONNECTED = 0x1D100;
 /// (RECV1 & 0xF000) == 0x1000 after every card transfer.
 constexpr u32 slot_error(unsigned index) { return 0x10000u << index; }
 /// Set with the per-slot error bits when any command went unanswered (the
-/// 0xC000 of the observed 0x1D100). TODO(verify): which of bits 14/15
-/// hardware sets for a missing ACK; bit 13 must stay clear or padman drops
+/// 0xC000 of the observed 0x1D100). Sony's ds2o 2.02 (Kingdom Hearts disc,
+/// .text+0x12E8) treats a transfer as failed iff `(stat6c >> 14) & 3`,
+/// stat6c being RECV1 as sio2man's sio2_transfer2 returns it, so either bit
+/// alone is enough. TODO(verify): which of bits 14/15 hardware sets for a
+/// missing ACK (ds2o cannot tell); bit 13 must stay clear or padman drops
 /// the other port's reply of the same transfer.
 inline constexpr u32 ERROR_BITS = 0xC000;
 }  // namespace recv1
@@ -745,8 +748,13 @@ inline constexpr u8 REPLY_CONFIG_MODE = 0xF3;
 /// Config-mode commands are 9-byte packets (ps2sdk padman sio2Cmds.c
 /// "Config" table: 01 cmd 00 + 6 argument bytes); padman accepts a reply
 /// only when byte 1 is F3.
-inline constexpr u8 CMD_SET_VREF_PARAM = 0x40;     ///< ps2sdk sio2CmdSetSetVrefParam: byte 3 index, byte 4 value
-inline constexpr u8 CMD_QUERY_MASKED_MODE = 0x41;  ///< config mode only; reply 3 mask bytes, 00, 00, 5A
+/// 40h: ps2sdk sio2CmdSetSetVrefParam: byte 3 index, byte 4 value (02h from
+/// every Sony driver seen); Sony's ds2o requires reply byte 8 = 5Ah.
+inline constexpr u8 CMD_SET_VREF_PARAM = 0x40;
+/// 41h: config mode only. nocash psx-spx: reports the enabled input
+/// capabilities, response mode dependent (no bytes given); ps2sdk padman and
+/// ds2o take bytes 3..6 as the mask only when byte 8 is 5Ah.
+inline constexpr u8 CMD_QUERY_MASKED_MODE = 0x41;
 inline constexpr u8 CMD_READ_DATA = 0x42;          ///< poll buttons / sticks / pressures
 inline constexpr u8 CMD_CONFIG_MODE = 0x43;        ///< byte 3: 1 = enter, 0 = exit
 /// Set main mode (ps2sdk padman sio2Cmds.c ConfigSetMainMode: 01 44 00 mode
