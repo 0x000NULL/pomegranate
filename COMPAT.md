@@ -13,30 +13,30 @@ from a `tests/regress/<id>/checkpoints.json` checkpoint tagged `"tier"` whose PN
 | SLUS-20666 | Disgaea - Hour of Darkness (USA) | A | T3 | T1 | 1680 |  | 9614b40 | picture@483, budget-frames@1800 |
 | SLUS-21005 | Kingdom Hearts II | P1 | T3 | T0 |  |  |  | picture@241, budget-frames@1800 |
 | SLUS-21230 | We Love Katamari | P2 | T3 | T0 |  |  |  | picture@118, budget-frames@1800 |
-| SLUS-21782 | Shin Megami Tensei - Persona 4 | P3 | T3 | T0 |  | B3 |  | black, budget-frames@1800 |
+| SLUS-21782 | Shin Megami Tensei - Persona 4 | P3 | T3 | T0 |  | B3 |  | picture@161, budget-frames@1800 |
 | SLUS-20312 | Final Fantasy X | P4 | T3 | T0 |  | B3 |  | black, budget-frames@1800 |
 | SCUS-97481 | God of War II | S | T2 | T0 |  |  |  | picture@71, budget-frames@1800 |
 | SLUS-20763 | Beyond Good & Evil |  | T2 | T0 |  |  |  | picture@4, budget-frames@1800 |
-| SLUS-21269 | Bully (USA) |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
-| SCUS-97105 | Fantavision (USA) |  | T2 | T0 |  | B1 | ae7dc1d | picture@245, budget-frames@1800 |
-| SLUS-20672 | Final Fantasy X-2 |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
+| SLUS-21269 | Bully (USA) |  | T2 | T0 |  | B3 |  | picture@11, budget-frames@1800 |
+| SCUS-97105 | Fantavision (USA) |  | T2 | T0 |  | B1 | c8a8812 | picture@245, budget-frames@1800 |
+| SLUS-20672 | Final Fantasy X-2 |  | T2 | T0 |  | B3 |  | picture@539, budget-frames@1800 |
 | SCUS-97399 | God of War |  | T2 | T0 |  |  |  | picture@4, budget-frames@1800 |
-| SLUS-20946 | Grand Theft Auto - San Andreas |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
-| SLUS-20552 | Grand Theft Auto - Vice City |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
-| SLUS-20062 | Grand Theft Auto III |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
-| SLUS-20370 | Kingdom Hearts |  | T2 | T0 |  | B2 |  | picture@42, budget-frames@1800 |
-| SLUS-21799 | Kingdom Hearts - Re-Chain of Memories |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
+| SLUS-20946 | Grand Theft Auto - San Andreas |  | T2 | T0 |  | B3 |  | picture@125, budget-frames@1800 |
+| SLUS-20552 | Grand Theft Auto - Vice City |  | T2 | T0 |  | B3 |  | picture@17, budget-frames@1800 |
+| SLUS-20062 | Grand Theft Auto III |  | T2 | T0 |  | B3 |  | picture@13, budget-frames@1800 |
+| SLUS-20370 | Kingdom Hearts |  | T2 | T0 |  |  |  | picture@42, budget-frames@1800 |
+| SLUS-21799 | Kingdom Hearts - Re-Chain of Memories |  | T2 | T0 |  | B3 |  | picture@36, budget-frames@1800 |
 | SLUS-20814 | Max Payne 2 - The Fall of Max Payne |  | T2 | T0 |  | B3 |  | picture@28, budget-frames@1800 |
-| SLUS-21355 | Midnight Club 3 - DUB Edition Remix |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
+| SLUS-21355 | Midnight Club 3 - DUB Edition Remix |  | T2 | T0 |  | B3 |  | picture@105, budget-frames@1800 |
 | SLUS-21351 | Need for Speed - Most Wanted - Black Edition (USA) |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
 | SCUS-97199 | Ratchet & Clank |  | T2 | T0 |  |  |  | picture@15, budget-frames@1800 |
 | SCUS-97268 | Ratchet & Clank - Going Commando |  | T2 | T0 |  |  |  | picture@23, budget-frames@1800 |
 | SCUS-97353 | Ratchet & Clank - Up Your Arsenal |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
 | SCUS-97465 | Ratchet - Deadlocked |  | T2 | T0 |  |  |  | picture@38, budget-frames@1800 |
 | SCUS-97472 | Shadow of the Colossus |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
-| SLUS-21621 | Shin Megami Tensei - Persona 3 FES |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
-| SLUS-20898 | Star Wars - Battlefront |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
+| SLUS-21621 | Shin Megami Tensei - Persona 3 FES |  | T2 | T0 |  | B3 |  | picture@393, budget-frames@1800 |
+| SLUS-20898 | Star Wars - Battlefront |  | T2 | T0 |  | B3 |  | picture@104, budget-frames@1800 |
 | SLUS-21240 | Star Wars - Battlefront II |  | T2 | T0 |  | B3 |  | black, fatal@5 |
 | SLUS-21201 | Tales of Legendia |  | T2 | T0 |  | B3 |  | picture@35, budget-frames@1800 |
-| SLUS-21386 | Tales of the Abyss |  | T2 | T0 |  | B3 |  | black, budget-frames@1800 |
+| SLUS-21386 | Tales of the Abyss |  | T2 | T0 |  | B3 |  | picture@181, budget-frames@1800 |
 | SLUS-20951 | Viewtiful Joe |  | T2 | T0 |  |  |  | picture@52, budget-frames@1800 |
