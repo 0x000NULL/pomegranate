@@ -1,0 +1,7 @@
+{
+  "image": "Bully (USA).chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 1800, "crc": "c87df159", "note": "intro title card: gold BULLY logo over the Bullworth crest (not a menu; after skipping the intro the Jimmy loading screen never finishes, lane K2 report)" }
+  ]
+}

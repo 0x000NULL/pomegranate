@@ -1,0 +1,7 @@
+{
+  "image": "Grand Theft Auto - San Andreas.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 1600, "crc": "fb896bed", "note": "intro title card: grand theft auto San Andreas logo on black (not a menu; after skipping the intro the screen stays black, lane K2 report)" }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "image": "Grand Theft Auto III .chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 1800, "crc": "b5114d3d", "note": "intro title card: grand theft auto III logo on black (not a menu; skipping the intro loads the game and hits an EE address error at ~3000, lane K2 report)" }
+  ]
+}

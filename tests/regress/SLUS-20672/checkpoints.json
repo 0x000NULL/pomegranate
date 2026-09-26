@@ -1,0 +1,7 @@
+{
+  "image": "Final Fantasy X-2 .chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 1000, "crc": "b7d00ca5", "tier": "T1", "note": "title screen: Yuna/Rikku/Paine artwork, FINAL FANTASY X-2 logo, two-item menu (New Game / Load) - the menu labels render in katakana on this US disc (see lane K2 report), (c) 2003 Square" }
+  ]
+}

@@ -1,0 +1,41 @@
+# Star Wars Battlefront (SLUS-20898): attract screen -> Start -> Pick a profile
+# -> Create -> name entry (Start = done, default "PLAYER 1") -> difficulty
+# (Cross on the default) -> save profile to the fresh card (Cross = Save) -> main menu
+# -> Singleplayer -> era -> Battle of Naboo briefing (Cross x5) -> Accept -> load ->
+# spawn point (Cross) -> battle droid (Cross) -> in game at ~6700; right stick
+# held right 6950-7010 turns the camera (T2).
+# Grammar: common/input.h ("<frame> <port> <state>").
+1600 0 start
+1620 0 none
+1900 0 cross
+1920 0 none
+2100 0 start
+2120 0 none
+2300 0 cross
+2320 0 none
+2500 0 cross
+2520 0 none
+3100 0 cross
+3120 0 none
+3300 0 cross
+3320 0 none
+3500 0 cross
+3520 0 none
+3700 0 cross
+3720 0 none
+3900 0 cross
+3920 0 none
+4100 0 cross
+4120 0 none
+5000 0 cross
+5020 0 none
+5400 0 cross
+5420 0 none
+5800 0 cross
+5820 0 none
+6200 0 cross
+6220 0 none
+6600 0 cross
+6620 0 none
+6950 0 rx=255
+7010 0 none

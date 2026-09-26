@@ -1,0 +1,7 @@
+{
+  "image": "Tales of Legendia.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 2300, "crc": "ccf92739", "note": "opening movie: TALES OF LEGENDIA logo over the lake (not a menu; Start skips to a black screen that never ends, lane K2 report)" }
+  ]
+}

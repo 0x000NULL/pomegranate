@@ -1,0 +1,7 @@
+{
+  "image": "Grand Theft Auto - Vice City.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 3500, "crc": "5b770eb6", "note": "intro title card: grand theft auto Vice logo over the palm-tree sunset (not a menu; after skipping the intro the load screen never finishes, lane K2 report)" }
+  ]
+}

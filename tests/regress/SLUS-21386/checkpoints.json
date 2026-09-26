@@ -1,0 +1,8 @@
+{
+  "image": "Tales of the Abyss.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 200, "crc": "b6d8c072", "note": "Notice panel: Checking memory card (PS2) in MEMORY CARD slot 1 (fresh card detected)" },
+    { "frame": 1700, "crc": "7ed03c27", "tier": "T1", "note": "title menu: Tales of the Abyss emblem over the library, New Game / Continue / Config, (c) Kosuke Fujishima / Namco Bandai" }
+  ]
+}
