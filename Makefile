@@ -91,7 +91,7 @@ run2: build
 	@cat runs/run2/latest.txt
 
 regress: build
-	$(PS2EMU) regress tests/regress --roms-dir roms
+	$(PS2EMU) regress tests/regress --roms-dir roms --jit --gs-threads 6
 
 # M7: determinism ledger (tests/determinism/ledger.txt) and the speed bench.
 ledger: build

@@ -1,5 +1,7 @@
-// `ps2emu regress <dir> [--roms-dir D] [--only ID]`: replay every game in
-// <dir>/<id>/checkpoints.json and compare frame CRCs at the checkpoints.
+// `ps2emu regress <dir> [--roms-dir D] [--only ID] [--jit] [--gs-threads N]
+//                       [--wav F] [--dump-frames DIR [--dump-every N]] [--card-out F]`:
+// replay every game in <dir>/<id>/checkpoints.json and compare frame CRCs at
+// the checkpoints.
 //
 // checkpoints.json (hand-written, a tiny subset of JSON parsed here):
 //   { "image": "<file name under the roms dir>",
@@ -16,6 +18,27 @@
 // relative to <dir>/<id>/. Either way the card lives in memory only - every
 // replay starts from the same pristine card and nothing is written back.
 //
+// M8 (lane D3): an optional "reboot": [frame, ...] key (before
+// "checkpoints") power-cycles the console at those vblanks: when the replay
+// reaches frame R, the Machine is destroyed and a new one boots the disc
+// again from SYSTEM.CNF, with each slot's card carried over as the old
+// machine left it (its whole image, including everything the game saved).
+// Nothing else survives, exactly like a second `ps2emu run --mc1 F` process
+// on the card file the first one wrote - this is the save/load round trip
+// proof, and it needs no committed card image. Frame numbers stay global:
+// input.txt events, checkpoints and the frame dump count from the first
+// boot (the new machine's frame k is replay frame R + k), so the input
+// script simply continues. Deterministic: the carried card is a pure
+// function of the replay so far.
+//
+// Options. --jit / --gs-threads N choose the EE JIT and GS raster threads
+// (PS2EMU_PROMPT_PHASE2.md §1: regress runs use them; the ledger and a plain
+// replay prove the CRCs are identical). --wav F (with --only) writes the
+// SPU2 output of the whole replay, across reboots. --dump-frames DIR writes
+// DIR/<id>/frame_NNNNN.png (global frame numbers) for every checkpoint frame
+// and, with --dump-every N, every N-th frame. --card-out F (with --only)
+// writes slot 1's final card image (for `ps2emu mc ls|check`).
+//
 // Exit codes: 0 every checkpoint matched, 1 a mismatch or a run failure,
 // 2 usage, 7 host error (unreadable directory / malformed json).
 #include <algorithm>
@@ -29,6 +52,7 @@
 
 #include "cli_util.h"
 #include "commands.h"
+#include "common/audio.h"
 #include "common/counters.h"
 #include "common/input.h"
 #include "common/log.h"
@@ -54,7 +78,8 @@ struct Game {
     std::string id;
     std::string image;
     std::vector<Checkpoint> cps;
-    std::string mc[2];  ///< "" = empty slot, "fresh", or an image path
+    std::string mc[2];         ///< "" = empty slot, "fresh", or an image path
+    std::vector<u64> reboots;  ///< ascending global frames (see the header)
 };
 
 /// The string value following `"key"` from `pos`, or "" (advances pos).
@@ -72,6 +97,31 @@ std::string json_string(const std::string& s, const char* key, size_t& pos) {
     return s.substr(p + 1, e - p - 1);
 }
 
+/// `"reboot": [n, n, ...]` before the checkpoints; false if malformed.
+bool parse_reboots(const std::string& text, size_t cps_at, std::vector<u64>& out) {
+    const size_t k = text.find("\"reboot\"");
+    if (k == std::string::npos || k > cps_at) return true;
+    const size_t open = text.find('[', k);
+    const size_t close = text.find(']', k);
+    if (open == std::string::npos || close == std::string::npos || close < open) return false;
+    const char* p = text.c_str() + open + 1;
+    const char* end = text.c_str() + close;
+    while (p < end) {
+        if (*p >= '0' && *p <= '9') {
+            char* q = nullptr;
+            const u64 v = std::strtoull(p, &q, 10);
+            if (v == 0 || (!out.empty() && v <= out.back())) return false;
+            out.push_back(v);
+            p = q;
+        } else if (*p == ',' || *p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') {
+            ++p;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool parse_game(const std::string& text, Game& g) {
     size_t pos = 0;
     g.image = json_string(text, "image", pos);
@@ -83,7 +133,8 @@ bool parse_game(const std::string& text, Game& g) {
         const size_t k = text.find(std::string("\"") + key + "\"");
         if (k != std::string::npos && k < cps_at) g.mc[slot] = json_string(text, key, q);
     }
-    size_t p = text.find("\"checkpoints\"");
+    if (!parse_reboots(text, cps_at, g.reboots)) return false;
+    size_t p = cps_at;
     if (p == std::string::npos) return false;
     for (;;) {
         const size_t f = text.find("\"frame\"", p);
@@ -101,16 +152,47 @@ bool parse_game(const std::string& text, Game& g) {
     return !g.cps.empty();
 }
 
+/// The frame sink: checkpoint CRCs and the optional PNG dump, indexed by
+/// the global replay frame (machine frame + the frames before the last
+/// reboot).
 struct Sink {
     Game* g = nullptr;
+    u64 offset = 0;
+    std::string dump_dir;  ///< "" = no PNGs
+    u64 dump_every = 0;    ///< 0 = checkpoint frames only
+    bool dump_failed = false;
+
     static void on_frame(void* self, const gs::Frame& f, u64 index) {
         Sink* s = static_cast<Sink*>(self);
+        const u64 at = index + s->offset;
+        bool is_cp = false;
         for (Checkpoint& c : s->g->cps)
-            if (c.frame == index) {
+            if (c.frame == at) {
                 c.seen = true;
                 c.actual = f.crc();
+                is_cp = true;
             }
+        if (s->dump_dir.empty() || s->dump_failed) return;
+        if (!is_cp && (s->dump_every == 0 || at % s->dump_every != 0)) return;
+        std::vector<u8> png;
+        if (!gs::encode_png(f, png)) return;
+        char name[32];
+        std::snprintf(name, sizeof name, "/frame_%05llu.png", static_cast<unsigned long long>(at));
+        if (!cli::write_whole_file(s->dump_dir + name, png.data(), png.size())) {
+            std::fprintf(stderr, "ps2emu regress: cannot write %s%s (frame dumping stopped)\n", s->dump_dir.c_str(),
+                         name);
+            s->dump_failed = true;
+        }
     }
+};
+
+/// The input script seen from a rebooted machine: its frame k is replay
+/// frame offset + k.
+class OffsetInput final : public input::InputSource {
+public:
+    const input::InputSource* src = nullptr;
+    u64 offset = 0;
+    input::PadState at(u64 frame, unsigned port) const override { return src->at(frame + offset, port); }
 };
 
 /// The card image for a checkpoints.json "mcN" value (see the header).
@@ -127,7 +209,8 @@ bool card_image(const std::filesystem::path& game_dir, const std::string& spec, 
     return true;
 }
 
-bool boot(const std::string& path, Machine*& out, std::unique_ptr<Machine>& holder, std::string& err) {
+bool boot(const std::string& path, const MachineConfig& base, Machine*& out, std::unique_ptr<Machine>& holder,
+          std::string& err) {
     auto dev = disc::open_image(path, &err);
     if (!dev) return false;
     disc::Iso9660 iso;
@@ -150,10 +233,11 @@ bool boot(const std::string& path, Machine*& out, std::unique_ptr<Machine>& hold
         err = "boot ELF not found: " + sc.boot2;
         return false;
     }
-    MachineConfig cfg;
+    MachineConfig cfg = base;
     cfg.libc_fio_hook = false;
     const std::string& vm = sc.vmode;
     cfg.region = (vm == "PAL" || vm == "pal") ? ee::Region::Pal : ee::Region::Ntsc;
+    holder.reset();  // a reboot: the old machine (and its GS threads) go first
     holder = std::make_unique<Machine>(cfg);
     out = holder.get();
     auto dev2 = disc::open_image(path, &err);
@@ -164,20 +248,43 @@ bool boot(const std::string& path, Machine*& out, std::unique_ptr<Machine>& hold
 }  // namespace
 
 int cmd_regress(int argc, char** argv) {
-    std::string dir, roms = "roms", only;
+    std::string dir, roms = "roms", only, wav_path, dump_dir, card_out;
+    MachineConfig base;
+    u64 dump_every = 0;
+    bool usage = false;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--roms-dir" && i + 1 < argc)
+        if (a == "--roms-dir" && i + 1 < argc) {
             roms = argv[++i];
-        else if (a == "--only" && i + 1 < argc)
+        } else if (a == "--only" && i + 1 < argc) {
             only = argv[++i];
-        else if (!a.empty() && a[0] == '-')
-            dir.clear(), i = argc;
-        else if (dir.empty())
+        } else if (a == "--jit") {
+            base.jit = true;
+        } else if (a == "--gs-threads" && i + 1 < argc) {
+            const long n = std::strtol(argv[++i], nullptr, 10);
+            if (n < 0 || n > 64) usage = true;
+            base.gs_threads = static_cast<unsigned>(n < 0 ? 0 : n);
+        } else if (a == "--wav" && i + 1 < argc) {
+            wav_path = argv[++i];
+        } else if (a == "--dump-frames" && i + 1 < argc) {
+            dump_dir = argv[++i];
+        } else if (a == "--dump-every" && i + 1 < argc) {
+            dump_every = std::strtoull(argv[++i], nullptr, 10);
+        } else if (a == "--card-out" && i + 1 < argc) {
+            card_out = argv[++i];
+        } else if (!a.empty() && a[0] == '-') {
+            usage = true;
+        } else if (dir.empty()) {
             dir = a;
+        }
     }
-    if (dir.empty()) {
-        std::fputs("usage: ps2emu regress <dir> [--roms-dir D] [--only ID]\n", stderr);
+    if ((!wav_path.empty() || !card_out.empty()) && only.empty()) usage = true;
+    if (dir.empty() || usage) {
+        std::fputs(
+            "usage: ps2emu regress <dir> [--roms-dir D] [--only ID] [--jit] [--gs-threads N]\n"
+            "                      [--wav F] [--dump-frames DIR [--dump-every N]] [--card-out F]\n"
+            "       (--wav and --card-out need --only)\n",
+            stderr);
         return 2;
     }
     std::error_code ec;
@@ -218,34 +325,94 @@ int cmd_regress(int argc, char** argv) {
                 return 7;
             }
         }
+        u64 last = 0;
+        for (const Checkpoint& c : g.cps) last = std::max(last, c.frame);
+
+        Sink sink;
+        sink.g = &g;
+        if (!dump_dir.empty()) {
+            sink.dump_dir = (std::filesystem::path(dump_dir) / g.id).string();
+            std::filesystem::create_directories(sink.dump_dir, ec);
+            sink.dump_every = dump_every;
+        }
+        WavWriter wav;
+        if (!wav_path.empty() && !wav.open(wav_path)) {
+            std::fprintf(stderr, "ps2emu regress: cannot write %s\n", wav_path.c_str());
+            return 7;
+        }
+        OffsetInput shifted;
+        shifted.src = &script;
+
         g_counters.clear();
         std::unique_ptr<Machine> holder;
         Machine* m = nullptr;
+        std::vector<u8> carried[2];  ///< cards handed from one boot to the next
+        bool carry = false;
         std::string err;
-        if (!boot(img, m, holder, err)) {
-            std::printf("%s: FAIL boot: %s\n", g.id.c_str(), err.c_str());
+        RunResult r;
+        bool failed = false;
+        // One pass per boot: the first, then one after every reboot frame
+        // below `last`.
+        for (size_t leg = 0; leg <= g.reboots.size() && !failed; ++leg) {
+            const u64 start = leg ? g.reboots[leg - 1] : 0;
+            if (start >= last) break;
+            const u64 stop = leg < g.reboots.size() ? std::min(g.reboots[leg], last) : last;
+            if (m) m->set_audio_sink(nullptr);
+            if (!boot(img, base, m, holder, err)) {
+                std::printf("%s: FAIL boot%s: %s\n", g.id.c_str(), leg ? " (reboot)" : "", err.c_str());
+                failed = true;
+                break;
+            }
+            bool cards_ok = true;
+            for (unsigned slot = 0; slot < 2 && cards_ok; ++slot) {
+                std::vector<u8> card;
+                if (carry) {
+                    if (carried[slot].empty()) continue;
+                    card = std::move(carried[slot]);
+                } else {
+                    if (g.mc[slot].empty()) continue;
+                    cards_ok = card_image(gp, g.mc[slot], card, err);
+                }
+                cards_ok = cards_ok && m->insert_card(slot, std::move(card), nullptr, &err);
+            }
+            if (!cards_ok) {
+                std::printf("%s: FAIL memory card: %s\n", g.id.c_str(), err.c_str());
+                failed = true;
+                break;
+            }
+            sink.offset = start;
+            shifted.offset = start;
+            m->set_frame_sink(&sink, &Sink::on_frame);
+            if (has_input) m->set_input(&shifted);
+            if (!wav_path.empty()) m->set_audio_sink(&wav);
+            RunBudget b;
+            b.frames = static_cast<s64>(stop - start);
+            r = m->run(b);
+            r.frames += start;
+            if (r.reason != StopReason::BudgetFrames) break;  // reported below as "not reached"
+            if (leg < g.reboots.size() && stop == g.reboots[leg]) {
+                for (unsigned slot = 0; slot < 2; ++slot) {
+                    const iop::MemCard& mc = m->sio2().card(slot);
+                    carried[slot].clear();
+                    if (mc.present()) carried[slot].assign(mc.image().begin(), mc.image().end());
+                }
+                carry = true;
+                std::printf("%s: frame %" PRIu64 ": reboot (cards carried over)\n", g.id.c_str(), stop);
+            }
+        }
+        if (m) m->set_audio_sink(nullptr);
+        wav.close();
+        if (failed) {
             rc = 1;
             continue;
         }
-        bool cards_ok = true;
-        for (unsigned slot = 0; slot < 2 && cards_ok; ++slot) {
-            if (g.mc[slot].empty()) continue;
-            std::vector<u8> card;
-            cards_ok = card_image(gp, g.mc[slot], card, err) && m->insert_card(slot, std::move(card), nullptr, &err);
+        if (!card_out.empty() && m) {
+            const iop::MemCard& mc = m->sio2().card(0);
+            if (!mc.present() || !cli::write_whole_file(card_out, mc.image().data(), mc.image().size())) {
+                std::fprintf(stderr, "ps2emu regress: cannot write card %s\n", card_out.c_str());
+                rc = 1;
+            }
         }
-        if (!cards_ok) {
-            std::printf("%s: FAIL memory card: %s\n", g.id.c_str(), err.c_str());
-            rc = 1;
-            continue;
-        }
-        Sink sink{&g};
-        m->set_frame_sink(&sink, &Sink::on_frame);
-        if (has_input) m->set_input(&script);
-        u64 last = 0;
-        for (const Checkpoint& c : g.cps) last = std::max(last, c.frame);
-        RunBudget b;
-        b.frames = static_cast<s64>(last);
-        const RunResult r = m->run(b);
         for (const Checkpoint& c : g.cps) {
             char got[16];
             std::snprintf(got, sizeof got, "%08x", c.actual);
@@ -265,6 +432,10 @@ int cmd_regress(int argc, char** argv) {
                 rc = 1;
             }
         }
+        if (!wav_path.empty())
+            std::printf("%s: wav %s: %" PRIu64 " frames, %" PRIu64 " non-silent, peak %u, hash %016" PRIx64 "\n",
+                        g.id.c_str(), wav_path.c_str(), wav.frames(), wav.nonsilent_frames(), wav.peak(), wav.hash());
+        std::fflush(stdout);
     }
     std::printf("regress: %u/%u checkpoints matched\n", matched, checked);
     return rc;
