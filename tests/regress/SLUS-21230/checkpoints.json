@@ -1,0 +1,8 @@
+{
+  "image": "We Love Katamari.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 300, "crc": "9435033e", "note": "card read, no save: 'No We Love Katamari game data present on Memory Card (PS2) in MEMORY CARD slot 1. Start rolling anyway?' Yes / No" },
+    { "frame": 600, "crc": "0f954f60", "note": "after Yes: red namco logo on black" }
+  ]
+}

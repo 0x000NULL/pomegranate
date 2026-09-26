@@ -1,0 +1,10 @@
+{
+  "image": "Kingdom Hearts II.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 1590, "crc": "1fc684a9", "tier": "T1", "note": "title screen: Kingdom Hearts II logo, Sora, NEW GAME / LOAD (card detected, no dialog)" },
+    { "frame": 1760, "crc": "b3087533", "note": "New Game: 'Select Game Mode.' Beginner / Standard / Proud, cursor on Standard Mode" },
+    { "frame": 1960, "crc": "9aef1d91", "note": "New Game: 'Select sound type.' Stereo / Pro Logic II / Monaural, cursor on Stereo" },
+    { "frame": 2760, "crc": "ec4b2245", "note": "opening movie (IPU): 'BUENA VISTA GAMES' over the clouds" }
+  ]
+}

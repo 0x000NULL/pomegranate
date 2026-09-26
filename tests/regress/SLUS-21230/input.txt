@@ -1,0 +1,9 @@
+# We Love Katamari (SLUS-21230), M8 lane L: boot with a fresh memory card ->
+# "No We Love Katamari game data ... Start rolling anyway?" -> namco logo.
+# Grammar: common/input.h ("<frame> <port> <state>").
+# Left selects Yes, Cross confirms. The intro movie that follows (frame ~730)
+# freezes at ~810 (fromIPU waits with QWC 0x30 left; M8 lane L report).
+400 0 left
+406 0 none
+430 0 cross
+436 0 none

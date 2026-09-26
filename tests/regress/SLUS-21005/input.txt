@@ -1,0 +1,18 @@
+# Kingdom Hearts II (SLUS-21005), M8 lane L: boot with a fresh memory card ->
+# intro sketches -> title -> New Game -> mode / vibration / sound -> opening movie.
+# Grammar: common/input.h ("<frame> <port> <state>").
+# Title: Start opens the menu (cursor on NEW GAME), Cross picks it.
+1600 0 start
+1606 0 none
+1700 0 cross
+1706 0 none
+# Standard Mode, vibration ON, Stereo: Cross takes each default.
+1800 0 cross
+1806 0 none
+1900 0 cross
+1906 0 none
+2000 0 cross
+2006 0 none
+# Summary screen 'Begin with these settings?': Cross on Yes starts the opening movie.
+2100 0 cross
+2106 0 none
