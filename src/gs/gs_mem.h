@@ -7,13 +7,14 @@
 // pixel format arranges pixels inside a page (page size in pixels: CT32/
 // CT24/Z32/Z24 64x32, CT16/CT16S/Z16/Z16S 64x64, T8 128x64, T4 128x128),
 // blocks inside a page, and pixels inside a block/column by its own
-// tables. T8H/T4HL/T4HH use the CT32 layout and live in bits 31..24 /
-// 27..24 / 31..28 of the 32-bit word, so they alias CT24's unused byte.
+// tables - data with a citation each in gs/gs_swizzle_tables.h. T8H/T4HL/
+// T4HH use the CT32 layout and live in bits 31..24 / 27..24 / 31..28 of the
+// 32-bit word, so they alias CT24's unused byte.
 //
 // Addressing parameters (all from guest registers, all untrusted):
 //   bp  block pointer (256-byte units, 0..16383); a page-aligned base is
-//       bp % 32 == 0 but any bp is legal (the block index is added
-//       inside the page table order, wrapping at 4 MB).
+//       bp % 32 == 0 but any bp is legal (it is added to the block number
+//       from the page table, wrapping at 4 MB).
 //   bw  buffer width in 64-pixel units (0 is legal and means "width 0":
 //       every row aliases row 0 - hardware behaviour, TODO(verify)).
 //   x,y pixel coordinates inside the buffer (any u32; wrap per the format's
@@ -167,13 +168,15 @@ public:
         u8 was = 0;
         u32 psm = 0;
     };
+    /// (from, to) layout-class pairs: 8 classes x 8.
+    static constexpr unsigned kCrossPairs = 64;
     struct CrossLog {
         u64 reads = 0;
-        u32 seen = 0;  ///< pair bits noted since the last merge
+        u64 seen = 0;  ///< pair bits noted since the last merge
         u64 job = 0;   ///< the job being drawn (set by the GS thread)
         s32 y = 0;     ///< the row being drawn (set by the rasterizer)
         u32 seq = 0;
-        CrossNote first[32];  ///< by pair bit, valid where `seen` has the bit
+        CrossNote first[kCrossPairs];  ///< by pair bit, valid where `seen` has the bit
     };
     /// read_tex() noting into `log` (nullptr: the counters above, at once).
     u32 read_tex(const Swz& s, Where w, CrossLog* log) {
@@ -251,7 +254,7 @@ public:
     /// for CPSM CT32, 16-bit ABGR1555 (low 16 bits) for CT16/CT16S.
     u32 clut_entry(u32 cpsm, u32 csa, u32 index) const;
 
-    void serialize(Stream& s);  ///< "GSMM" v1 (4 MB + CLUT + CBP0/1)
+    void serialize(Stream& s);  ///< "GSMM" v2 (4 MB + CLUT + CBP0/1 + cross-format tracking, pair mask saved folded to 32 bits)
 
 private:
     static constexpr u32 kPages = 512;
@@ -264,7 +267,7 @@ private:
     /// Layout class of the last write per 8 KB page (0 = never written).
     u8 page_class_[kPages]{};
     u64 cross_reads_ = 0;
-    u32 cross_seen_ = 0;  ///< (from, to) class pairs already logged, one bit each
+    u64 cross_seen_ = 0;  ///< (from, to) class pairs already logged, one bit each
     u64 clut_gen_ = 0;    ///< see clut_generation(); not saved
 };
 

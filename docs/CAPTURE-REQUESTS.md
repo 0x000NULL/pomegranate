@@ -8,3 +8,10 @@ files), then cite them at the marker.
 
 | # | request | settles |
 |---|---|---|
+| 1 | Upload a 64x32 PSMZ32 image with value x \| y<<8 at BP 0 TBW 1 and download the same 8 KB as PSMCT32 64x32 TBW 1. | Z32 block and pixel order (`gs_swizzle_tables.h` kBlockZ32, kPixel32 for Z) |
+| 2 | Upload a 64x64 image with value x \| y<<8 at BP 0 TBW 1 once each as PSMCT16S, PSMZ16 and PSMZ16S, and download each as PSMCT16 64x64 TBW 1. | CT16S/Z16/Z16S block and pixel order |
+| 3 | Upload a 64x32 PSMCT32 image with word x \| y<<8 \| (x^y)<<24 at BP 0 TBW 1 and download it as PSMT8H, PSMT4HL and PSMT4HH. | bit positions of T8H/T4HL/T4HH (and CT24's unused byte) |
+| 4 | Upload a 64x256 PSMCT32 image with value = pixel index at BP 0 TBW 1, then download PSMT8 at TBW 1 (64x128) and TBW 3 (192x128), and PSMT4 at TBW 3 (192x256). | odd TBW for T8/T4 (pages per row) |
+| 5 | Upload a 64x32 PSMCT32 image with value x \| y<<8 at BP 4 TBW 1 and download 64x64 PSMCT32 at BP 0 TBW 1. | whether a non-page-aligned block pointer carries or ORs into the block index |
+| 6 | Put a 256x1 PSMCT32 strip at CBP 0 CBW 4, load a CLUT with CSM2 and CPSM = CT32, draw a 16x16 T8 quad with indices 0..255, and read back the frame. | CSM2 with a CPSM other than CT16 |
+| 7 | Do a local-to-local BITBLT from a PSMCT32 64x32 source (value x \| y<<8 \| 0xAB<<24) to a PSMCT16 destination and download the destination as PSMCT32. | copy_local across formats |

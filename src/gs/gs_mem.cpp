@@ -3,55 +3,10 @@
 //
 // Sources. ps2tek ("GS Transfers": BITBLTBUF/TRXPOS/TRXREG/TRXDIR, the
 // 2048 wrap of transfer X/Y, HWREG/IMAGE packing; "GS Textures": TEX0/TEX2
-// CLUT fields and CLD 0..5) for everything register-level. ps2tek has no
-// section with the page/block/column arrangement tables and psdevwiki/
-// ps2sdk do not carry them either, so the swizzle tables below are the
-// documented GS local-memory organisation (512 pages of 32 blocks of 4
-// columns) written down as bit-interleave formulas; every one of them is a
-// TODO(verify) against hardware captures (DECISIONS.md).
-//
-// Addressing model (all formats):
-//   page      = (y / page_h) * pages_per_row + x / page_w
-//               pages_per_row = bw for 64-wide pages, bw / 2 for the
-//               128-wide T8/T4 pages (bw == 1 -> 1 page; TODO(verify))
-//   block     = (bp + page * 32 + block_table(bx, by)) mod 16384
-//               (bx, by = block coordinates inside the page; a bp that is
-//               not page aligned is simply added, TODO(verify))
-//   word      = block * 64 + column * 16 + column_word
-//   shift     = the pixel's position inside that word.
-//
-// Block tables (block number at block column bx, block row by):
-//   CT32/CT24/T8 (8 x 4 blocks):   b = bx0 | by0<<1 | bx1<<2 | by1<<3 | bx2<<4
-//        0  1  4  5 16 17 20 21
-//        2  3  6  7 18 19 22 23
-//        8  9 12 13 24 25 28 29
-//       10 11 14 15 26 27 30 31
-//   CT16/T4 (4 x 8 blocks):        b = by0 | bx0<<1 | by1<<2 | bx1<<3 | by2<<4
-//        0  2  8 10 / 1  3  9 11 / 4  6 12 14 / 5  7 13 15 /
-//       16 18 24 26 / 17 19 25 27 / 20 22 28 30 / 21 23 29 31
-//   CT16S (4 x 8 blocks):          b = by0 | bx0<<1 | by2<<2 | by1<<3 | bx1<<4
-//        0  2 16 18 / 1  3 17 19 / 8 10 24 26 / 9 11 25 27 /
-//        4  6 20 22 / 5  7 21 23 / 12 14 28 30 / 13 15 29 31
-//   Z32/Z24 = CT32 table XOR 24, Z16 = CT16 table XOR 24, Z16S = CT16S
-//   table XOR 24 (the Z buffer formats start their page at the opposite
-//   corner so colour and depth of the same pixel sit in different banks).
-//
-// Column arrangement (a block is 4 columns of 16 words; the CT32 column
-// is 8 x 2 pixels):
-//   ct32col(cx, cy) = cx0 | cy<<1 | cx1<<2 | cx2<<3
-//        0  1  4  5  8  9 12 13
-//        2  3  6  7 10 11 14 15
-//   CT32 block 8x8:   column = y/2, word = ct32col(x, y%2), 32 bits.
-//   CT16 block 16x8:  column = y/2, word = ct32col(x%8, y%2), halfword x/8
-//                     (so a column row reads 0 2 8 10 .. 1 3 9 11 .. in
-//                     halfword units).
-//   T8 block 16x16:   column = y/4 (16 x 4 pixels), yy = y%4,
-//                     s = (yy/2) XOR (column & 1),
-//                     word = ct32col((x + 4s) % 8, yy%2),
-//                     byte = 2*(x/8) + yy/2.
-//   T4 block 32x16:   column = y/4 (32 x 4 pixels), same s and word,
-//                     nibble = 2*(x/8) + yy/2.
-//   (Even and odd T8/T4 columns swap which row pair is rotated by 4.)
+// CLUT fields and CLD 0..5) for everything register-level. The memory
+// layout (page / block / pixel arrangement per format, the CLUT storage
+// order) is data in gs/gs_swizzle_tables.h, each table with its citation
+// or its open verification marker (DECISIONS #47 as settled in M8).
 //
 // CLUT buffer layout (clut_, 512 halfwords) - lane M's choice:
 //   CT32 entry e (0..255): bits 15..0 at clut_[e], bits 31..16 at
@@ -67,74 +22,13 @@
 #include "common/counters.h"
 #include "common/log.h"
 #include "common/savestate.h"
+#include "gs/gs_swizzle_tables.h"
 
 namespace ps2::gs {
 
 namespace {
 
 constexpr u32 kBlockMask = 16383;  // 4 MB / 256 bytes - 1
-
-constexpr u32 ct32col(u32 cx, u32 cy) {
-    return (cx & 1u) | ((cy & 1u) << 1) | (((cx >> 1) & 3u) << 2);
-}
-
-constexpr u32 blk_ct32(u32 bx, u32 by) {
-    return (bx & 1u) | ((by & 1u) << 1) | (((bx >> 1) & 1u) << 2) | (((by >> 1) & 1u) << 3) |
-           (((bx >> 2) & 1u) << 4);
-}
-constexpr u32 blk_ct16(u32 bx, u32 by) {
-    return (by & 1u) | ((bx & 1u) << 1) | (((by >> 1) & 1u) << 2) | (((bx >> 1) & 1u) << 3) |
-           (((by >> 2) & 1u) << 4);
-}
-constexpr u32 blk_ct16s(u32 bx, u32 by) {
-    return (by & 1u) | ((bx & 1u) << 1) | (((by >> 2) & 1u) << 2) | (((by >> 1) & 1u) << 3) |
-           (((bx >> 1) & 1u) << 4);
-}
-
-enum class Kind { W32, W16, B8, N4 };
-
-struct Fmt {
-    u32 page_w, page_h;    // pixels
-    u32 block_w, block_h;  // pixels
-    Kind kind;
-    u32 (*blk)(u32, u32);
-    u32 blk_xor;
-};
-
-/// The layout a psm is stored with (T8H/T4HL/T4HH/CT24/Z24 use the 32-bit
-/// layouts). False for an invalid psm.
-bool fmt_of(u32 p, Fmt& f) {
-    switch (p) {
-        case psm::CT32: case psm::CT24: case psm::T8H: case psm::T4HL: case psm::T4HH:
-            f = {64, 32, 8, 8, Kind::W32, blk_ct32, 0};
-            return true;
-        case psm::Z32: case psm::Z24:
-            f = {64, 32, 8, 8, Kind::W32, blk_ct32, 24};
-            return true;
-        case psm::CT16:
-            f = {64, 64, 16, 8, Kind::W16, blk_ct16, 0};
-            return true;
-        case psm::CT16S:
-            f = {64, 64, 16, 8, Kind::W16, blk_ct16s, 0};
-            return true;
-        case psm::Z16:
-            f = {64, 64, 16, 8, Kind::W16, blk_ct16, 24};
-            return true;
-        case psm::Z16S:
-            f = {64, 64, 16, 8, Kind::W16, blk_ct16s, 24};
-            return true;
-        case psm::T8:
-            f = {128, 64, 16, 16, Kind::B8, blk_ct32, 0};
-            return true;
-        case psm::T4:
-            f = {128, 128, 32, 16, Kind::N4, blk_ct16, 0};
-            return true;
-        default:
-            return false;
-    }
-}
-
-u32 swap_bits34(u32 i) { return (i & ~0x18u) | ((i & 0x08u) << 1) | ((i & 0x10u) >> 1); }
 
 /// Bytes one pixel takes in a transfer stream (0 for the 4-bit formats).
 u32 stream_bytes(u32 p) { return psm::bpp(p) / 8u; }
@@ -163,51 +57,29 @@ void GsMemory::bump_clut_gen() {
 }
 
 GsMemory::Loc GsMemory::locate(u32 p, u32 bp, u32 bw, u32 x, u32 y) {
-    Fmt f{};
-    if (!fmt_of(p, f)) return {};
-    u32 ppr = bw;
-    if (f.page_w == 128) ppr = bw == 1 ? 1u : bw / 2u;  // TODO(verify) odd TBW for T8/T4
+    const int li = swz::layout_index(p);
+    if (li < 0) return {};
+    const swz::Layout& L = swz::kLayouts[li];
+    const u32 pw = 1u << L.page_w_log, ph = 1u << L.page_h_log;
+    const u32 ppr = swz::pages_per_row(L.page_w_log, bw);
     // 64-bit page arithmetic; only the low 9 bits of the page survive.
-    const u64 page = static_cast<u64>(y / f.page_h) * ppr + (x / f.page_w);
-    const u32 px = x % f.page_w, py = y % f.page_h;
-    const u32 blk = f.blk(px / f.block_w, py / f.block_h) ^ f.blk_xor;
+    const u64 page = static_cast<u64>(y >> L.page_h_log) * ppr + (x >> L.page_w_log);
+    const u32 px = x & (pw - 1u), py = y & (ph - 1u);
+    const u32 bcols = pw >> L.block_w_log;
+    const u32 blk = L.block[(py >> L.block_h_log) * bcols + (px >> L.block_w_log)];
     const u32 block = static_cast<u32>((static_cast<u64>(bp) + (page & 511u) * 32u + blk) & kBlockMask);
-    const u32 bx = px % f.block_w, by = py % f.block_h;
+    const u32 bx = px & ((1u << L.block_w_log) - 1u), by = py & ((1u << L.block_h_log) - 1u);
+    const u32 unit = L.pixel[(by << L.block_w_log) | bx];
+    const u32 per_word = 32u / L.bits;
 
     Loc l{};
-    switch (f.kind) {
-        case Kind::W32:
-            l.word = block * 64u + (by / 2u) * 16u + ct32col(bx, by & 1u);
-            l.shift = 0;
-            l.bits = 32;
-            break;
-        case Kind::W16:
-            l.word = block * 64u + (by / 2u) * 16u + ct32col(bx & 7u, by & 1u);
-            l.shift = static_cast<u8>((bx >> 3) * 16u);
-            l.bits = 16;
-            break;
-        case Kind::B8:
-        case Kind::N4: {
-            const u32 col = by / 4u, yy = by & 3u;
-            const u32 s = ((yy >> 1) ^ col) & 1u;
-            l.word = block * 64u + col * 16u + ct32col(((bx & 7u) + 4u * s) & 7u, yy & 1u);
-            const u32 sub = 2u * (bx >> 3) + (yy >> 1);
-            if (f.kind == Kind::B8) {
-                l.shift = static_cast<u8>(sub * 8u);
-                l.bits = 8;
-            } else {
-                l.shift = static_cast<u8>(sub * 4u);
-                l.bits = 4;
-            }
-            break;
-        }
-    }
-    switch (p) {
-        case psm::CT24: case psm::Z24: l.bits = 24; break;
-        case psm::T8H: l.shift = 24; l.bits = 8; break;
-        case psm::T4HL: l.shift = 24; l.bits = 4; break;
-        case psm::T4HH: l.shift = 28; l.bits = 4; break;
-        default: break;
+    l.word = block * 64u + unit / per_word;
+    l.shift = static_cast<u8>((unit % per_word) * L.bits);
+    l.bits = L.bits;
+    const swz::Field fd = swz::field_of(p);
+    if (L.bits == 32) {
+        l.shift = fd.shift;
+        l.bits = fd.bits;
     }
     return l;
 }
@@ -233,17 +105,37 @@ u8 layout_class(u32 p) {
 }  // namespace
 
 namespace {
-unsigned cross_bit(u8 was, u8 now) { return (was - 1u) * 4u % 32u + (now - 1u) % 4u; }
+/// One bit per (from, to) layout-class pair: 8 x 8 = 64 (classes 1..8).
+unsigned cross_bit(u8 was, u8 now) { return (was - 1u) * 8u + (now - 1u); }
+
+/// The saved form of the pair mask ("GSMM" v2, unchanged so that state hashes
+/// do not move for a diagnostic): the pre-M8 32-bit mask, whose bit for
+/// (was, now) was (was - 1) * 4 % 32 + (now - 1) % 4, so several pairs share
+/// one saved bit. fold() maps the 64 pair bits onto it; unfold() marks every
+/// pair of each set saved bit (never re-logs a pair the saved state had logged).
+u32 cross_bit_v2(unsigned bit64) { return (bit64 / 8u) * 4u % 32u + (bit64 % 8u) % 4u; }
+u32 cross_fold(u64 m) {
+    u32 v = 0;
+    for (unsigned b = 0; b < GsMemory::kCrossPairs; ++b)
+        if (m & (u64{1} << b)) v |= 1u << cross_bit_v2(b);
+    return v;
+}
+u64 cross_unfold(u32 v) {
+    u64 m = 0;
+    for (unsigned b = 0; b < GsMemory::kCrossPairs; ++b)
+        if (v & (1u << cross_bit_v2(b))) m |= u64{1} << b;
+    return m;
+}
 }  // namespace
 
 void GsMemory::log_cross(const CrossNote& c) {
-    LOG(gs, "cross-format texture read: page %u last written as layout class %u, sampled as psm %02x (TODO(verify) swizzle, DECISIONS #47)",
-        c.page, c.was, c.psm);
+    LOG(gs, "cross-format texture read: page %u last written as layout class %u, sampled as psm %02x (class %u; layouts gs_swizzle_tables.h, DECISIONS #47)",
+        c.page, c.was, c.psm, layout_class(c.psm));
 }
 
 void GsMemory::note_cross(u32 page, u8 was, u8 now, u32 p) {
     ++cross_reads_;
-    const u32 bit = 1u << cross_bit(was, now);
+    const u64 bit = u64{1} << cross_bit(was, now);
     if (!(cross_seen_ & bit)) {
         cross_seen_ |= bit;
         CrossNote c;
@@ -258,8 +150,8 @@ void GsMemory::note_cross_log(CrossLog& log, u32 page, u8 was, u8 now, u32 p) {
     ++log.reads;
     const unsigned b = cross_bit(was, now);
     const u32 seq = log.seq++;
-    if (log.seen & (1u << b)) return;
-    log.seen |= 1u << b;
+    if (log.seen & (u64{1} << b)) return;
+    log.seen |= u64{1} << b;
     CrossNote& c = log.first[b];
     c.job = log.job;
     c.y = log.y;
@@ -279,19 +171,19 @@ void GsMemory::merge_cross(CrossLog* const* logs, unsigned n, std::vector<CrossN
         unsigned bit;
         CrossNote note;
     };
-    Cand cand[32];
+    Cand cand[kCrossPairs];
     unsigned nc = 0;
-    for (unsigned b = 0; b < 32; ++b) {
+    for (unsigned b = 0; b < kCrossPairs; ++b) {
         const CrossNote* best = nullptr;
         for (unsigned i = 0; i < n; ++i) {
-            if (!(logs[i]->seen & (1u << b))) continue;
+            if (!(logs[i]->seen & (u64{1} << b))) continue;
             if (!best || before(logs[i]->first[b], *best)) best = &logs[i]->first[b];
         }
-        if (best && !(cross_seen_ & (1u << b))) cand[nc++] = Cand{b, *best};
+        if (best && !(cross_seen_ & (u64{1} << b))) cand[nc++] = Cand{b, *best};
     }
     std::sort(cand, cand + nc, [&](const Cand& a, const Cand& b) { return before(a.note, b.note); });
     for (unsigned i = 0; i < nc; ++i) {
-        cross_seen_ |= 1u << cand[i].bit;
+        cross_seen_ |= u64{1} << cand[i].bit;
         if (out)
             out->push_back(cand[i].note);
         else
@@ -340,22 +232,23 @@ void GsMemory::write(u32 p, u32 bp, u32 bw, u32 x, u32 y, u32 v) {
 
 namespace {
 
-/// One in-page table per storage layout, generated from locate() itself (at
-/// bp 0 every in-page pixel is in page 0, so the word is block*64 + column
-/// word and fits 11 bits; the shift fits 5).
+/// One in-page table per storage layout (swz::kLayouts order), generated
+/// from locate() itself (at bp 0 every in-page pixel is in page 0, so the
+/// word is block*64 + unit word and fits 11 bits; the shift fits 5).
 struct SwzTables {
-    static constexpr u32 kLayouts[8] = {psm::CT32, psm::Z32, psm::CT16, psm::CT16S,
-                                        psm::Z16,  psm::Z16S, psm::T8,  psm::T4};
+    /// A psm stored with each layout.
+    static constexpr u32 kReps[8] = {psm::CT32, psm::Z32, psm::CT16, psm::CT16S,
+                                     psm::Z16,  psm::Z16S, psm::T8,  psm::T4};
     u16* lut[8]{};
     SwzTables() {
         for (unsigned i = 0; i < 8; ++i) {
-            Fmt f{};
-            fmt_of(kLayouts[i], f);
-            lut[i] = new u16[f.page_w * f.page_h];
-            for (u32 y = 0; y < f.page_h; ++y)
-                for (u32 x = 0; x < f.page_w; ++x) {
-                    const GsMemory::Loc l = GsMemory::locate(kLayouts[i], 0, 2, x, y);
-                    lut[i][y * f.page_w + x] = static_cast<u16>(l.word | (u32{l.shift} << 11));
+            const swz::Layout& L = swz::kLayouts[i];
+            const u32 pw = 1u << L.page_w_log, ph = 1u << L.page_h_log;
+            lut[i] = new u16[pw * ph];
+            for (u32 y = 0; y < ph; ++y)
+                for (u32 x = 0; x < pw; ++x) {
+                    const GsMemory::Loc l = GsMemory::locate(kReps[i], 0, 2, x, y);
+                    lut[i][y * pw + x] = static_cast<u16>(l.word | (u32{l.shift} << 11));
                 }
         }
     }
@@ -369,43 +262,24 @@ const SwzTables& swz_tables() {
     return t;
 }
 
-constexpr u32 log2_of(u32 v) { return v == 128 ? 7u : v == 64 ? 6u : 5u; }
-
 }  // namespace
 
 GsMemory::Swz GsMemory::swz(u32 p, u32 bp, u32 bw) {
     Swz s;
-    Fmt f{};
-    if (!fmt_of(p, f)) return s;
-    unsigned t = 0;
-    switch (p) {
-        case psm::Z32: case psm::Z24: t = 1; break;
-        case psm::CT16: t = 2; break;
-        case psm::CT16S: t = 3; break;
-        case psm::Z16: t = 4; break;
-        case psm::Z16S: t = 5; break;
-        case psm::T8: t = 6; break;
-        case psm::T4: t = 7; break;
-        default: t = 0; break;  // CT32 layout: CT32/CT24/T8H/T4HL/T4HH
-    }
-    s.lut = swz_tables().lut[t];
-    s.pw_log = log2_of(f.page_w);
-    s.ph_log = log2_of(f.page_h);
-    s.ppr = f.page_w == 128 ? (bw == 1 ? 1u : bw / 2u) : bw;  // as locate()
+    const int li = swz::layout_index(p);
+    if (li < 0) return s;
+    const swz::Layout& L = swz::kLayouts[li];
+    s.lut = swz_tables().lut[li];
+    s.pw_log = L.page_w_log;
+    s.ph_log = L.page_h_log;
+    s.ppr = swz::pages_per_row(L.page_w_log, bw);  // as locate()
     s.base = bp * 64u;
     s.psm = p;
     s.cls = layout_class(p);
-    switch (p) {
-        case psm::CT24: case psm::Z24: s.mask = 0xFFFFFFu; break;
-        case psm::T8H: s.mask = 0xFFu; s.xshift = 24; break;
-        case psm::T4HL: s.mask = 0xFu; s.xshift = 24; break;
-        case psm::T4HH: s.mask = 0xFu; s.xshift = 28; break;
-        default: {
-            const unsigned b = psm::bpp(p);
-            s.mask = b == 32 ? 0xFFFFFFFFu : (1u << b) - 1u;
-            break;
-        }
-    }
+    // The table shift is the unit's; a field of a 32-bit unit adds its own.
+    const swz::Field fd = swz::field_of(p);
+    s.mask = fd.bits == 32 ? 0xFFFFFFFFu : (1u << fd.bits) - 1u;
+    s.xshift = L.bits == 32 ? fd.shift : 0u;
     return s;
 }
 
@@ -591,12 +465,13 @@ bool GsMemory::clut_maybe_load(u64 tex0, u64 texclut) {
     for (u32 e = 0; e < n; ++e) {
         u32 x, y;
         if (t8) {
-            const u32 p = swap_bits34(e);
+            const u32 p = swz::kClutCsm1T8[e];
             x = p & 15u;
             y = p >> 4;
         } else {
-            x = e & 7u;
-            y = e >> 3;
+            const u32 p = swz::kClutCsm1T4[e];
+            x = p & 7u;
+            y = p >> 3;
         }
         if (c16) {
             clut_[(base + e) & 511u] = static_cast<u16>(read(sw, x, y));
@@ -643,6 +518,8 @@ void GsMemory::Trx::serialize(Stream& s) {
 }
 
 void GsMemory::serialize(Stream& s) {
+    // v2. cross_seen_ (64 pair bits) is saved folded to the v2 32-bit mask
+    // (cross_fold), so the stream and every state hash stay as before.
     if (!s.section_begin("GSMM", 2)) return;
     s.blob(words_, kBytes);
     s.bytes(clut_, sizeof clut_);
@@ -650,8 +527,12 @@ void GsMemory::serialize(Stream& s) {
     s.value(cbp1_);
     s.array(page_class_);
     s.value(cross_reads_);
-    s.value(cross_seen_);
-    if (s.loading()) bump_clut_gen();
+    u32 seen_v2 = cross_fold(cross_seen_);
+    s.value(seen_v2);
+    if (s.loading()) {
+        cross_seen_ = cross_unfold(seen_v2);
+        bump_clut_gen();
+    }
     s.section_end();
 }
 

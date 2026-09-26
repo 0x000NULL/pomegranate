@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "gs/gs_mem.h"
+#include "gs/gs_swizzle_tables.h"
 
 using namespace ps2;
 using namespace ps2::gs;
@@ -56,76 +57,92 @@ u64 texclut(u32 cbw, u32 cou, u32 cov) { return u64{cbw} | (u64{cou} << 6) | (u6
 
 }  // namespace
 
-TEST_CASE("GS mem: locate against hand-computed addresses") {
+TEST_CASE("GS mem: locate against the layout tables") {
+    // Every expected address below is read off gs/gs_swizzle_tables.h by hand:
+    // block = page * 32 + kBlock<fmt>[block row][block column], then the
+    // pixel's unit kPixel<bits>[y % block_h][x % block_w] inside the block.
     using L = GsMemory::Loc;
     auto chk = [](L l, u32 word, u32 shift, u32 bits) {
         CHECK(l.word == word);
         CHECK(l.shift == shift);
         CHECK(l.bits == bits);
     };
-    // CT32: block 8x8, column 8x2, ct32col row 0 = 0 1 4 5 8 9 12 13, row 1 = 2 3 6 7 ...
-    chk(GsMemory::locate(psm::CT32, 0, 1, 0, 0), 0, 0, 32);
-    chk(GsMemory::locate(psm::CT32, 0, 1, 1, 0), 1, 0, 32);
-    chk(GsMemory::locate(psm::CT32, 0, 1, 0, 1), 2, 0, 32);
-    chk(GsMemory::locate(psm::CT32, 0, 1, 2, 0), 4, 0, 32);
-    // (7,7): column 3 (48), row 1 x 7 -> 15 => 63, last word of block 0.
-    chk(GsMemory::locate(psm::CT32, 0, 1, 7, 7), 63, 0, 32);
-    // (8,0): block column 1 row 0 -> block 1 -> word 64. (0,8): block 2 -> 128.
-    chk(GsMemory::locate(psm::CT32, 0, 1, 8, 0), 64, 0, 32);
-    chk(GsMemory::locate(psm::CT32, 0, 1, 0, 8), 128, 0, 32);
-    // (16,0): block 4; (32,0): block 16; (56,24): block 31 -> word 1984.
-    chk(GsMemory::locate(psm::CT32, 0, 1, 16, 0), 256, 0, 32);
-    chk(GsMemory::locate(psm::CT32, 0, 1, 32, 0), 1024, 0, 32);
-    chk(GsMemory::locate(psm::CT32, 0, 1, 56, 24), 1984, 0, 32);
-    // Pages: bw=1 -> (64,0) is page 1 (word 2048); bw=2 -> (0,32) is page 2.
-    chk(GsMemory::locate(psm::CT32, 0, 1, 64, 0), 2048, 0, 32);
-    chk(GsMemory::locate(psm::CT32, 0, 2, 0, 32), 4096, 0, 32);
-    // bp: block 5 of the base -> word 320.
-    chk(GsMemory::locate(psm::CT32, 5, 1, 0, 0), 320, 0, 32);
+    // Word and shift of a unit of a block: 32-bit words, 16-bit halfwords,
+    // bytes, nibbles.
+    auto w32 = [](u32 block, u32 unit) { return block * 64u + unit; };
+    auto w16 = [](u32 block, u32 unit) { return block * 64u + unit / 2u; };
+    auto s16 = [](u32 unit) { return (unit % 2u) * 16u; };
+    auto w8 = [](u32 block, u32 unit) { return block * 64u + unit / 4u; };
+    auto s8 = [](u32 unit) { return (unit % 4u) * 8u; };
+    auto w4 = [](u32 block, u32 unit) { return block * 64u + unit / 8u; };
+    auto s4 = [](u32 unit) { return (unit % 8u) * 4u; };
+    // CT32: block 8x8, the column order of kPixel32 (0 1 4 5 8 9 12 13 / 2 3 6 7 ...).
+    chk(GsMemory::locate(psm::CT32, 0, 1, 0, 0), w32(swz::kBlockCT32[0][0], swz::kPixel32[0][0]), 0, 32);
+    chk(GsMemory::locate(psm::CT32, 0, 1, 1, 0), w32(swz::kBlockCT32[0][0], swz::kPixel32[0][1]), 0, 32);
+    chk(GsMemory::locate(psm::CT32, 0, 1, 0, 1), w32(swz::kBlockCT32[0][0], swz::kPixel32[1][0]), 0, 32);
+    chk(GsMemory::locate(psm::CT32, 0, 1, 2, 0), w32(swz::kBlockCT32[0][0], swz::kPixel32[0][2]), 0, 32);
+    chk(GsMemory::locate(psm::CT32, 0, 1, 7, 7), w32(swz::kBlockCT32[0][0], swz::kPixel32[7][7]), 0, 32);
+    CHECK(swz::kPixel32[7][7] == 63);  // the last word of the block
+    // Blocks: (8,0) block column 1, (0,8) block row 1, (16,0), (32,0), (56,24).
+    chk(GsMemory::locate(psm::CT32, 0, 1, 8, 0), w32(swz::kBlockCT32[0][1], 0), 0, 32);
+    chk(GsMemory::locate(psm::CT32, 0, 1, 0, 8), w32(swz::kBlockCT32[1][0], 0), 0, 32);
+    chk(GsMemory::locate(psm::CT32, 0, 1, 16, 0), w32(swz::kBlockCT32[0][2], 0), 0, 32);
+    chk(GsMemory::locate(psm::CT32, 0, 1, 32, 0), w32(swz::kBlockCT32[0][4], 0), 0, 32);
+    chk(GsMemory::locate(psm::CT32, 0, 1, 56, 24), w32(swz::kBlockCT32[3][7], 0), 0, 32);
+    // Pages: bw=1 -> (64,0) is page 1; bw=2 -> (0,32) is page 2.
+    chk(GsMemory::locate(psm::CT32, 0, 1, 64, 0), w32(32 + swz::kBlockCT32[0][0], 0), 0, 32);
+    chk(GsMemory::locate(psm::CT32, 0, 2, 0, 32), w32(64 + swz::kBlockCT32[0][0], 0), 0, 32);
+    // bp is added to the block number: block 5 of the base.
+    chk(GsMemory::locate(psm::CT32, 5, 1, 0, 0), w32(5 + swz::kBlockCT32[0][0], 0), 0, 32);
     // CT24 same place, 24 bits.
-    chk(GsMemory::locate(psm::CT24, 0, 1, 1, 0), 1, 0, 24);
-    // Z32: page starts at block 24 (CT32 table XOR 24) -> word 1536; (32,16) is block 0.
-    chk(GsMemory::locate(psm::Z32, 0, 1, 0, 0), 1536, 0, 32);
-    chk(GsMemory::locate(psm::Z32, 0, 1, 32, 16), 0, 0, 32);
-    // CT16: block 16x8; (8,0) is the high half of word 0; (1,0) low half of word 1.
-    chk(GsMemory::locate(psm::CT16, 0, 1, 8, 0), 0, 16, 16);
-    chk(GsMemory::locate(psm::CT16, 0, 1, 1, 0), 1, 0, 16);
-    // CT16 blocks: (0,8) block 1, (16,0) block 2, (32,0) block 8, (0,32) block 16.
-    chk(GsMemory::locate(psm::CT16, 0, 1, 0, 8), 64, 0, 16);
-    chk(GsMemory::locate(psm::CT16, 0, 1, 16, 0), 128, 0, 16);
-    chk(GsMemory::locate(psm::CT16, 0, 1, 32, 0), 512, 0, 16);
-    chk(GsMemory::locate(psm::CT16, 0, 1, 0, 32), 1024, 0, 16);
-    // CT16S: (32,0) block 16, (0,16) block 8, (0,32) block 4.
-    chk(GsMemory::locate(psm::CT16S, 0, 1, 32, 0), 1024, 0, 16);
-    chk(GsMemory::locate(psm::CT16S, 0, 1, 0, 16), 512, 0, 16);
-    chk(GsMemory::locate(psm::CT16S, 0, 1, 0, 32), 256, 0, 16);
-    // Z16 / Z16S: tables XOR 24.
-    chk(GsMemory::locate(psm::Z16, 0, 1, 0, 0), 1536, 0, 16);
-    chk(GsMemory::locate(psm::Z16S, 0, 1, 32, 0), 512, 0, 16);
-    // T8: column 16x4. Row 0 x=8 -> byte 2 of word 0. Row 2 x=0 (even column):
-    // rotated by 4 -> ct32col(4,0)=8, byte 1 -> word 8 shift 8.
-    chk(GsMemory::locate(psm::T8, 0, 2, 8, 0), 0, 16, 8);
-    chk(GsMemory::locate(psm::T8, 0, 2, 0, 2), 8, 8, 8);
-    chk(GsMemory::locate(psm::T8, 0, 2, 4, 2), 0, 8, 8);
-    // T8 odd column (y=4): row 0 rotated -> word 16+8=24 byte 0.
-    chk(GsMemory::locate(psm::T8, 0, 2, 0, 4), 24, 0, 8);
-    chk(GsMemory::locate(psm::T8, 0, 2, 0, 6), 16, 8, 8);
-    // T8 blocks 16x16: (16,0) block 1, (0,16) block 2; page 128 wide: bw=2 -> (128,0) page 1.
-    chk(GsMemory::locate(psm::T8, 0, 2, 16, 0), 64, 0, 8);
-    chk(GsMemory::locate(psm::T8, 0, 2, 0, 16), 128, 0, 8);
-    chk(GsMemory::locate(psm::T8, 0, 2, 128, 0), 2048, 0, 8);
-    chk(GsMemory::locate(psm::T8, 0, 4, 0, 64), 4096, 0, 8);
-    // T4: column 32x4. (24,0) nibble 6 of word 0; (31,3): ct32col(3,1)=7, nibble 7.
-    chk(GsMemory::locate(psm::T4, 0, 2, 24, 0), 0, 24, 4);
-    chk(GsMemory::locate(psm::T4, 0, 2, 31, 3), 7, 28, 4);
-    chk(GsMemory::locate(psm::T4, 0, 2, 0, 2), 8, 4, 4);
-    // T4 blocks 32x16 in the CT16 order: (32,0) block 2, (0,16) block 1.
-    chk(GsMemory::locate(psm::T4, 0, 2, 32, 0), 128, 0, 4);
-    chk(GsMemory::locate(psm::T4, 0, 2, 0, 16), 64, 0, 4);
+    chk(GsMemory::locate(psm::CT24, 0, 1, 1, 0), w32(0, swz::kPixel32[0][1]), 0, 24);
+    // Z32: its own block table; (32,16) is block row 2, column 4.
+    chk(GsMemory::locate(psm::Z32, 0, 1, 0, 0), w32(swz::kBlockZ32[0][0], 0), 0, 32);
+    chk(GsMemory::locate(psm::Z32, 0, 1, 32, 16), w32(swz::kBlockZ32[2][4], 0), 0, 32);
+    CHECK(swz::kBlockZ32[2][4] == 0);
+    // CT16: block 16x8 in halfwords; (8,0) and (1,0).
+    chk(GsMemory::locate(psm::CT16, 0, 1, 8, 0), w16(0, swz::kPixel16[0][8]), s16(swz::kPixel16[0][8]), 16);
+    chk(GsMemory::locate(psm::CT16, 0, 1, 1, 0), w16(0, swz::kPixel16[0][1]), s16(swz::kPixel16[0][1]), 16);
+    // CT16 blocks: (0,8), (16,0), (32,0), (0,32).
+    chk(GsMemory::locate(psm::CT16, 0, 1, 0, 8), w16(swz::kBlockCT16[1][0], 0), 0, 16);
+    chk(GsMemory::locate(psm::CT16, 0, 1, 16, 0), w16(swz::kBlockCT16[0][1], 0), 0, 16);
+    chk(GsMemory::locate(psm::CT16, 0, 1, 32, 0), w16(swz::kBlockCT16[0][2], 0), 0, 16);
+    chk(GsMemory::locate(psm::CT16, 0, 1, 0, 32), w16(swz::kBlockCT16[4][0], 0), 0, 16);
+    // CT16S: (32,0), (0,16), (0,32).
+    chk(GsMemory::locate(psm::CT16S, 0, 1, 32, 0), w16(swz::kBlockCT16S[0][2], 0), 0, 16);
+    chk(GsMemory::locate(psm::CT16S, 0, 1, 0, 16), w16(swz::kBlockCT16S[2][0], 0), 0, 16);
+    chk(GsMemory::locate(psm::CT16S, 0, 1, 0, 32), w16(swz::kBlockCT16S[4][0], 0), 0, 16);
+    // Z16 / Z16S: their own block tables.
+    chk(GsMemory::locate(psm::Z16, 0, 1, 0, 0), w16(swz::kBlockZ16[0][0], 0), 0, 16);
+    chk(GsMemory::locate(psm::Z16S, 0, 1, 32, 0), w16(swz::kBlockZ16S[0][2], 0), 0, 16);
+    // T8: block 16x16 in bytes; even and odd columns (y 0..3 / 4..7) differ.
+    for (u32 y : {0u, 2u, 4u, 6u, 15u})
+        for (u32 x : {0u, 4u, 8u, 15u}) {
+            const u32 u = swz::kPixel8[y][x];
+            CAPTURE(x);
+            CAPTURE(y);
+            chk(GsMemory::locate(psm::T8, 0, 2, x, y), w8(0, u), s8(u), 8);
+        }
+    // T8 blocks: (16,0), (0,16); pages 128 wide: bw=2 -> (128,0) page 1, bw=4 -> (0,64) page 2.
+    chk(GsMemory::locate(psm::T8, 0, 2, 16, 0), w8(swz::kBlockT8[0][1], 0), 0, 8);
+    chk(GsMemory::locate(psm::T8, 0, 2, 0, 16), w8(swz::kBlockT8[1][0], 0), 0, 8);
+    chk(GsMemory::locate(psm::T8, 0, 2, 128, 0), w8(32 + swz::kBlockT8[0][0], 0), 0, 8);
+    chk(GsMemory::locate(psm::T8, 0, 4, 0, 64), w8(64 + swz::kBlockT8[0][0], 0), 0, 8);
+    // T4: block 32x16 in nibbles.
+    for (u32 y : {0u, 2u, 3u, 5u, 15u})
+        for (u32 x : {0u, 7u, 24u, 31u}) {
+            const u32 u = swz::kPixel4[y][x];
+            CAPTURE(x);
+            CAPTURE(y);
+            chk(GsMemory::locate(psm::T4, 0, 2, x, y), w4(0, u), s4(u), 4);
+        }
+    // T4 blocks: (32,0), (0,16).
+    chk(GsMemory::locate(psm::T4, 0, 2, 32, 0), w4(swz::kBlockT4[0][1], 0), 0, 4);
+    chk(GsMemory::locate(psm::T4, 0, 2, 0, 16), w4(swz::kBlockT4[1][0], 0), 0, 4);
     // High-bit formats sit in the CT32 word.
-    chk(GsMemory::locate(psm::T8H, 0, 1, 1, 1), 3, 24, 8);
-    chk(GsMemory::locate(psm::T4HL, 0, 1, 1, 1), 3, 24, 4);
-    chk(GsMemory::locate(psm::T4HH, 0, 1, 1, 1), 3, 28, 4);
+    chk(GsMemory::locate(psm::T8H, 0, 1, 1, 1), w32(0, swz::kPixel32[1][1]), 24, 8);
+    chk(GsMemory::locate(psm::T4HL, 0, 1, 1, 1), w32(0, swz::kPixel32[1][1]), 24, 4);
+    chk(GsMemory::locate(psm::T4HH, 0, 1, 1, 1), w32(0, swz::kPixel32[1][1]), 28, 4);
     // Invalid psm.
     chk(GsMemory::locate(0x05, 0, 1, 0, 0), 0, 0, 0);
 }
