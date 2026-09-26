@@ -169,11 +169,10 @@ TEST_CASE("Memory card ECC: column parity matches ps2sdk mcman_xortable") {
     struct Row {
         u8 b, t;
     };
-    std::vector<Row> rows;
-    for (u8 i = 0; i < 16; ++i) rows.push_back({i, table[i]});
-    rows.push_back({0x10, 0xC3});
-    rows.push_back({0x3B, 0xB4});
-    rows.push_back({0x3C, 0x00});
+    // A fixed array, not push_back: GCC 13 -O2 reports a false
+    // stringop-overflow on push_back of this two-byte struct.
+    Row rows[19] = {{0x10, 0xC3}, {0x3B, 0xB4}, {0x3C, 0x00}};
+    for (u8 i = 0; i < 16; ++i) rows[3 + i] = {i, table[i]};
     for (const Row& r : rows) {
         u8 chunk[128] = {};
         chunk[0] = r.b;
