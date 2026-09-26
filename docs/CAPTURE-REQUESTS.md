@@ -16,3 +16,8 @@ files), then cite them at the marker.
 | 6 | Put a 256x1 PSMCT32 strip at CBP 0 CBW 4, load a CLUT with CSM2 and CPSM = CT32, draw a 16x16 T8 quad with indices 0..255, and read back the frame. | CSM2 with a CPSM other than CT16 |
 | 7 | Do a local-to-local BITBLT from a PSMCT32 64x32 source (value x \| y<<8 \| 0xAB<<24) to a PSMCT16 destination and download the destination as PSMCT32. | copy_local across formats |
 | 8 | With an AddIntcHandler(VBON) handler installed and enabled, run a tight loop polling I_STAT.VBON (0x1000F000 bit 2) with interrupts on, and record how often the poll sees the bit before the handler runs, and whether the handler runs before the poll's own write-1 clear. | the INTC recognition latency (`HleKernel::kIntcLatencyCycles` = 32, DECISIONS #71) |
+| 9 | Send `81 26` (get specs) and `81 28` (get terminator) to a freshly powered SCPH-10020 and record every reply byte. | card flags byte (2Bh) and the power-on terminator (55h assumed), `iop/memcard.cpp` |
+| 10 | Find the conditions under which a real card ends a reply with 66h instead of the terminator (before authentication, after an address EDC mismatch, after writing an un-erased page). | the 66h reply, `iop/memcard.cpp` |
+| 11 | Write a page twice without erasing (first all 0F0Fh, then all 3333h) and read it back. | programming ANDs vs overwrites, `iop/memcard.cpp` |
+| 12 | Send the PS1 probe `81 52` and the PocketStation probe `81 58` to a PS2 card and record the replies. | PS1 commands unanswered, `iop/memcard.cpp` |
+| 13 | Log the card's `81 F0` sub-command 01/02/04/0F/11/13 replies after a known `81 F7` key select. | MagicGate framing (only needed if secrman ever runs LLE) |

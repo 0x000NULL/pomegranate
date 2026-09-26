@@ -4,6 +4,10 @@
 //   ps2emu play <image> [--input F | live keyboard/controller] [--record-input F]
 //                       [--frames N] [--scale N] [--mute] [--wav F]
 //                       [--boot-elf FILE] [--quiet] [--no-jit] [--gs-threads N]
+//                       [--mc1 F] [--mc2 F]
+//
+// M8: --mc1/--mc2 F insert memory card files (cli::attach_card; a missing
+// file is created formatted), written through as the game saves.
 //
 // M7: the window runs with the EE JIT on and the threaded GS (half the
 // logical CPUs, at most 6) by default - both bit-identical to the plain
@@ -40,6 +44,7 @@
 #include <thread>
 #include <vector>
 
+#include "card_file.h"
 #include "cli_util.h"
 #include "commands.h"
 #include "common/audio.h"
@@ -76,12 +81,13 @@ struct Options {
     bool quiet = false;
     bool jit = true;       ///< M7: the EE JIT is on in the window (--no-jit)
     s64 gs_threads = -1;   ///< M7: -1 = half the logical CPUs, at most 6 (--gs-threads N)
+    std::string mc[2];     ///< M8: --mc1 / --mc2 memory card files
 };
 
 int usage() {
     std::fputs(
         "usage: ps2emu play <image> [--input F] [--record-input F] [--frames N] [--scale N]\n"
-        "                   [--mute] [--wav F] [--boot-elf FILE] [--quiet]\n"
+        "                   [--mute] [--wav F] [--boot-elf FILE] [--quiet] [--mc1 F] [--mc2 F]\n"
         "keys: arrows d-pad, X cross, C circle, Z square, S triangle, Enter start,\n"
         "      Backspace select, Q/W L1/R1, A/D L2/R2, V/B L3/R3, IJKL left stick,\n"
         "      numpad 8462 right stick; F5 save state, F7 load state, F12 screenshot,\n"
@@ -216,6 +222,8 @@ int cmd_play(int argc, char** argv) {
             opt.jit = false;
         } else if (a == "--gs-threads" && i + 1 < argc) {
             if (!parse_s64(argv[++i], opt.gs_threads) || opt.gs_threads > 64) return usage();
+        } else if ((a == "--mc1" || a == "--mc2") && i + 1 < argc) {
+            opt.mc[a[4] - '1'] = argv[++i];
         } else if (a == "--quiet") {
             opt.quiet = true;
         } else if (!a.empty() && a[0] == '-') {
@@ -259,6 +267,10 @@ int cmd_play(int argc, char** argv) {
         std::unique_ptr<disc::BlockDevice> dev = disc::open_image(opt.image, &err);
         if (!dev || !m.attach_disc(std::move(dev), &err)) return host_error(opt.image.c_str(), err);
     }
+    std::unique_ptr<cli::CardFile> cards[2];
+    for (unsigned slot = 0; slot < 2; ++slot)
+        if (!opt.mc[slot].empty() && !cli::attach_card(m, slot, opt.mc[slot], cards[slot], opt.quiet, &err))
+            return host_error("memory card", err);
     if (!m.load_elf(boot.elf, boot.boot2, &err)) return host_error(boot.boot2.c_str(), err);
     const bool pal = cfg.region == ee::Region::Pal;
     if (!opt.quiet)

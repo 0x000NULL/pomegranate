@@ -156,6 +156,16 @@ public:
     bool attach_disc(std::unique_ptr<disc::BlockDevice> dev, std::string* err);
     const disc::Iso9660* disc() const { return iso_.get(); }
 
+    /// M8: put a memory card in slot 0 or 1 (SIO2 port 2/3; the frontend's
+    /// --mc1/--mc2). `image` is the raw 8 MB + ECC card (iop/memcard.h);
+    /// `store` (may be null: an in-memory card) receives every change and
+    /// must outlive the card. Like a disc, a card is an input: it survives
+    /// reset() and load_elf(), its presence is part of the config hash
+    /// (only when inserted, so card-less hashes are unchanged) and its
+    /// contents are part of the save state.
+    bool insert_card(unsigned slot, std::vector<u8> image, iop::CardStore* store, std::string* err);
+    void eject_card(unsigned slot);
+
     RunResult run(const RunBudget& budget);
 
     /// Full state, in the fixed section order (see machine.cpp).

@@ -375,6 +375,18 @@ bool Machine::attach_disc(std::unique_ptr<disc::BlockDevice> dev, std::string* e
     return true;
 }
 
+bool Machine::insert_card(unsigned slot, std::vector<u8> image, iop::CardStore* store, std::string* err) {
+    if (slot > 1) {
+        if (err) *err = "memory card slot must be 0 or 1";
+        return false;
+    }
+    return sio2_.card(slot).insert(std::move(image), store, err);
+}
+
+void Machine::eject_card(unsigned slot) {
+    if (slot <= 1) sio2_.card(slot).eject();
+}
+
 // --- ELF boot -------------------------------------------------------------------------
 
 bool Machine::load_elf(std::span<const u8> bytes, const std::string& argv0, std::string* err) {
@@ -691,6 +703,14 @@ u64 Machine::config_hash() const {
         h = fnv1a64_bytes(vol.data(), vol.size(), h);
         const u32 sectors = disc_dev_ ? disc_dev_->sector_count() : 0;
         h = fnv1a64_bytes(&sectors, sizeof sectors, h);
+    }
+    // M8: an inserted memory card changes the save-state layout ("MCRD" v2
+    // carries the image), so a state only loads with the same slots filled.
+    // Nothing is hashed for an empty slot: card-less hashes stay as they were.
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        if (!sio2_.card(slot).present()) continue;
+        const char tag[4] = {'m', 'c', static_cast<char>('1' + slot), 0};
+        h = fnv1a64_bytes(tag, 3, h);
     }
     return h;
 }

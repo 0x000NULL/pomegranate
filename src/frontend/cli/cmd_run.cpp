@@ -6,7 +6,7 @@
 //   ps2emu run <image> [--frames N | --cycles N] [--trace ch,..]
 //                      [--save-state F] [--load-state F] [--stop-on-unimpl]
 //                      [--summary F|-] [--quiet] [--input F] [--dump-frames DIR]
-//                      [--boot-elf FILE] [--wav F]
+//                      [--boot-elf FILE] [--wav F] [--mc1 F] [--mc2 F]
 //
 // Boot: disc::open_image -> ISO9660 -> SYSTEM.CNF -> boot ELF bytes (or
 // --boot-elf FILE, which also works with no image at all) ->
@@ -33,6 +33,11 @@
 // (--dump-every N-th) vblank capture as DIR/frame_NNNNN.png (M4); the
 // summary adds the GS counters (cli::print_gs_summary).
 //
+// --mc1/--mc2 F (M8) insert memory card files into slots 1/2 (SIO2 ports
+// 2/3; cli::attach_card, a missing file is created formatted); every card
+// write goes straight to the file. The summary's card_N lines count pages
+// read / written and blocks erased.
+//
 // M8: the summary ends with the hang-triage dump (machine/triage.h): both
 // CPUs' thread tables with wait objects, interrupt lines, DMA, SIF, the IOP
 // callback queue, the RPC history and the "triage:" verdict line.
@@ -45,6 +50,7 @@
 #include <string>
 #include <vector>
 
+#include "card_file.h"
 #include "cli_util.h"
 #include "commands.h"
 #include "common/audio.h"
@@ -90,6 +96,7 @@ struct Options {
     std::string wav;
     bool jit = false;           ///< M7 --jit
     unsigned gs_threads = 0;    ///< M7 --gs-threads N
+    std::string mc[2];          ///< M8 --mc1 / --mc2
 };
 
 int usage() {
@@ -97,7 +104,7 @@ int usage() {
         "usage: ps2emu run <image> [--frames N | --cycles N] [--trace ch,..] [--save-state F]\n"
         "                  [--load-state F] [--stop-on-unimpl] [--summary F|-] [--quiet]\n"
         "                  [--input F] [--dump-frames DIR [--dump-every N]] [--boot-elf FILE]\n"
-        "                  [--wav F]\n",
+        "                  [--wav F] [--mc1 F] [--mc2 F]\n",
         stderr);
     return kUsage;
 }
@@ -166,6 +173,8 @@ int cmd_run(int argc, char** argv) {
             opt.boot_elf = argv[++i];
         } else if (a == "--wav" && i + 1 < argc) {
             opt.wav = argv[++i];
+        } else if ((a == "--mc1" || a == "--mc2") && i + 1 < argc) {
+            opt.mc[a[4] - '1'] = argv[++i];
         } else if (a == "--jit") {
             opt.jit = true;
         } else if (a == "--gs-threads" && i + 1 < argc) {
@@ -217,6 +226,10 @@ int cmd_run(int argc, char** argv) {
         std::unique_ptr<disc::BlockDevice> dev = disc::open_image(opt.image, &err);
         if (!dev || !m.attach_disc(std::move(dev), &err)) return host_error(opt.image.c_str(), err);
     }
+    std::unique_ptr<cli::CardFile> cards[2];
+    for (unsigned slot = 0; slot < 2; ++slot)
+        if (!opt.mc[slot].empty() && !cli::attach_card(m, slot, opt.mc[slot], cards[slot], opt.quiet, &err))
+            return host_error("memory card", err);
     if (!m.load_elf(boot.elf, boot.boot2, &err)) return host_error(boot.boot2.c_str(), err);
     if (!opt.load_state.empty()) {
         std::vector<u8> st;
@@ -291,6 +304,12 @@ int cmd_run(int argc, char** argv) {
                      "\nspu2_samples: %" PRIu64 "\nspu2_keyons: %" PRIu64 "\n",
                      script.events().size(), m.sio2().pad_commands(), m.sio2().card_commands(), m.spu2().samples(),
                      m.spu2().keyons());
+        for (unsigned slot = 0; slot < 2; ++slot) {
+            const iop::MemCard& c = m.sio2().card(slot);
+            if (c.present())
+                std::fprintf(f, "card_%u: pages_read %" PRIu64 " pages_written %" PRIu64 " blocks_erased %" PRIu64 "\n",
+                             slot + 1, c.pages_read(), c.pages_written(), c.blocks_erased());
+        }
         if (!opt.wav.empty())
             std::fprintf(f, "audio_frames: %" PRIu64 "\naudio_nonsilent: %" PRIu64 "\naudio_peak: %u\naudio_hash: %016" PRIx64 "\n",
                          wav.frames(), wav.nonsilent_frames(), wav.peak(), wav.hash());

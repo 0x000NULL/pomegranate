@@ -14,8 +14,12 @@
 // go straight to the timer registers. Handler timers (M6): Set{Timer,Overflow}
 // Handler / SetupHardTimer / Start/StopHardTimer per ps2sdk timrman.c; the
 // interrupt side is intrman's ihle::Timer frame (iop_intrman.cpp).
-// secrman: the memory-card handlers are stored; SecrAuthCard fails (no card
-// authentication in the HLE, TODO(verify) what mcman does with 0); the
+// secrman: the memory-card handlers are stored. SecrAuthCard succeeds (M8):
+// mcman calls it only after its 81 F3 auth reset was answered, i.e. with a
+// card in the slot (ps2sdk mcsio2.c mcman_probePS2Card; the console's mcman in
+// the same order), and the real MagicGate exchange (secrman CardAuth.c:
+// 81 F3, 81 F7, 81 F0 00..14 against MECHACON 0x80-0x88) needs card and
+// MECHACON keys we do not have. SecrResetAuthCard is a no-op. The
 // boot/download functions are IMPORT-UNIMPL.
 #include "common/counters.h"
 #include "common/log.h"
@@ -373,7 +377,11 @@ bool call_secrman(IopHle& h, u16 ordn) {
             h.ret(0);
             return true;
         case o::SecrAuthCard:
-            STUB("iop.secrman", "SecrAuthCard -> 0 (no card authentication)");
+            // int SecrAuthCard(int port, int slot, int cnum): 1 = authenticated.
+            STUB("iop.secrman", "SecrAuthCard -> 1 (HLE: no MagicGate exchange)");
+            h.ret(1);
+            return true;
+        case o::SecrResetAuthCard:  // void SecrResetAuthCard(int port, int slot, int cnum)
             h.ret(0);
             return true;
         default: return false;

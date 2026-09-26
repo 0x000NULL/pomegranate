@@ -8,6 +8,8 @@ int cmd_elf(int argc, char** argv);
 int cmd_regress(int argc, char** argv);
 /// Wall-clock speed of a headless run (M7; host time read in the frontend only).
 int cmd_bench(int argc, char** argv);
+/// Memory card image tools (M8): create / ls / check / get.
+int cmd_mc(int argc, char** argv);
 #ifdef PS2EMU_HAVE_SDL
 /// SDL2 window (src/frontend/sdl/play.cpp); PS2EMU_SDL=ON builds only.
 int cmd_play(int argc, char** argv);

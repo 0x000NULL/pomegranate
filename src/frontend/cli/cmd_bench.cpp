@@ -2,6 +2,7 @@
 //
 //   ps2emu bench <image> [--frames N] [--warmup W] [--input F]
 //                        [--load-state S] [--save-state S] [--pal-rate]
+//                        [--mc1 F] [--mc2 F]
 //
 // Boots like `run`, optionally loads a state, runs W untimed warm-up frames,
 // then times N frames and reports emulated frames per second, % of real
@@ -19,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "card_file.h"
 #include "cli_util.h"
 #include "commands.h"
 #include "common/input.h"
@@ -33,7 +35,7 @@ namespace {
 int usage() {
     std::fputs(
         "usage: ps2emu bench <image> [--frames N] [--warmup W] [--input F] [--load-state S]\n"
-        "                    [--save-state S]\n",
+        "                    [--save-state S] [--mc1 F] [--mc2 F]\n",
         stderr);
     return 2;
 }
@@ -54,7 +56,7 @@ int fail(const char* what, const std::string& detail) {
 }  // namespace
 
 int cmd_bench(int argc, char** argv) {
-    std::string image, input_path, load_state, save_state;
+    std::string image, input_path, load_state, save_state, mc[2];
     s64 frames = 600, warmup = 0;
     bool jit = false;
     unsigned gs_threads = 0;
@@ -70,6 +72,8 @@ int cmd_bench(int argc, char** argv) {
             load_state = argv[++i];
         } else if (a == "--save-state" && i + 1 < argc) {
             save_state = argv[++i];
+        } else if ((a == "--mc1" || a == "--mc2") && i + 1 < argc) {
+            mc[a[4] - '1'] = argv[++i];
         } else if (a == "--jit") {
             jit = true;
         } else if (a == "--gs-threads" && i + 1 < argc) {
@@ -105,6 +109,11 @@ int cmd_bench(int argc, char** argv) {
     Machine m(cfg);
     std::unique_ptr<disc::BlockDevice> dev = disc::open_image(image, &err);
     if (!dev || !m.attach_disc(std::move(dev), &err)) return fail(image.c_str(), err);
+    // M8: memory cards (card_file.h), written through like `run`'s.
+    std::unique_ptr<cli::CardFile> cards[2];
+    for (unsigned slot = 0; slot < 2; ++slot)
+        if (!mc[slot].empty() && !cli::attach_card(m, slot, mc[slot], cards[slot], false, &err))
+            return fail("memory card", err);
     if (!m.load_elf(boot.elf, boot.boot2, &err)) return fail(boot.boot2.c_str(), err);
     if (!load_state.empty()) {
         std::vector<u8> st;

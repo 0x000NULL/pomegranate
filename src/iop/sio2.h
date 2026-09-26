@@ -26,6 +26,15 @@
 // TODO(verify): the per-block layout is inferred from ps2sdk mcman's reply
 // offsets (p[0x94 + k * 0x90]); ps2tek does not describe SIO2 DMA.
 //
+// Presence (M8): RECV1 is rebuilt for every queue from what answered - 0x1100
+// when every queued command was answered, plus 0xC000 and the per-slot bit
+// 0x10000 << i for each command nobody answered. mcman drives one port per
+// queue and tests only `(RECV1 & 0xF000) == 0x1000` after it (as ps2sdk's
+// mcsio2.c does,
+// after every card transfer); secrman's CardAuth.c additionally wants bits
+// 13..15 clear. A MemCard with an image answers every 81-prefixed PS2
+// command, so its port reads 0x1100; an empty slot never answers.
+//
 // Peripherals are pure byte-exchange state machines (Sio2Peripheral); they
 // never see time. The queue runs at once (TODO(verify): real SIO2 timing,
 // baud from SEND1/2); completion sets ISTAT.TR_COMP and raises INTC 17 when
@@ -37,7 +46,7 @@
 #include "iop/ds2pad.h"
 #include "iop/iop_device.h"
 #include "iop/iop_dmac.h"
-#include "iop/memcard_port.h"
+#include "iop/memcard.h"
 
 namespace ps2 {
 class Stream;
@@ -62,7 +71,8 @@ public:
 
     /// Controller ports 0/1 and memory card slots 0/1.
     Ds2Pad& pad(unsigned n) { return pads_[n & 1u]; }
-    MemCardPort& card(unsigned n) { return cards_[n & 1u]; }
+    MemCard& card(unsigned n) { return cards_[n & 1u]; }
+    const MemCard& card(unsigned n) const { return cards_[n & 1u]; }
     /// SIO2 port 0..3 -> peripheral (0/1 pads, 2/3 cards).
     Sio2Peripheral& peripheral(unsigned port);
 
@@ -127,7 +137,7 @@ private:
     u32 out_dma_len_[kSlots]{};
     u64 pad_cmds_ = 0, card_cmds_ = 0;
     Ds2Pad pads_[2];
-    MemCardPort cards_[2];
+    MemCard cards_[2];
     InPort in_port_{*this};
     OutPort out_port_{*this};
 };

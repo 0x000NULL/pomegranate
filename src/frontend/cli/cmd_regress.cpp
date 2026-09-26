@@ -10,6 +10,12 @@
 // script (common/input.h) replayed from frame 1. A game whose image is
 // missing is reported and skipped.
 //
+// M8: optional "mc1" / "mc2" keys put a memory card in slot 1 / 2 for the
+// replay: "fresh" = a freshly formatted card (iop/memcard.h
+// mc::format_image, fixed timestamps), anything else = a card image path
+// relative to <dir>/<id>/. Either way the card lives in memory only - every
+// replay starts from the same pristine card and nothing is written back.
+//
 // Exit codes: 0 every checkpoint matched, 1 a mismatch or a run failure,
 // 2 usage, 7 host error (unreadable directory / malformed json).
 #include <algorithm>
@@ -30,6 +36,7 @@
 #include "disc/iso9660.h"
 #include "disc/system_cnf.h"
 #include "gs/gs_crtc.h"
+#include "iop/memcard.h"
 #include "machine/machine.h"
 
 using namespace ps2;
@@ -47,6 +54,7 @@ struct Game {
     std::string id;
     std::string image;
     std::vector<Checkpoint> cps;
+    std::string mc[2];  ///< "" = empty slot, "fresh", or an image path
 };
 
 /// The string value following `"key"` from `pos`, or "" (advances pos).
@@ -68,6 +76,13 @@ bool parse_game(const std::string& text, Game& g) {
     size_t pos = 0;
     g.image = json_string(text, "image", pos);
     if (g.image.empty()) return false;
+    const size_t cps_at = text.find("\"checkpoints\"");
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        size_t q = 0;
+        const char* key = slot ? "mc2" : "mc1";
+        const size_t k = text.find(std::string("\"") + key + "\"");
+        if (k != std::string::npos && k < cps_at) g.mc[slot] = json_string(text, key, q);
+    }
     size_t p = text.find("\"checkpoints\"");
     if (p == std::string::npos) return false;
     for (;;) {
@@ -97,6 +112,20 @@ struct Sink {
             }
     }
 };
+
+/// The card image for a checkpoints.json "mcN" value (see the header).
+bool card_image(const std::filesystem::path& game_dir, const std::string& spec, std::vector<u8>& img,
+                std::string& err) {
+    if (spec == "fresh") {
+        img = iop::mc::format_image();
+        return true;
+    }
+    if (!cli::read_whole_file((game_dir / spec).string(), img)) {
+        err = "cannot read memory card image " + spec;
+        return false;
+    }
+    return true;
+}
 
 bool boot(const std::string& path, Machine*& out, std::unique_ptr<Machine>& holder, std::string& err) {
     auto dev = disc::open_image(path, &err);
@@ -195,6 +224,17 @@ int cmd_regress(int argc, char** argv) {
         std::string err;
         if (!boot(img, m, holder, err)) {
             std::printf("%s: FAIL boot: %s\n", g.id.c_str(), err.c_str());
+            rc = 1;
+            continue;
+        }
+        bool cards_ok = true;
+        for (unsigned slot = 0; slot < 2 && cards_ok; ++slot) {
+            if (g.mc[slot].empty()) continue;
+            std::vector<u8> card;
+            cards_ok = card_image(gp, g.mc[slot], card, err) && m->insert_card(slot, std::move(card), nullptr, &err);
+        }
+        if (!cards_ok) {
+            std::printf("%s: FAIL memory card: %s\n", g.id.c_str(), err.c_str());
             rc = 1;
             continue;
         }
