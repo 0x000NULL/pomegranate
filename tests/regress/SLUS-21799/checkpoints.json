@@ -1,0 +1,8 @@
+{
+  "image": "Kingdom Hearts - Re-Chain of Memories.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 480, "crc": "591ba1f4", "note": "SQUARE ENIX logo on white" },
+    { "frame": 1800, "crc": "80e4a3da", "tier": "T1", "note": "title screen: Re:Chain of Memories logo, Sora, NEW GAME / LOAD menu" }
+  ]
+}

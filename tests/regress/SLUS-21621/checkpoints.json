@@ -1,0 +1,7 @@
+{
+  "image": "Shin Megami Tensei - Persona 3 FES.chd",
+  "checkpoints": [
+    { "frame": 660, "crc": "9a4ff30a", "note": "no memory card dialog on blue: Start the game anyway? Yes / No (cursor on No)" },
+    { "frame": 2100, "crc": "ab4abf77", "tier": "T1", "note": "title screen after START skips the opening movie: P3 FES logo over the green window background, PRESS ANY BUTTON (a garbled white rectangle covers the lower right - rendering bug, not in the game)" }
+  ]
+}

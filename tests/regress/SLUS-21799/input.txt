@@ -1,0 +1,2 @@
+# Kingdom Hearts Re:Chain of Memories (SLUS-21799), M8: a fresh card skips the no-card dialog;
+# boot reaches the title menu with no input. Grammar: common/input.h.

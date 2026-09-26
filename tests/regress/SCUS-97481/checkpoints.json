@@ -1,0 +1,8 @@
+{
+  "image": "God of War II .chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 120, "crc": "6a7be844", "note": "Sony Computer Entertainment presents card" },
+    { "frame": 600, "crc": "5c838cb2", "tier": "T1", "note": "title screen: GOD OF WAR II logo, New Game / Load / Options / Treasures, (X) = Select, dark background" }
+  ]
+}

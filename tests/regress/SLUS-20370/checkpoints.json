@@ -1,0 +1,8 @@
+{
+  "image": "Kingdom Hearts.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 480, "crc": "bd497252", "note": "Disney Interactive logo on white" },
+    { "frame": 1800, "crc": "ac3d1342", "tier": "T1", "note": "title screen: Kingdom Hearts logo, Sora on the shore, NEW GAME / LOAD menu (cursor on NEW GAME)" }
+  ]
+}

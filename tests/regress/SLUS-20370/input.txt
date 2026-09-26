@@ -1,0 +1,2 @@
+# Kingdom Hearts (SLUS-20370), M8: boot with a fresh card to the title menu, no input needed.
+# Grammar: common/input.h ("<frame> <port> <state>").

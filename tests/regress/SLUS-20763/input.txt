@@ -1,0 +1,7 @@
+# Beyond Good & Evil (SLUS-20763), M8: fresh card; START past 'Press START button to continue',
+# Cross picks English on the language menu, the card check passes, the intro plays to the title menu.
+# Grammar: common/input.h.
+300 0 start
+306 0 none
+1000 0 cross
+1006 0 none
