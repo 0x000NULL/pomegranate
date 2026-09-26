@@ -209,15 +209,21 @@ bool HleKernel::pop_interrupt_frame(EeCore& core, Site site) {
 
 // --- interrupt delivery -----------------------------------------------------------------------
 
+void HleKernel::kernel_vsync_bookkeeping() {
+    if (vsync_flag_ptr_ == 0 || !bus_) return;
+    // ps2tek SetVSyncFlag: the kernel's default VBLANK handler writes
+    // *flag = 1 and the GS CSR into *csr.
+    bus_->write<u32>(vsync_flag_ptr_, 1);
+    if (vsync_csr_ptr_ != 0) bus_->write<u64>(vsync_csr_ptr_, gs_ ? gs_->csr() : 0);
+}
+
 void HleKernel::dispatch_intc_line(EeCore& core, unsigned line, Site site) {
     intc_->ack(line);  // the kernel's dispatcher acknowledges before running the chain
+    // A line that went through a recognition window had its SetVSyncFlag
+    // bookkeeping done when the window opened (on_interrupt).
+    const bool windowed = (intc_seen_ & intc::bit(line)) != 0;
     intc_seen_ &= ~intc::bit(line);
-    if (line == intc::VBLANK_START && vsync_flag_ptr_ != 0 && bus_) {
-        // ps2tek SetVSyncFlag: the kernel's default VBLANK handler writes
-        // *flag = 1 and the GS CSR into *csr.
-        bus_->write<u32>(vsync_flag_ptr_, 1);
-        if (vsync_csr_ptr_ != 0) bus_->write<u64>(vsync_csr_ptr_, gs_ ? gs_->csr() : 0);
-    }
+    if (line == intc::VBLANK_START && !windowed) kernel_vsync_bookkeeping();
     if (!start_intc_chain(core, line, site)) LOG(ee_kernel, "intc line %u acknowledged: nothing registered", line);
     // Remaining lines are delivered one frame each: the core re-checks
     // after this frame pops (or immediately when nothing was pushed).
@@ -238,7 +244,17 @@ bool HleKernel::on_interrupt(EeCore& core) {
     // the line is taken at once (and idle-heavy timing is unchanged).
     const bool idle_context = core.s.idle || core.s.pc == slot::addr(slot::kIdle);
     const u32 fresh = pending & ~intc_seen_;
-    if (fresh != 0 && intc_seen_ == 0 && !idle_context && sched_ && intc_latency_ != 0) {
+    // The kernel's SetVSyncFlag bookkeeping for a VBON entering a window is
+    // done right away, not when the window ends: on hardware it happens as
+    // the exception is taken, right after the poll's load, while the
+    // program's sceGsSyncV frame (whose stack slots SetVSyncFlag points at)
+    // is still live. Deferred to a chain the guest acknowledged itself, it
+    // landed after sceGsSyncV had returned and wrote 1 and GS CSR into
+    // whatever reused those stack slots (Ratchet & Clank / Going Commando
+    // went black: DECISIONS #71 follow-up).
+    const bool opens = fresh != 0 && intc_seen_ == 0 && !idle_context && sched_ && intc_latency_ != 0;
+    if ((opens || in_window) && (fresh & intc::bit(intc::VBLANK_START)) != 0) kernel_vsync_bookkeeping();
+    if (opens) {
         intc_seen_ = fresh;
         intc_due_ = core.s.cycles + intc_latency_;
         sched_->cancel(intc_event_);

@@ -1213,3 +1213,33 @@ TEST_CASE("HLE calls: INT0 window: an enabled line with no handler stays visible
     CHECK(f.k().frame_depth() == 0);
     CHECK(!f.m.intc().pending(T0_LINE));
 }
+
+TEST_CASE("HLE calls: INT0 window: SetVSyncFlag's flag and CSR are written when VBON is first seen, once") {
+    // A newer-libgraph vsync wait: SetVSyncFlag(&flag, &csr) into its own
+    // stack frame, poll I_STAT.VBON / flag, acknowledge, return. The kernel
+    // must write the flag while that frame is live, not when a chain the
+    // guest already acknowledged finally runs (Ratchet & Clank).
+    constexpr unsigned VBON = ee::intc::VBLANK_START;
+    Fx f(HleKernel::kIntcLatencyCycles);
+    f.boot_thread();
+    f.sys(0x10, VBON, f.install(1, handler(1, 0)), kNext);
+    f.wr(kScratch, 0);
+    f.sys(0x73, kScratch, kScratch + 8);  // SetVSyncFlag
+    f.put(kMain, {as::j_(kMain), as::nop()});
+    f.start(kMain);
+    f.m.intc().enable(VBON);
+    f.m.intc().raise(VBON);
+    RunBudget b;
+    b.cycles = 4;
+    f.m.run(b);  // the window is open; the chain has not run
+    CHECK(f.k().frame_depth() == 0);
+    CHECK(f.results().empty());
+    CHECK(f.rd(kScratch) == 1);
+    // The guest acknowledges VBON itself inside the window and clears its flag.
+    f.m.bus().write<u32>(kIStat, 1u << VBON);
+    f.wr(kScratch, 0);
+    b.cycles = 2000;
+    f.m.run(b);
+    CHECK(f.results() == std::vector<u32>{1});  // the chain still ran
+    CHECK(f.rd(kScratch) == 0);                 // the flag was not written again
+}

@@ -357,6 +357,8 @@ private:
     /// The kernel's INTC dispatcher for one line: acknowledge it, run the
     /// SetVSyncFlag bookkeeping for VBON, start the handler chain.
     void dispatch_intc_line(EeCore& core, unsigned line, Site site);
+    /// SetVSyncFlag's default VBON handler work: *flag = 1, *csr = GS CSR.
+    void kernel_vsync_bookkeeping();
     /// Scheduler end of the INT0 recognition window (on_interrupt).
     void end_intc_window();
     // --- end lane C ---
