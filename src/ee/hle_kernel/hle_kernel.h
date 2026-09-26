@@ -110,6 +110,10 @@ public:
     /// succeed with ps2sdk's default 128 KB stack). This M1 constant is only
     /// the SetupHeap(-1) fallback when SetupThread was never called.
     static constexpr u32 kDefaultStackTop = 0x01FF0000u;
+    /// INT0 recognition latency in EE cycles (hle_calls.cpp on_interrupt):
+    /// an INTC line is taken this long after the dispatcher first sees it.
+    /// TODO(verify): the real latency (see hle_calls.cpp).
+    static constexpr Cycles kIntcLatencyCycles = 32;
 
     /// GetOsdConfigParam default (ps2sdk osd_config.h ConfigParam bitfield):
     /// spdifMode 0, screenType 0 (4:3), videoOutput 0 (RGB), japLanguage 1
@@ -255,6 +259,11 @@ public:
     bool start_intc_chain(EeCore& core, unsigned cause, Site site);
     bool start_dmac_chain(EeCore& core, unsigned channel, Site site);
 
+    /// Construction-time setting, not saved (reset() keeps it): unit tests of
+    /// the dispatch contract use 0, i.e. a line is taken at the boundary
+    /// where it is first seen.
+    void set_intc_latency(Cycles c) { intc_latency_ = c; }
+
     // --- state for tests --------------------------------------------------------------
     u32 heap_start() const { return heap_start_; }
     u32 heap_end() const { return heap_end_; }
@@ -345,6 +354,11 @@ private:
     s32 set_alarm(EeCore& core, u32 time, u32 callback, u32 common);
     s32 release_alarm(u32 id);
     void fire_alarm(u32 id, Cycles now);
+    /// The kernel's INTC dispatcher for one line: acknowledge it, run the
+    /// SetVSyncFlag bookkeeping for VBON, start the handler chain.
+    void dispatch_intc_line(EeCore& core, unsigned line, Site site);
+    /// Scheduler end of the INT0 recognition window (on_interrupt).
+    void end_intc_window();
     // --- end lane C ---
 
     // --- lane T --- (hle_threads.cpp)
@@ -398,6 +412,13 @@ private:
     unsigned frame_depth_ = 0;
     u32 vsync_flag_ptr_ = 0;
     u32 vsync_csr_ptr_ = 0;
+    /// INT0 recognition latency (hle_calls.cpp on_interrupt): INTC lines
+    /// seen pending but not yet dispatched, the cycle the dispatcher may
+    /// take them, and the scheduler event that ends the window.
+    u32 intc_seen_ = 0;
+    Cycles intc_due_ = 0;
+    EventId intc_event_{};
+    Cycles intc_latency_ = kIntcLatencyCycles;  ///< configuration, not saved
 
     // misc
     u32 gs_crt_interlace_ = 0, gs_crt_mode_ = 0, gs_crt_ffmd_ = 0;

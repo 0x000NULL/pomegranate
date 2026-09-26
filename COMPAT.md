@@ -10,7 +10,7 @@ from a `tests/regress/<id>/checkpoints.json` checkpoint tagged `"tier"` whose PN
 
 | id | title | priority | tier target | tier reached | last checkpoint frame | blocker | commit | last sweep |
 |---|---|---|---|---|---|---|---|---|
-| SLUS-20666 | Disgaea - Hour of Darkness (USA) | A | T3 | T1 | 1680 |  | 51e6405 | picture@483, budget-frames@1800 |
+| SLUS-20666 | Disgaea - Hour of Darkness (USA) | A | T3 | T1 | 1680 |  | 9614b40 | picture@483, budget-frames@1800 |
 | SLUS-21005 | Kingdom Hearts II | P1 | T3 | T0 |  |  |  | picture@241, budget-frames@1800 |
 | SLUS-21230 | We Love Katamari | P2 | T3 | T0 |  |  |  | picture@118, budget-frames@1800 |
 | SLUS-21782 | Shin Megami Tensei - Persona 4 | P3 | T3 | T0 |  | B3 |  | black, budget-frames@1800 |

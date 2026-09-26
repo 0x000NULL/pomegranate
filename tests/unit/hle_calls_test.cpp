@@ -90,8 +90,12 @@ MachineConfig quiet_cfg() {
 
 struct Fx {
     Machine m;
-    Fx() : m(quiet_cfg()) {
+    /// `intc_latency`: the INT0 recognition window. The frame-contract tests
+    /// use 0 (a line is taken at the boundary where it is first seen); the
+    /// window tests at the end of this file use the kernel's default.
+    explicit Fx(Cycles intc_latency = 0) : m(quiet_cfg()) {
         g_counters.clear();
+        m.kernel().set_intc_latency(intc_latency);
         m.bus().write<u32>(kResults, 0);
     }
 
@@ -1069,4 +1073,143 @@ TEST_CASE("HLE calls: a save state taken inside a handler frame restores and fin
         REQUIRE_MESSAGE(load.ok(), load.error());
         CHECK(c.k().intc_handler(1).fn == a.k().intc_handler(1).fn);
     }
+}
+
+// --- INT0 recognition window (M8 lane V, BLOCKERS B3) -----------------------------------------
+// A line is taken HleKernel::kIntcLatencyCycles after the dispatcher first
+// sees it; the guest runs meanwhile, so a loop polling I_STAT with
+// interrupts enabled and a handler installed sees the bit (GTA III/VC/SA,
+// Bully). The chain still runs once, even when the poll acknowledged the
+// line inside the window, and never inside a DI section.
+
+namespace {
+
+constexpr u32 kIStat = 0x1000F000u;
+constexpr u32 kT0Bit = 1u << T0_LINE;
+
+/// kMain: poll I_STAT for T0 (t5 = 1 when seen), W1C it, then `tail`, then
+/// spin at the end.
+std::vector<u32> poll_program(const std::vector<u32>& tail) {
+    std::vector<u32> w;
+    li32(w, T0, kIStat);                           // +0, +4
+    w.push_back(as::lw(T1, T0, 0));                // +8  loop
+    w.push_back(as::andi(T1, T1, kT0Bit));         // +12
+    w.push_back(as::beq(T1, 0, -3));               // +16 -> +8
+    w.push_back(as::nop());                        // +20
+    w.push_back(as::addiu(T5, 0, 1));              // the poll saw the line
+    w.push_back(as::addiu(T2, 0, kT0Bit));
+    w.push_back(as::sw(T2, T0, 0));                // W1C
+    for (u32 x : tail) w.push_back(x);
+    const u32 self = kMain + 4u * static_cast<u32>(w.size());
+    w.push_back(as::j_(self));
+    w.push_back(as::nop());
+    return w;
+}
+
+}  // namespace
+
+TEST_CASE("HLE calls: INT0 window: a line is taken kIntcLatencyCycles after it is first seen") {
+    Fx f(HleKernel::kIntcLatencyCycles);
+    f.boot_thread();
+    f.sys(0x10, T0_LINE, f.install(1, handler(1, 0)), kNext);
+    f.m.intc().enable(T0_LINE);
+    f.m.intc().raise(T0_LINE);
+    const Cycles c0 = f.s().cycles;
+    Cycles opened = 0;
+    for (unsigned i = 0; i < 200 && f.k().frame_depth() == 0; ++i) {
+        const ee::StopReason r = f.core().run_steps(1);
+        REQUIRE((r == ee::StopReason::StepLimit || r == ee::StopReason::SliceDone));
+        if (f.k().frame_depth() > 0) opened = f.s().cycles;
+    }
+    REQUIRE(f.k().frame_depth() == 1);
+    // The step that took the line also ran the handler's first instruction.
+    CHECK(opened - c0 == HleKernel::kIntcLatencyCycles + 1);
+    REQUIRE(f.run_frames());
+    CHECK(f.results() == std::vector<u32>{1});
+    CHECK(!f.m.intc().pending(T0_LINE));
+}
+
+TEST_CASE("HLE calls: INT0 window: a poll sees the line and acknowledges it; the chain still runs once") {
+    Fx f(HleKernel::kIntcLatencyCycles);
+    f.boot_thread();
+    f.sys(0x10, T0_LINE, f.install(1, handler(1, 0)), kNext);
+    f.put(kMain, poll_program({}));
+    f.start(kMain);
+    f.s().gpr[T5].d[0] = 0;
+    f.m.intc().enable(T0_LINE);
+    RunBudget b;
+    b.cycles = 100;
+    f.m.run(b);  // polling, nothing raised
+    CHECK(f.s().gpr[T5].d[0] == 0);
+    f.m.intc().raise(T0_LINE);
+    b.cycles = 10;
+    f.m.run(b);  // inside the window
+    CHECK(f.k().frame_depth() == 0);
+
+    // A save state taken inside the window reloads to the same hash and
+    // finishes identically.
+    std::vector<u8> blob;
+    std::string err;
+    REQUIRE_MESSAGE(f.m.save_state(blob, &err), err);
+    Fx g(HleKernel::kIntcLatencyCycles);
+    REQUIRE_MESSAGE(g.m.load_state(blob, &err), err);
+    CHECK(g.m.state_hash() == f.m.state_hash());
+
+    b.cycles = 2000;
+    f.m.run(b);
+    g.m.run(b);
+    CHECK(g.m.state_hash() == f.m.state_hash());
+    for (Fx* x : {&f, &g}) {
+        CHECK(x->s().gpr[T5].d[0] == 1);  // the poll saw the line
+        CHECK(x->results() == std::vector<u32>{1});
+        CHECK(x->rec_a0(0) == T0_LINE);
+        CHECK(x->k().frame_depth() == 0);
+        CHECK(!x->m.intc().pending(T0_LINE));
+        CHECK(x->status() == ee::cop0::STATUS_BOOT);
+    }
+    CHECK(g_counters.get(Cat::progress, fnv1a32("intc handler call")) >= 1);
+}
+
+TEST_CASE("HLE calls: INT0 window: acknowledged inside a DI section, the chain runs after EI") {
+    Fx f(HleKernel::kIntcLatencyCycles);
+    f.boot_thread();
+    f.sys(0x10, T0_LINE, f.install(1, handler(1, 0)), kNext);
+    // After the W1C: di, 48 nops (the window ends in here), t6 = results
+    // count, ei.
+    std::vector<u32> tail{as::di(), as::sync()};
+    for (int i = 0; i < 48; ++i) tail.push_back(as::nop());
+    li32(tail, T3, kResults);
+    tail.push_back(as::lw(T6, T3, 0));
+    tail.push_back(as::ei());
+    f.put(kMain, poll_program(tail));
+    f.start(kMain);
+    f.s().gpr[T5].d[0] = 0;
+    f.s().gpr[T6].d[0] = 0xFFFF;
+    f.m.intc().enable(T0_LINE);
+    f.m.intc().raise(T0_LINE);
+    RunBudget b;
+    b.cycles = 2000;
+    f.m.run(b);
+    CHECK(f.s().gpr[T5].d[0] == 1);
+    CHECK(f.s().gpr[T6].d[0] == 0);  // not inside the DI section
+    CHECK(f.results() == std::vector<u32>{1});
+    CHECK(f.k().frame_depth() == 0);
+    CHECK(!f.m.intc().pending(T0_LINE));
+}
+
+TEST_CASE("HLE calls: INT0 window: an enabled line with no handler stays visible to the poll") {
+    Fx f(HleKernel::kIntcLatencyCycles);
+    f.boot_thread();
+    f.put(kMain, poll_program({}));
+    f.start(kMain);
+    f.s().gpr[T5].d[0] = 0;
+    f.m.intc().enable(T0_LINE);
+    f.m.intc().raise(T0_LINE);
+    RunBudget b;
+    b.cycles = 2000;
+    f.m.run(b);
+    CHECK(f.s().gpr[T5].d[0] == 1);
+    CHECK(f.results().empty());
+    CHECK(f.k().frame_depth() == 0);
+    CHECK(!f.m.intc().pending(T0_LINE));
 }

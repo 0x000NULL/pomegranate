@@ -23,14 +23,17 @@ enum class Cat : u8 {
     gs_reg,      // GS register written but ignored
     unmapped,    // access to an unmapped bus address
     progress,    // progress events (not "unimplemented", but summarised)
+    gs_undef,    // GS write to an address with no register: a hardware no-op
     Count
 };
 
 const char* cat_name(Cat c);
 
-/// Which categories mean "something is unimplemented".
+/// Which categories mean "something is unimplemented". stub, progress and
+/// gs_undef are informational: print_ranked() shows them, --stop-on-unimpl
+/// ignores them.
 constexpr bool cat_is_unimpl(Cat c) {
-    return c != Cat::stub && c != Cat::progress;
+    return c != Cat::stub && c != Cat::progress && c != Cat::gs_undef;
 }
 
 /// Compile-time FNV-1a, used to derive stable ids from static strings.

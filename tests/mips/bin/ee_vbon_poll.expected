@@ -1,0 +1,7 @@
+add handler -> 1
+enable vbon -> 1
+plain poll: exits 3/3, handler runs 3
+di-bracketed poll: exits 3/3, handler runs 3, in critical section 0
+no handler: exits 3/3
+masked: exits 3/3
+handler, no poll: runs 1, i_stat vbon 0

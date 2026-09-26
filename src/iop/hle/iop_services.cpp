@@ -6,7 +6,8 @@
 //                       ps2sdk's older fileio protocol (iop/fs/fileio) when the
 //                       client never sent the 0xFF init call
 //   0x80000003 iopheap  1 alloc, 2 free, 3 load, 4 alloc(size, mode, addr)
-//   0x80000006 loadfile 0 MOD_LOAD, 6 MOD_BUF_LOAD, 2/3 SET/GET_ADDR,
+//   0x80000006 loadfile 0 MOD_LOAD, 1 ELF_LOAD, 2/3 SET/GET_ADDR, 4/5 MG_MOD/ELF_LOAD,
+//                       6 MOD_BUF_LOAD, 7 MOD_STOP, 8 MOD_UNLOAD,
 //                       9/10 search, 0xFF version (iop/system/loadfile)
 //   0x80000007 iopinfo
 //   0x80000592/59A/593/597/595/59C cdvdfsv (iop/cdvd/cdvdfsv, libcdvd-rpc.h)
@@ -42,6 +43,7 @@
 #include "disc/iso9660.h"
 #include "iop/hle/iop_hle.h"
 #include "iop/hle/iop_hle_kpriv.h"
+#include "iop/hle/iop_modload.h"
 #include "iop/iop_regs.h"
 #include "sif/sif.h"
 
@@ -155,7 +157,10 @@ std::string upper(std::string s) {
     return s;
 }
 
-/// Split "dev0:path" -> ("dev0", "path"); no colon -> ("", name).
+/// Split "dev0:path" -> ("dev0", "path"); no colon -> ("", name). A disc
+/// path keeps whatever follows the colon ("cdrom0:\X", "cdrom0:X",
+/// "cdrom:X;1"): Iso9660::find normalises it (ECMA-119 separators, ";n",
+/// trailing '.', duplicate separators).
 void split_device(const std::string& name, std::string& dev, std::string& path) {
     const size_t c = name.find(':');
     if (c == std::string::npos) {
@@ -167,9 +172,13 @@ void split_device(const std::string& name, std::string& dev, std::string& path) 
     path = name.substr(c + 1);
 }
 
+/// "cdrom" / "cdromN" (cdvdman's ioman device, any unit number).
 bool is_cdrom(const std::string& dev) {
     const std::string d = upper(dev);
-    return d == "CDROM0" || d == "CDROM";
+    if (d.rfind("CDROM", 0) != 0) return false;
+    for (size_t i = 5; i < d.size(); ++i)
+        if (d[i] < '0' || d[i] > '9') return false;
+    return true;
 }
 
 bool is_rom(const std::string& dev) {
@@ -679,6 +688,171 @@ void loadfile_start(IopHle& h, const RCall& c, std::span<const u8> image, const 
     }
 }
 
+// --- loadfile ELF_LOAD / MG_ELF_LOAD ---------------------------------------------------------------
+//
+// M8 (lane G), ps2sdk iop/system/loadfile eeelfloader.c: the IOP reads an EE
+// ELF and SIF-DMAs it into EE memory. "all": every PT_LOAD program header
+// with a non-zero p_filesz, p_filesz bytes each (no bss clearing: the EE's
+// crt0 does that); any such header below 0x80000 is KE_ILLEGAL_OBJECT.
+// Otherwise the one section named `secname` (sh_addr below 0x80000 is
+// KE_ILLEGAL_OBJECT). Reply (t_ExecData) {epc = e_entry, gp = 0, 0, ...};
+// on an error {0, 0, 0, KE_*} (the EE sees epc 0: -SCE_ELOADMISS). The file
+// goes through a staging block (loadfile allocates 128 KB ALLOC_LAST and
+// alternates two halves; the HLE uses one 64 KB half and waits for each
+// chunk's SIF0 DMA), paced like a disc read. The job is a jkind::ModLoad
+// job tagged by kElfTokenTag (rpc_module_done never matches it).
+
+constexpr u32 kElfTokenTag = 0x45000000u;  ///< 'E' | job slot
+constexpr u32 kElfStage = 0x10000u;
+
+u32 le32_of(const u8* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<u32>(p[3]) << 24); }
+u16 le16_of(const u8* p) { return static_cast<u16>(p[0] | (p[1] << 8)); }
+
+/// Header checks of eeelfloader.c check_elf_header / check_elf_architecture.
+bool elf_header_ok(const u8* eh) {
+    if (eh[0] != 0x7F || eh[1] != 'E' || eh[2] != 'L' || eh[3] != 'F') return false;
+    if (eh[4] != 1 || eh[5] != 1 || le16_of(eh + 16) != 2 || le16_of(eh + 18) != 8) return false;
+    if (le16_of(eh + 40) != 52 || le16_of(eh + 42) != 32) return false;
+    return le16_of(eh + 48) == 0 || le16_of(eh + 46) == 40;
+}
+
+void elf_step(IopHle& h, u32 idx);
+
+/// Validate and start an ELF load; replies itself on an error.
+void elf_load_start(IopHle& h, const RCall& c, bool mg) {
+    const u32 in = rlay::kRecvLoadfile;
+    const std::string path = buf_string(h, in + 8, 252);
+    const std::string sec = buf_string(h, in + 260, 252);
+    auto fail = [&](s32 err, const char* why) {
+        h.note_event("loadfile %s %s (%s): %d %s", mg ? "MG_ELF_LOAD" : "ELF_LOAD", path.c_str(), sec.c_str(), err, why);
+        reply_words(h, c, {0, 0, 0, mg ? 0u : static_cast<u32>(err)});
+    };
+    if (mg && sec != "all") return fail(kint::ke::ILLEGAL_MODE, "MagicGate ELFs load \"all\" only");
+    std::string dev, rest;
+    split_device(path, dev, rest);
+    const disc::DirEntry* e = is_cdrom(dev) && h.disc() ? h.disc()->find(rest) : nullptr;
+    if (!e || e->is_dir) return fail(kint::ke::NOFILE, "not found");
+    u8 eh[52];
+    if (e->size < sizeof eh || !disc_read(h, e->lba, 0, sizeof eh, eh)) return fail(kint::ke::FILEERR, "short file");
+    if (!elf_header_ok(eh)) {
+        // TODO(verify): MG_ELF_LOAD is secrman's KELF path; the HLE has no
+        // MagicGate decryption, so it accepts a plain ELF exactly like
+        // ELF_LOAD and rejects anything else (an encrypted KELF) here.
+        return fail(kint::ke::ILLEGAL_OBJECT, "not an EE ELF (or an encrypted KELF)");
+    }
+    const u32 entry = le32_of(eh + 24), phoff = le32_of(eh + 28), shoff = le32_of(eh + 32);
+    const u32 phnum = le16_of(eh + 44), shnum = le16_of(eh + 48), shstrndx = le16_of(eh + 50);
+    u32 seg_off = 0, seg_addr = 0, seg_size = 0;
+    const bool all = sec == "all";
+    if (all) {
+        for (u32 i = 0; i < phnum; ++i) {
+            u8 ph[32];
+            if (!disc_read(h, e->lba, phoff + 32 * i, 32, ph)) return fail(kint::ke::FILEERR, "program headers");
+            if (le32_of(ph) == 1 && le32_of(ph + 16) && le32_of(ph + 8) < 0x80000u)
+                return fail(kint::ke::ILLEGAL_OBJECT, "segment below 0x80000");
+        }
+    } else {
+        // elf_load_single_section: find the named section via .shstrtab.
+        u8 sh[40];
+        if (shstrndx >= shnum || !disc_read(h, e->lba, shoff + 40 * shstrndx, 40, sh))
+            return fail(kint::ke::FILEERR, "section headers");
+        if (le32_of(sh + 4) != 3 || le32_of(sh + 8) != 0 || le32_of(sh + 24) != 0 || le32_of(sh + 28) != 0)
+            return fail(kint::ke::ILLEGAL_OBJECT, "bad .shstrtab");
+        std::vector<u8> strtab(le32_of(sh + 20) + 1u, 0);
+        if (strtab.size() > (1u << 20) || !disc_read(h, e->lba, le32_of(sh + 16), le32_of(sh + 20), strtab.data()))
+            return fail(kint::ke::FILEERR, "section names");
+        bool found = false;
+        for (u32 i = 0; i < shnum && !found; ++i) {
+            if (!disc_read(h, e->lba, shoff + 40 * i, 40, sh)) return fail(kint::ke::FILEERR, "section headers");
+            const u32 nm = le32_of(sh);
+            if (nm < strtab.size() && sec == reinterpret_cast<const char*>(&strtab[nm]) && le32_of(sh + 20)) {
+                found = true;
+                seg_addr = le32_of(sh + 12);
+                seg_off = le32_of(sh + 16);
+                seg_size = le32_of(sh + 20);
+            }
+        }
+        if (!found || seg_addr < 0x80000u) return fail(kint::ke::ILLEGAL_OBJECT, "no such section");
+    }
+    const u32 stage = h.mem_alloc(kElfStage, 1, 0);  // ALLOC_LAST, as loadfile
+    if (!stage) return fail(kint::ke::NO_MEMORY, "no staging memory");
+    u32 idx = 0;
+    RJob* j = job_new(h, jkind::ModLoad, kLoadfile, c, &idx);
+    if (!j) {
+        h.mem_free(stage);
+        return fail(kKeError, "job table full");
+    }
+    j->token = kElfTokenTag | idx;
+    j->lsn = e->lba;
+    j->total = e->size;
+    j->fd = stage;
+    j->ee_ptr = entry;
+    j->result = all ? 0 : 1;
+    j->mid = phnum;
+    j->tail = phoff;
+    j->sema = seg_off;
+    j->res_dest = seg_addr;
+    j->res_size = seg_size;
+    h.note_event("loadfile %s %s (%s): entry %08x", mg ? "MG_ELF_LOAD" : "ELF_LOAD", path.c_str(), sec.c_str(), entry);
+    job_at(h, idx, cycles_per_sector(h));
+}
+
+void elf_step(IopHle& h, u32 idx) {
+    RJob& j = h.r.jobs[idx];
+    if (!stage_free(h, j)) {
+        job_at(h, idx, kPollCycles);
+        return;
+    }
+    bool more = true;
+    if (j.result == 0) {
+        // Next PT_LOAD with data, in header order. TODO(verify): loadfile
+        // sorts them by p_offset first; the order only changes the sequence
+        // of the SIF DMAs, not what lands in EE memory.
+        while (j.done >= j.res_size) {
+            if (j.head >= j.mid) {
+                more = false;
+                break;
+            }
+            u8 ph[32]{};
+            disc_read(h, j.lsn, j.tail + 32 * j.head, 32, ph);
+            ++j.head;
+            if (le32_of(ph) == 1 && le32_of(ph + 16)) {
+                j.sema = le32_of(ph + 4);
+                j.res_dest = le32_of(ph + 8);
+                j.res_size = le32_of(ph + 16);
+                j.done = 0;
+            }
+        }
+    } else {
+        more = j.done < j.res_size;
+    }
+    if (!more) {
+        h.mem_free(j.fd);
+        // {epc, gp = 0, 0, -}. TODO(verify): for one section loadfile replies
+        // an epc it never set (elf_load_single_section leaves it unset and
+        // SifLoadElfPart only tests it for != 0); the HLE answers e_entry.
+        reply_words(h, j.call, {j.ee_ptr, 0, 0, 0});
+        job_done(h, idx);
+        return;
+    }
+    const u32 chunk = std::min(j.res_size - j.done, kElfStage);
+    std::span<u8> st = h.ram_span(j.fd, chunk);
+    if (st.empty() || !disc_read(h, j.lsn, j.sema + j.done, chunk, st.data())) {
+        // The file is shorter than its headers claim: the IOP read comes up
+        // short and the rest of the segment is not transferred.
+        j.done = j.res_size;
+        job_at(h, idx, kMinJobDelay);
+        return;
+    }
+    const u32 first = (j.sema + j.done) / 2048, last = (j.sema + j.done + chunk - 1) / 2048;
+    h.r.cd_sectors += last - first + 1;
+    j.phase = 1;
+    j.dma_id = 0;
+    rint::dma_to_ee(h, j.fd, j.res_dest + j.done, chunk, idx + 1);
+    j.done += chunk;
+    job_at(h, idx, static_cast<u64>(last - first + 1) * cycles_per_sector(h) + static_cast<u64>(chunk) * psif::kEeCyclesPerByte);
+}
+
 bool rom0_module_hle(const std::string& name) {
     static const char* const kNames[] = {"SIFCMD", "SIFMAN", "SIFINIT", "LOADFILE", "FILEIO", "CDVDMAN", "CDVDFSV",
                                          "IOMAN", "IOMANX", "MODLOAD", "LOADCORE", "SYSMEM", "THREADMAN", "INTRMAN",
@@ -765,30 +939,41 @@ void loadfile_call(IopHle& h, const RCall& c, Site site) {
             reply_words(h, c, {v});
             return;
         }
+        case 1:    // LF_F_ELF_LOAD {epc, gp, path[252], secname[252]}
+        case 5: {  // LF_F_MG_ELF_LOAD (same packet)
+            elf_load_start(h, c, c.fno == 5);
+            return;
+        }
+        case 7: {  // LF_F_MOD_STOP {id, arg_len, dummy[252], args[252]} -> {StopModule's return, modres}
+            const s32 id = static_cast<s32>(h.rd32(in));
+            const std::string args = args_of(h, in + 260, h.rd32(in + 4));
+            u32 idx = 0;
+            RJob* j = job_new(h, jkind::ModLoad, kLoadfile, c, &idx);
+            if (!j) {
+                reply_words(h, c, {static_cast<u32>(kKeError), 0});
+                return;
+            }
+            j->token = 0x53000000u | (idx << 16) | (++h.r.job_seq & 0xFFFFu);
+            const s32 r = modl::stop_module_rpc(h, id, args, j->token, site);
+            if (r < 0) {
+                reply_words(h, c, {static_cast<u32>(r), 0});
+                job_done(h, idx);
+            }
+            return;
+        }
+        case 8: {  // LF_F_MOD_UNLOAD {id} -> {UnloadModule's return}
+            reply_words(h, c, {static_cast<u32>(modl::unload_module(h, static_cast<s32>(h.rd32(in))))});
+            return;
+        }
         case 9: {  // LF_F_SEARCH_MOD_BY_NAME {id, dummy, name[252]}
             const std::string name = buf_string(h, in + 8, 252);
-            s32 id = -202;  // KE_UNKNOWN_MODULE
-            for (const Module& m : h.k.modules) {
-                if (!m.used) continue;
-                if (std::strncmp(m.name, name.c_str(), sizeof m.name) == 0) {
-                    id = static_cast<s32>(m.id);
-                    break;
-                }
-            }
+            const s32 id = modl::search_by_name(h, name);
             LOG(sif, "loadfile search module \"%s\" -> %d", name.c_str(), id);
             reply_words(h, c, {static_cast<u32>(id)});
             return;
         }
         case 10: {  // LF_F_SEARCH_MOD_BY_ADDRESS {ptr}
-            const u32 a = h.rd32(in);
-            s32 id = -202;
-            for (const Module& m : h.k.modules) {
-                if (m.used && a >= m.base && a - m.base < m.mem_size) {
-                    id = static_cast<s32>(m.id);
-                    break;
-                }
-            }
-            reply_words(h, c, {static_cast<u32>(id)});
+            reply_words(h, c, {static_cast<u32>(modl::search_by_address(h, h.rd32(in)))});
             return;
         }
         case 0xFF:
@@ -852,7 +1037,9 @@ bool cd_read_iop(IopHle& h, u32 lbn, u32 sectors, u32 buf) {
 }
 
 /// sceCdlFILE {lsn, size, name[16], date[8]} of `path` at IOP address `out`;
-/// false when not found (the struct is zeroed).
+/// false when not found (the struct is zeroed). `path` is taken as the
+/// caller spelled it: a "cdrom:"/"cdromN:" prefix, '/' separators, ";n" and
+/// the other ECMA-119 spellings are resolved by Iso9660::find.
 bool cd_fill_file(IopHle& h, const std::string& path, u32 out) {
     const disc::Iso9660* iso = h.disc();
     const disc::DirEntry* e = iso ? iso->find(path) : nullptr;
@@ -864,6 +1051,9 @@ bool cd_fill_file(IopHle& h, const std::string& path, u32 out) {
     std::string nm = e->path;
     const size_t slash = nm.find_last_of('\\');
     if (slash != std::string::npos) nm.erase(0, slash + 1);
+    // The recorded identifier (ECMA-119 7.5.1): an extensionless name keeps
+    // its '.' separator ("NAME.;1"). TODO(verify): the version is assumed 1.
+    if (nm.find('.') == std::string::npos) nm += '.';
     nm += ";1";
     for (u32 i = 0; i < 15 && i < nm.size(); ++i) h.wr8(out + 8 + i, static_cast<u8>(nm[i]));
     return true;
@@ -1129,6 +1319,9 @@ void rint::job_step(IopHle& h, u32 idx) {
         case jkind::FioRead: fio_read_step(h, idx); return;
         case jkind::CdRead:
         case jkind::CdStRead: cd_read_step(h, idx); return;
+        case jkind::ModLoad:
+            if ((h.r.jobs[idx].token & 0xFF000000u) == kElfTokenTag) elf_step(h, idx);
+            return;
         default: return;
     }
 }

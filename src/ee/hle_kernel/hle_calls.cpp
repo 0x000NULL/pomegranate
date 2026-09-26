@@ -75,6 +75,20 @@ constexpr s32 kKernelIntcBase = 0x120;
 /// disabled: the hardware T3 interrupt would stay pending) is retried this
 /// many cycles later. Deterministic; alarms are rare.
 constexpr Cycles kAlarmDeferCycles = 128;
+/// INT0 recognition latency (HleKernel::kIntcLatencyCycles): EE cycles
+/// between the dispatcher first seeing an INTC line pending (and
+/// deliverable) and taking it. Guest code keeps running in the window, so a
+/// loop polling I_STAT for that line sees the bit before the kernel's
+/// dispatcher acknowledges it. A libgraph-style vsync wait polls I_STAT.VBON
+/// with interrupts enabled while the program keeps an enabled
+/// AddIntcHandler(VBON) chain installed (GTA III/VC/SA and Bully do:
+/// BLOCKERS B3): on hardware the poll's I_STAT load can complete before
+/// INT0 is taken; with zero latency the kernel acknowledges every VBON first
+/// and the poll never exits. TODO(verify): the real latency; it only has to
+/// exceed one poll-loop iteration (7-8 instructions in those games).
+/// on_alarm_event param marking the end of an INT0 latency window (alarm
+/// ids are < kMaxAlarms).
+constexpr u64 kIntcLatencyParam = 0x100;
 
 inline u32 arg(const EeCore& c, unsigned n) { return c.s.gpr[mips::kA0 + n].w[0]; }
 inline void ret(EeCore& c, s32 v) { interp::set_gpr32(c, mips::kV0, static_cast<u32>(v)); }
@@ -195,29 +209,59 @@ bool HleKernel::pop_interrupt_frame(EeCore& core, Site site) {
 
 // --- interrupt delivery -----------------------------------------------------------------------
 
+void HleKernel::dispatch_intc_line(EeCore& core, unsigned line, Site site) {
+    intc_->ack(line);  // the kernel's dispatcher acknowledges before running the chain
+    intc_seen_ &= ~intc::bit(line);
+    if (line == intc::VBLANK_START && vsync_flag_ptr_ != 0 && bus_) {
+        // ps2tek SetVSyncFlag: the kernel's default VBLANK handler writes
+        // *flag = 1 and the GS CSR into *csr.
+        bus_->write<u32>(vsync_flag_ptr_, 1);
+        if (vsync_csr_ptr_ != 0) bus_->write<u64>(vsync_csr_ptr_, gs_ ? gs_->csr() : 0);
+    }
+    if (!start_intc_chain(core, line, site)) LOG(ee_kernel, "intc line %u acknowledged: nothing registered", line);
+    // Remaining lines are delivered one frame each: the core re-checks
+    // after this frame pops (or immediately when nothing was pushed).
+    core.s.irq_recheck = true;
+}
+
 bool HleKernel::on_interrupt(EeCore& core) {
     if (!hle_active_) return false;  // freestanding programs keep the real vector
     const u32 pending = intc_ ? (intc_->stat() & intc_->mask() & intc::VALID_MASK) : 0u;
-    if (pending != 0) {
+    // INT0 recognition window (intc_latency_): a line the dispatcher sees
+    // while no other is waiting is taken intc_latency_ cycles later, and
+    // the guest keeps running meanwhile. When the window ends with interrupts
+    // still enabled its lines are committed (intc_seen_): they are
+    // dispatched even if the guest has acknowledged them since
+    // (end_intc_window).
+    const bool in_window = sched_ != nullptr && core.s.cycles < intc_due_;
+    // An idle core runs no guest code: a window would be unobservable, so
+    // the line is taken at once (and idle-heavy timing is unchanged).
+    const bool idle_context = core.s.idle || core.s.pc == slot::addr(slot::kIdle);
+    const u32 fresh = pending & ~intc_seen_;
+    if (fresh != 0 && intc_seen_ == 0 && !idle_context && sched_ && intc_latency_ != 0) {
+        intc_seen_ = fresh;
+        intc_due_ = core.s.cycles + intc_latency_;
+        sched_->cancel(intc_event_);
+        intc_event_ = sched_->schedule(EventKind::Alarm, intc_due_, kIntcLatencyParam);
+        // End this slice so the next one is planned up to the window's end:
+        // the line is taken exactly at intc_due_ on every execution path
+        // (interpreter, block cache, JIT, spin).
+        core.request_stop(StopReason::SliceDone, 0);
+        LOG(ee_kernel, "intc %04x: INT0 window until %llu", fresh, static_cast<unsigned long long>(intc_due_));
+    } else if (in_window) {
+        intc_seen_ |= fresh;  // raised inside an open window: taken at its end
+    }
+    const bool intc_waiting = sched_ != nullptr && core.s.cycles < intc_due_;
+    const u32 take = intc_waiting ? 0u : (pending | intc_seen_);
+    if (take != 0) {
         unsigned line = 0;
-        while (!(pending & intc::bit(line))) ++line;
-        intc_->ack(line);  // the kernel's dispatcher acknowledges before running the chain
-        if (line == intc::VBLANK_START && vsync_flag_ptr_ != 0 && bus_) {
-            // ps2tek SetVSyncFlag: the kernel's default VBLANK handler writes
-            // *flag = 1 and the GS CSR into *csr.
-            bus_->write<u32>(vsync_flag_ptr_, 1);
-            if (vsync_csr_ptr_ != 0) bus_->write<u64>(vsync_csr_ptr_, gs_ ? gs_->csr() : 0);
-        }
-        if (!start_intc_chain(core, line, Site::BetweenInstructions))
-            LOG(ee_kernel, "intc line %u acknowledged: nothing registered", line);
-        // Remaining lines are delivered one frame each: the core re-checks
-        // after this frame pops (or immediately when nothing was pushed).
-        core.s.irq_recheck = true;
+        while (!(take & intc::bit(line))) ++line;
+        dispatch_intc_line(core, line, Site::BetweenInstructions);
         return true;
     }
     // INT0 (INTC) has priority over INT1 (DMAC): only look at the DMAC once
-    // no INTC line is pending. The lowest channel with CIS & CIM wins, the
-    // same way the lowest INTC line does.
+    // no INTC line is being taken. The lowest channel with CIS & CIM wins,
+    // the same way the lowest INTC line does.
     if (dmac_) {
         const u32 stat = dmac_->stat();
         const u32 active = (stat & dmac::stat::CIS_MASK) & ((stat & dmac::stat::CIM_MASK) >> dmac::stat::CIM_SHIFT);
@@ -231,7 +275,51 @@ bool HleKernel::on_interrupt(EeCore& core) {
             return true;
         }
     }
+    // INT0 is asserted but inside its recognition window: nothing is taken
+    // yet (end_intc_window re-checks at intc_due_).
+    if (pending != 0) return true;
     return false;  // IP7: not ours
+}
+
+void HleKernel::end_intc_window() {
+    intc_event_ = EventId{};
+    if (!core_ || !intc_) return;
+    EeCore& core = *core_;
+    core.s.irq_recheck = true;  // pending lines are taken by on_interrupt
+    if (intc_seen_ == 0 || core.s.halted) return;
+    // Committed lines the guest acknowledged itself inside the window (its
+    // poll saw the bit and wrote I_STAT). The window stands for the
+    // in-flight I_STAT load completing before INT0 is taken, so the
+    // exception was already committed: the chain still runs, once, as on
+    // hardware where it runs right after the poll's load. With interrupts
+    // disabled by now (a DI-bracketed acknowledge, as in the Vice City /
+    // San Andreas / Bully vsync wait) it runs when they come back, never
+    // inside the critical section. TODO(verify): the hardware order of the
+    // handler and the poll's own acknowledge (on hardware the handler runs
+    // right after the load, before the poll's W1C; here it runs after it).
+    const u32 live = intc_->stat() & intc_->mask() & intc::VALID_MASK;
+    const u32 gone = intc_seen_ & ~live;
+    const u32 st = core.s.cop0.r[cop0::STATUS];
+    using namespace cop0::status;
+    const bool deliverable = (st & (IE | EIE)) == (IE | EIE) && (st & (EXL | ERL)) == 0 && (st & IM2) != 0;
+    if (gone != 0 && deliverable) {
+        unsigned line = 0;
+        while (!(gone & intc::bit(line))) ++line;
+        if (core.s.idle) wake_from_idle(core);
+        LOG(ee_kernel, "intc %u: acknowledged by the guest inside its INT0 window, chain still runs", line);
+        dispatch_intc_line(core, line, Site::BetweenInstructions);
+    }
+    // Look again later while committed lines wait and the INT0 level cannot
+    // be relied on to bring the core back: a line the guest has already
+    // acknowledged asserts nothing, and one still asserted while interrupts
+    // are off (the window may end inside a DI section the guest entered
+    // after its poll saw the line, when on hardware the exception had
+    // already been taken) can be acknowledged by the guest before they come
+    // back. Deterministic; the retry stops once every committed line is
+    // taken.
+    const bool level_suffices = deliverable && (intc_seen_ & ~live) == 0;
+    if (intc_seen_ != 0 && !level_suffices && sched_)
+        intc_event_ = sched_->schedule(EventKind::Alarm, core.s.cycles + kAlarmDeferCycles, kIntcLatencyParam);
 }
 
 void HleKernel::enter_handler(EeCore& core, const Handler& h, u32 cause, Site site) {
@@ -476,7 +564,13 @@ s32 HleKernel::release_alarm(u32 id) {
 }
 
 void HleKernel::on_alarm_event(void* self, u64 param, Cycles now) {
-    static_cast<HleKernel*>(self)->fire_alarm(static_cast<u32>(param & (kMaxAlarms - 1)), now);
+    HleKernel* k = static_cast<HleKernel*>(self);
+    if (param == kIntcLatencyParam) {
+        // End of an INT0 recognition window (on_interrupt).
+        k->end_intc_window();
+        return;
+    }
+    k->fire_alarm(static_cast<u32>(param & (kMaxAlarms - 1)), now);
 }
 
 void HleKernel::fire_alarm(u32 id, Cycles now) {
@@ -800,6 +894,10 @@ void HleKernel::serialize_calls(Stream& st) {
     }
     st.value(vsync_flag_ptr_);
     st.value(vsync_csr_ptr_);
+    st.value(intc_seen_);
+    st.value(intc_due_);
+    st.value(intc_event_.slot);
+    st.value(intc_event_.gen);
 }
 
 }  // namespace ps2::ee

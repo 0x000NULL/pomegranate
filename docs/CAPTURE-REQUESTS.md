@@ -15,3 +15,4 @@ files), then cite them at the marker.
 | 5 | Upload a 64x32 PSMCT32 image with value x \| y<<8 at BP 4 TBW 1 and download 64x64 PSMCT32 at BP 0 TBW 1. | whether a non-page-aligned block pointer carries or ORs into the block index |
 | 6 | Put a 256x1 PSMCT32 strip at CBP 0 CBW 4, load a CLUT with CSM2 and CPSM = CT32, draw a 16x16 T8 quad with indices 0..255, and read back the frame. | CSM2 with a CPSM other than CT16 |
 | 7 | Do a local-to-local BITBLT from a PSMCT32 64x32 source (value x \| y<<8 \| 0xAB<<24) to a PSMCT16 destination and download the destination as PSMCT32. | copy_local across formats |
+| 8 | With an AddIntcHandler(VBON) handler installed and enabled, run a tight loop polling I_STAT.VBON (0x1000F000 bit 2) with interrupts on, and record how often the poll sees the bit before the handler runs, and whether the handler runs before the poll's own write-1 clear. | the INTC recognition latency (`HleKernel::kIntcLatencyCycles` = 32, DECISIONS #71) |

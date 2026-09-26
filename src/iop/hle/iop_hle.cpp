@@ -327,7 +327,10 @@ bool IopHle::on_interrupt(IopCore& core) {
 // --- save state ---------------------------------------------------------------------------------
 
 void IopHle::serialize(Stream& st) {
-    if (st.section_begin("IOPK", 7)) {
+    // v8 (M8, DECISIONS #71): the event log (module / RPC / fileio lines for
+    // --summary) is diagnostic, so it is no longer saved or hashed; a loaded
+    // state keeps the running session's log.
+    if (st.section_begin("IOPK", 8)) {
         u32 n = static_cast<u32>(stdout_.size());
         st.value(n);
         if (st.loading()) {
@@ -338,16 +341,6 @@ void IopHle::serialize(Stream& st) {
             stdout_.assign(n, '\0');
         }
         if (n) st.bytes(stdout_.data(), n);
-        u32 e = static_cast<u32>(event_log_.size());
-        st.value(e);
-        if (st.loading()) {
-            if (e > (64u << 20)) {
-                st.fail("IOPK: event log size out of range");
-                e = 0;
-            }
-            event_log_.assign(e, '\0');
-        }
-        if (e) st.bytes(event_log_.data(), e);
         serialize_k(st);
         serialize_r(st);
         st.section_end();

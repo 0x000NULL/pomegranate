@@ -79,8 +79,9 @@ public:
     // --- GIF side ------------------------------------------------------------------------
 
     /// A general-register write (A+D, REGLIST, PACKED after decode, or a
-    /// direct call). `reg` outside 0x00..0x63 or a hole in the map is counted
-    /// (Cat::gs_reg) and ignored.
+    /// direct call). `reg` outside 0x00..0x63 or a hole in the map addresses
+    /// no register: the write is a no-op (hardware), logged once per address
+    /// and counted under the informational Cat::gs_undef.
     void write_reg(u32 reg, u64 value);
     /// PACKED ST writes the internal Q as well (GsRegs::q); the GIF calls
     /// this for that descriptor. Also called with 1.0f at each GIFtag.
@@ -139,6 +140,8 @@ private:
     unsigned queued_ = 0;
     unsigned strip_n_ = 0;  ///< vertices seen since PRIM (strips/fans)
     u64 prims_drawn_ = 0;
+    /// Undefined register addresses already logged (diagnostic, not saved).
+    u8 undef_seen_[32]{};
 };
 
 }  // namespace ps2::gs

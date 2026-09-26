@@ -76,13 +76,20 @@ void Gs::reset() {
 // --- general registers ------------------------------------------------------------------
 
 void Gs::write_reg(u32 reg, u64 value) {
-    if (reg >= GsRegs::kCount) {
-        g_counters.bump(Cat::gs_reg, reg, "gs: register out of range");
-        return;
-    }
-    if (!reg_exists(reg)) {
-        LOG_ONCE(gs, "GS write to a register hole (first: %02x)", reg);
-        g_counters.bump(Cat::gs_reg, reg, "gs: register hole");
+    if (reg >= GsRegs::kCount || !reg_exists(reg)) {
+        // M8: an address with no register (a hole in 0x00..0x63, anything
+        // above it; 0x7F is the padding address the SDK's A+D packets use)
+        // is a no-op on hardware (ps2tek "GS Register List" defines no
+        // register there; PS2EMU_PROMPT_PHASE2 §4 M8). Logged once per
+        // address, counted as information, never as unimplemented.
+        const u32 a = reg & 0xFFu;
+        const u8 bit = static_cast<u8>(1u << (a & 7u));
+        if (!(undef_seen_[a >> 3] & bit)) {
+            undef_seen_[a >> 3] |= bit;
+            g_log.printf(LogCh::gs, "GS write to undefined register address %02x (value %016llx) ignored",
+                         reg, static_cast<unsigned long long>(value));
+        }
+        g_counters.bump(Cat::gs_undef, reg, "gs: write to an undefined register address (no-op)");
         return;
     }
     regs_.r[reg] = value;

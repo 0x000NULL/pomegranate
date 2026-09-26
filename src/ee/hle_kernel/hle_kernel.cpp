@@ -72,6 +72,9 @@ void HleKernel::reset() {
     for (auto& f : frames_) f = Frame{};
     frame_depth_ = 0;
     vsync_flag_ptr_ = vsync_csr_ptr_ = 0;
+    intc_seen_ = 0;
+    intc_due_ = 0;
+    intc_event_ = EventId{};
 
     gs_crt_interlace_ = gs_crt_mode_ = gs_crt_ffmd_ = 0;
     gs_imr_ = 0;
@@ -92,7 +95,7 @@ void HleKernel::reset() {
 }
 
 void HleKernel::serialize(Stream& st) {
-    if (!st.section_begin("HLEK", 5)) return;
+    if (!st.section_begin("HLEK", 6)) return;
     serialize_threads(st);
     serialize_calls(st);
     serialize_misc(st);

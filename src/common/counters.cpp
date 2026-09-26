@@ -8,6 +8,7 @@ Counters g_counters;
 
 static constexpr const char* kCatNames[static_cast<unsigned>(Cat::Count)] = {
     "ee.op", "iop.op", "vu.op", "syscall", "iop.import", "stub", "gs.reg", "unmapped", "progress",
+    "gs.undef",
 };
 
 const char* cat_name(Cat c) {

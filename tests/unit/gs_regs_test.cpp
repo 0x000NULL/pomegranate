@@ -234,14 +234,21 @@ TEST_CASE("GS regs: registers store raw; holes and out-of-range ids are counted 
     CHECK(f.gs.regs().r[R::DIMX] == 0x1234567812345678ull);
     CHECK(f.gs.regs().r[R::MIPTBP1_2] == 0xABCull);
 
-    const u64 h = g_counters.get(Cat::gs_reg, 0x0B);
-    const u64 o = g_counters.get(Cat::gs_reg, 0x70);
+    // Undefined addresses (a hole, above the map, the 0x7F padding NOP) are
+    // hardware no-ops: counted as information, never as unimplemented.
+    g_counters.clear();
+    const u64 before = f.gs.prims_drawn();
     f.gs.write_reg(0x0B, 5);
     f.gs.write_reg(0x0B, 5);
     f.gs.write_reg(0x70, 5);
+    f.gs.write_reg(0x7F, 0xFFFF'FFFF'FFFF'FFFFull);
     CHECK(f.gs.regs().r[0x0B] == 0);
-    CHECK(g_counters.get(Cat::gs_reg, 0x0B) == h + 2);
-    CHECK(g_counters.get(Cat::gs_reg, 0x70) == o + 1);
+    CHECK(f.gs.prims_drawn() == before);
+    CHECK(g_counters.get(Cat::gs_undef, 0x0B) == 2);
+    CHECK(g_counters.get(Cat::gs_undef, 0x70) == 1);
+    CHECK(g_counters.get(Cat::gs_undef, 0x7F) == 1);
+    CHECK(g_counters.total(Cat::gs_reg) == 0);
+    CHECK(!g_counters.any_unimpl());
 
     // RGBAQ sets the internal Q.
     f.gs.write_reg(R::RGBAQ, 0x41000000'00000000ull);

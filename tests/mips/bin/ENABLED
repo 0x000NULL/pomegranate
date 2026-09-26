@@ -33,3 +33,5 @@ ee_vu0_micro.elf
 ee_pad_read.elf input=ee_pad_read.input
 ee_mc_nocard.elf
 ee_ipu_idec.elf
+# M8 lane V: VBON polled with interrupts on and a VBON handler installed (INT0 recognition window, BLOCKERS B3)
+ee_vbon_poll.elf
