@@ -4,7 +4,10 @@ hashes bit for bit.
 
     python3 tools/bench/ledger.py --ps2emu build/release/ps2emu [--record] [--jobs 4] [--extra '--jit']
 
-tests/determinism/ledger.txt rows:  <rom file> | <input script or -> | <frames> | <state_hash or ?>
+tests/determinism/ledger.txt rows:  <rom file> | <input script or -> | <frames> | <state_hash or ?> [| mc1=fresh]
+The optional fifth column boots with a freshly formatted memory card in slot 1
+(`run --mc1` on a new temporary file; DECISIONS #73), as the regress dirs with
+"mc1": "fresh" do.
 Without --record, prints ok/FAIL per row and exits 1 on any mismatch. With
 --record, rewrites the hashes (only when the change is intended - DECISIONS).
 """
@@ -14,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 LEDGER = 'tests/determinism/ledger.txt'
 
@@ -24,7 +28,10 @@ def run_row(args, row):
     if inp != '-':
         cmd += ['--input', inp]
     cmd += args.extra.split()
-    out = subprocess.run(cmd, capture_output=True, text=True).stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        if len(row) > 4 and row[4] == 'mc1=fresh':
+            cmd += ['--mc1', os.path.join(tmp, 'mc1.ps2')]
+        out = subprocess.run(cmd, capture_output=True, text=True).stdout
     m = re.search(r'^state_hash: ([0-9a-f]+)$', out, re.M)
     c = re.search(r'^last_frame: .* crc ([0-9a-f]+)$', out, re.M)
     return (m.group(1) if m else 'none'), (c.group(1) if c else 'none')
