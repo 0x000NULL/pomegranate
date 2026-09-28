@@ -1,0 +1,7 @@
+# Tales of Legendia (SLUS-21201), fresh card (no no-card dialog): logos ->
+# opening movie -> Start skips it to the PRESS START title (~2950) ->
+# Start -> New Game / Continue / Options menu (~3400). Grammar: common/input.h.
+2800 0 start
+2806 0 none
+3300 0 start
+3306 0 none

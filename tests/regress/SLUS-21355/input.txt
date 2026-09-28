@@ -1,0 +1,18 @@
+# Midnight Club 3 DUB Edition Remix (SLUS-21355), fresh card: legal/logo ->
+# street fly-through -> PRESS START BUTTON title (~850) -> profile list ->
+# Continue Without Saving -> main menu (~1850). Grammar: common/input.h.
+1200 0 start
+1210 0 none
+# Profile list: five Create Profile slots, then Continue Without Saving.
+1400 0 down
+1406 0 none
+1430 0 down
+1436 0 none
+1460 0 down
+1466 0 none
+1490 0 down
+1496 0 none
+1520 0 down
+1526 0 none
+1600 0 cross
+1610 0 none

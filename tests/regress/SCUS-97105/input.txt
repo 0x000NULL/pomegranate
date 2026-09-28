@@ -1,0 +1,12 @@
+# Fantavision (SCUS-97105), no card: SCEA card -> intro movie -> PLAY ->
+# PRESS START BUTTON title (~2800) -> Start -> MAIN MENU -> Cross (1P game) ->
+# GAME MENU -> Cross -> Cross -> Stage 1 Night of the South Island (~3800).
+# Grammar: common/input.h.
+3000 0 start
+3010 0 none
+3300 0 cross
+3310 0 none
+3600 0 cross
+3610 0 none
+3900 0 cross
+3910 0 none

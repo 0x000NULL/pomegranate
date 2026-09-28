@@ -2,6 +2,9 @@
   "image": "Midnight Club 3 - DUB Edition Remix .chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 300, "crc": "4c448c2b", "note": "Midnight Club 3 DUB Edition Remix logo over the legal text (not a menu; black from ~700 on while triangles are still drawn, lane K2 report)" }
+    { "frame": 300, "crc": "4c448c2b", "note": "Midnight Club 3 DUB Edition Remix logo over the legal text" },
+    { "frame": 1100, "crc": "cb72cef0", "tier": "T1", "note": "title screen: Midnight Club 3 DUB edition REMIX logo on the lit office tower at night, PRESS START BUTTON (reached since DECISIONS #80)" },
+    { "frame": 1500, "crc": "f972d3b0", "note": "after Start: profile list, five Create Profile slots and Continue Without Saving, cursor moving down (fresh card)" },
+    { "frame": 1880, "crc": "66280a31", "tier": "T1", "note": "main menu after Continue Without Saving: Career, Tokyo Challenge, Arcade, Race Editor, Options, Quit Game over the tower" }
   ]
 }

@@ -2,6 +2,8 @@
   "image": "Tales of Legendia.chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 2300, "crc": "ccf92739", "note": "opening movie: TALES OF LEGENDIA logo over the lake (not a menu; Start skips to a black screen that never ends, lane K2 report)" }
+    { "frame": 2300, "crc": "ccf92739", "note": "opening movie: TALES OF LEGENDIA logo over the lake (not a menu)" },
+    { "frame": 3100, "crc": "7cc57797", "tier": "T1", "note": "title screen after Start skips the movie at 2800: TALES OF LEGENDIA crystal logo on pale blue, PRESS START BUTTON, (c) NAMCO line" },
+    { "frame": 3600, "crc": "fce1a6e1", "tier": "T1", "note": "main menu after Start at 3300: New Game (cursor) / Continue / Options on the parchment background, NEW GAME: Start a new game help line" }
   ]
 }
