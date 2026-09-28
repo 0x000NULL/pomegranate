@@ -492,6 +492,59 @@ TEST_CASE("IPU: toIPU stalls on a full FIFO and resumes when a command consumes"
     CHECK(f.ipu.avail_bits() == 0);
 }
 
+// M8 (lane I): Sony's IPU library stops toIPU by suspending the DMAC
+// (D_ENABLEW.CPND), writing CHCR = 1 and reading CHCR back; it restarts
+// with the saved CHCR | STR after a BCLR, MADR/QWC rewound by IPU_BP's
+// FP + IFC. The bitstream buffer is a REF + NEXT ring, so the chain mode
+// must survive the stop (We Love Katamari's intro movie starved otherwise).
+TEST_CASE("IPU: toIPU chain ring survives the library's suspended stop and restart") {
+    namespace d = ee::dmac;
+    DmaFix f;
+    for (u32 i = 0; i < 64 * 16; ++i) f.ee.ram[0x2000 + i] = static_cast<u8>(i);
+    const u64 ref = (u64{0x2000} << 32) | (u64{3} << 28) | 64u;  // REF 64 qw at 0x2000
+    const u64 next = (u64{0x3000} << 32) | (u64{2} << 28);       // NEXT -> 0x3000
+    std::memcpy(f.ee.ram + 0x3000, &ref, 8);
+    std::memcpy(f.ee.ram + 0x3010, &next, 8);
+    const u32 base = d::TO_IPU_BASE;
+    f.dmac.write32(base + d::QWC, 0);
+    f.dmac.write32(base + d::TADR, 0x3000);
+    f.dmac.write32(base + d::CHCR, d::chcr::STR | d::chcr::MOD_CHAIN | 1u);
+    f.run_to(5000);
+    REQUIRE(f.str(d::CH_TO_IPU));  // the FIFO is full; the ring never ends
+    CHECK(f.ipu.in_count() == 8u);
+
+    // Stop (the library's sequence).
+    const u32 en = f.dmac.read32(d::D_ENABLER);
+    f.dmac.write32(d::D_ENABLEW, en | d::D_ENABLE_CPND);
+    f.dmac.write32(base + d::CHCR, 1u);
+    const u32 madr = f.dmac.read32(base + d::MADR);
+    const u32 tadr = f.dmac.read32(base + d::TADR);
+    const u32 qwc = f.dmac.read32(base + d::QWC);
+    const u32 chcr = f.dmac.read32(base + d::CHCR);
+    f.dmac.write32(d::D_ENABLEW, en);
+    CHECK((chcr & d::chcr::STR) == 0);
+    CHECK((chcr & d::chcr::MOD_MASK) == d::chcr::MOD_CHAIN);
+    CHECK(((chcr >> 28) & 7u) == 3u);  // TAG: the REF being transferred
+    const u32 bp = f.ipu.read32(regs::BP);
+    const u32 back = ((bp >> 8) & 0xFu) + ((bp >> 16) & 3u);
+    CHECK(back == 10u);
+    CHECK(madr - back * 16 == 0x2000u);
+
+    // Restart after BCLR from the rewound position: with the chain mode
+    // kept, the transfer goes on through the REF (normal mode would too) and
+    // then follows NEXT around the ring; the stall shows it is still live.
+    f.ipu.write32(regs::CMD, (ps2::ipu::code::BCLR << 28) | (bp & 0x7Fu));
+    f.dmac.write32(base + d::MADR, madr - back * 16);
+    f.dmac.write32(base + d::TADR, tadr);
+    f.dmac.write32(base + d::QWC, qwc + back);
+    f.dmac.write32(base + d::CHCR, chcr | d::chcr::STR);
+    f.run_to(10000);
+    CHECK(f.str(d::CH_TO_IPU));
+    CHECK(f.ipu.in_count() == 8u);
+    CHECK(f.ipu.avail_bits() == 10u * 128u);
+    CHECK(static_cast<u32>(f.ipu.top_reg()) == 0x00010203u);  // resumes at the saved bit
+}
+
 TEST_CASE("IPU: save/load round trip mid-command") {
     Fix a;
     // One full macroblock after a 2-bit prefix consumed by FB.

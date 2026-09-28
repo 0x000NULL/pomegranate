@@ -8,7 +8,7 @@ Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 600 
 Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 1680 | e6a7a91847b74ccb
 Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 2400 | 756f599cc867d037
 Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 5550 | bb16f089844f4896
-Fantavision (USA).iso | - | 600 | 17fc2219b7067333
-Fantavision (USA).iso | - | 1200 | 94abdd60a1eed41a
+Fantavision (USA).iso | - | 600 | ef294d973d5c33b4
+Fantavision (USA).iso | - | 1200 | 35ed49915ae9f4ed
 God of War II .chd | - | 1800 | 57e4c91e76b737d1
 Kingdom Hearts II.chd | - | 1200 | e3af7178dd980762

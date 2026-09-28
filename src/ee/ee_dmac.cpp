@@ -677,6 +677,17 @@ void EeDmac::write_channel(unsigned ch, u32 off, u32 v) {
     switch (off & ~0xFu) {
         case dmac::CHCR: {
             const bool was_str = dmac::chcr_str(c.chcr);
+            // M8 (lane I): a CHCR write to a running channel while the DMAC
+            // is suspended (D_ENABLER.CPND) changes STR only; MOD, ASP, TTE,
+            // TIE, DIR and TAG keep the channel's live state. Sony's IPU
+            // library stops toIPU by suspending the DMAC and writing CHCR =
+            // 1, then reads CHCR back, saves it and later restarts with
+            // saved | STR; with the whole word replaced, its chain
+            // (a REF + NEXT ring over the bitstream buffer) came back in
+            // normal mode, ran out at the buffer's end and We Love Katamari's
+            // intro movie starved. TODO(verify): whether the write is masked
+            // the same way when the DMAC is not suspended.
+            if (was_str && (enable_ & dmac::D_ENABLE_CPND)) v = (c.chcr & ~dmac::chcr::STR) | (v & dmac::chcr::STR);
             c.chcr = v;
             const bool str = dmac::chcr_str(v);
             if (ch == kChSif0) {

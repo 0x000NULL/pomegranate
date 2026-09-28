@@ -28,3 +28,4 @@ files), then cite them at the marker.
 | 18 | Read D4_MADR and D4_BCR in the middle of a slice-mode SPU2 DMA, and D4_MADR after a burst-mode DMA completes. | IOP DMAC register progress |
 | 19 | Stall VIF1 on an I bit with quadwords queued and read VIF1_STAT.FQC. | FQC in an FBRST/interrupt stall (ps2autotests intstall reads 0) |
 | 20 | On VU1 run `IADDI vi1,vi0,1` / NOP / `IADDI vi1,vi1,-1` / `IBEQ vi1,vi0,+2`, and the same with ILW, MTIR and LQI (which increments its VI register) as the writer, and record whether each branch is taken. | VU branch reads of a VI written in the previous pair (DECISIONS #76) |
+| 21 | Write CHCR = 1 to a running chain-mode toIPU (ch4) with D_ENABLEW bit 16 set, then again with it clear, and read back Dn_CHCR's MOD/TAG bits. | CHCR writes while suspended (DECISIONS #77) |

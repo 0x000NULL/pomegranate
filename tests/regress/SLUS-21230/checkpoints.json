@@ -3,6 +3,15 @@
   "mc1": "fresh",
   "checkpoints": [
     { "frame": 300, "crc": "9435033e", "note": "card read, no save: 'No We Love Katamari game data present on Memory Card (PS2) in MEMORY CARD slot 1. Start rolling anyway?' Yes / No" },
-    { "frame": 600, "crc": "0f954f60", "note": "after Yes: red namco logo on black" }
+    { "frame": 600, "crc": "0f954f60", "note": "after Yes: red namco logo on black" },
+    { "frame": 900, "crc": "95b86cbe", "note": "intro movie (IPU): radio dish under a starry sky, the orange 'We' ball in its green rings" },
+    { "frame": 1200, "crc": "04210272", "note": "intro movie (IPU), past lane L's freeze at ~810: the planet in a blue vortex with a jet, heart in the middle" },
+    { "frame": 1770, "crc": "2cfae084", "tier": "T1", "note": "title after Start skipped the movie: letters and balloons over blue sky with clouds, 'PRESS START BUTTON', NAMCO copyright line" },
+    { "frame": 3270, "crc": "ae1fcf25", "note": "planet map after the Great Cosmos crawl and the King: the Prince (small, green) on the path below a fan with a 'Yes!' bubble by a house; 'Left Move, X OK'" },
+    { "frame": 3360, "crc": "3488bd0f", "note": "same map after 60 frames of Left stick left: the Prince walked left along the path" },
+    { "frame": 7500, "crc": "e5afff67", "note": "after the fan's request and the King's tutorial lines: the Prince behind the katamari in the palace garden, yellow platform ahead" },
+    { "frame": 8280, "crc": "51066625", "tier": "T2", "note": "tutorial controls overlay (Roll forward / backwards / Turn / Roll sideways / Shift / Quick shift / Roll up & over), katamari at rest, platform far" },
+    { "frame": 8400, "crc": "910e2daf", "tier": "T2", "note": "100 frames into both sticks forward: 'Roll forward' highlighted, the katamari rolled toward the yellow platform (camera closer to it)" },
+    { "frame": 8480, "crc": "4834b6ef", "tier": "T2", "note": "sticks released at 8420: the katamari stopped right in front of the yellow platform" }
   ]
 }

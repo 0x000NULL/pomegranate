@@ -1,5 +1,5 @@
 { "image": "Fantavision (USA).iso",
   "checkpoints": [
     { "frame": 300, "crc": "2cfc8163", "note": "Sony Computer Entertainment America Presents card" },
-    { "frame": 600, "crc": "32972193", "note": "intro movie plays since M8 #71 (VBON window): girl on a crate, FANTAVISION logo; every other 32-line band is black (B1)" }
+    { "frame": 600, "crc": "db2f49c3", "note": "intro movie plays (girl on a crate, FANTAVISION logo); phase moved by #77 (toIPU chain kept across the library stop/restart); every other 32-line band is black (B1)" }
   ] }
