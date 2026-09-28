@@ -1,0 +1,18 @@
+# Final Fantasy X (SLUS-20312), M8 lane L2: fresh card in slot 1. The intro
+# (campfire in-engine scene with the staff credits) plays from boot; Start at
+# 2500 skips it to the title menu (NEW GAME / LOAD / INSTALL; with a card the
+# cursor starts on LOAD), Up + Cross = NEW GAME. The opening (campfire scene,
+# Tidus's "Listen to my story", the FINAL FANTASY X card, Zanarkand at night:
+# the fans on the plaza and the dock) needs no input. From ~14550 Tidus stands
+# at the top of the dock ramp under player control (without input the frame
+# stays still through 15500); Down held 14800-14890 walks him down the ramp
+# toward the camera, which pans down to the fans (T2).
+# Grammar: common/input.h ("<frame> <port> <state>").
+2500 0 start
+2506 0 none
+2700 0 up
+2706 0 none
+2730 0 cross
+2736 0 none
+14800 0 down
+14890 0 none
