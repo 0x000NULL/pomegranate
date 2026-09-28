@@ -31,3 +31,4 @@ files), then cite them at the marker.
 | 21 | Write CHCR = 1 to a running chain-mode toIPU (ch4) with D_ENABLEW bit 16 set, then again with it clear, and read back Dn_CHCR's MOD/TAG bits. | CHCR writes while suspended (DECISIONS #77) |
 | 22 | Call SetVSyncFlag(&f, &c) once, clear f after the first VBLANK sets it, and report whether f is set again at the second VBLANK. | SetVSyncFlag one-shot (DECISIONS #78) |
 | 23 | Run a toSPR source-chain DMA with CHCR.TTE = 1 and a REF tag with nonzero bits 0-63, and dump the scratchpad qword at the start SADR. | toSPR TTE stores the whole tag qword (GTA III) |
+| 24 | On the IOP run `lw t0,0(a0)` directly followed by `lwl t0,5(a0)` (no nop) and report t0. | whether LWL merges into a plain load's pending value (DECISIONS #79) |

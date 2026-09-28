@@ -26,6 +26,16 @@
 //
 // Loads (including LWL/LWR) go through set_load(): MIPS I load delay (see
 // iop_interp.h). Stores write memory immediately and never touch gpr[].
+//
+// LWL/LWR merge into the value rt is *about to* hold: when the previous
+// instruction's load to the same rt is still pending (this instruction is
+// its delay slot), the merge base is that pending value, not the stale
+// register. nocash psx-spx (CPU Load/Store, "Unaligned Load/Store"): "There's
+// no delay required between lwl and lwr ... (although both access r2)" - the
+// unaligned-word idiom `lwl r,3(x); lwr r,0(x)` compilers emit back to back
+// (Sony's mc2_s1 3.64 copies the card spec with it; with the stale base it
+// read back the register's old contents). TODO(verify): the same forwarding
+// after a plain LB/LH/LW to rt is assumed (psx-spx only names the lwl/lwr pair).
 #include "iop/iop_interp.h"
 #include "iop/iop_regs.h"
 
@@ -42,6 +52,12 @@ inline bool misaligned(IopCore& c, u32 addr, u32 mask, bool store) {
     if ((addr & mask) == 0u) return false;
     c.raise(store ? cop0::exc::ADDRESS_ERROR_STORE : cop0::exc::ADDRESS_ERROR_LOAD, addr);
     return true;
+}
+
+/// LWL/LWR merge base: rt's pending load value if the previous instruction
+/// loaded rt (see the header comment), else rt.
+inline u32 merge_base(const IopCore& c, u32 rt) {
+    return (rt != 0 && c.s.load_delay_watch == rt) ? c.s.load_delay_val : c.s.gpr[rt];
 }
 
 }  // namespace
@@ -72,7 +88,7 @@ void exec_load_store(IopCore& c, u32 w) {
         case opc::LWL: {
             const u32 shift = (addr & 3u) * 8u;
             const u32 word = bus.read<u32>(addr & ~3u);
-            const u32 old = gpr(c, rt);
+            const u32 old = merge_base(c, rt);
             const u32 r = (shift == 24u) ? word : ((word << (24u - shift)) | (old & (0x00FFFFFFu >> shift)));
             set_load(c, rt, r);
             break;
@@ -80,7 +96,7 @@ void exec_load_store(IopCore& c, u32 w) {
         case opc::LWR: {
             const u32 shift = (addr & 3u) * 8u;
             const u32 word = bus.read<u32>(addr & ~3u);
-            const u32 old = gpr(c, rt);
+            const u32 old = merge_base(c, rt);
             const u32 r = (shift == 0u) ? word : ((word >> shift) | (old & (0xFFFFFF00u << (24u - shift))));
             set_load(c, rt, r);
             break;

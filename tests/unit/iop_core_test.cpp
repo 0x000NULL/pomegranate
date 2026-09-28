@@ -440,6 +440,31 @@ TEST_CASE("IOP core: LWL/LWR are themselves subject to the load-delay slot") {
     CHECK(f.r(kV1) == 0xAABBCCDDu);  // resolved after one full instruction
 }
 
+// nocash psx-spx: "There's no delay required between lwl and lwr ... (although
+// both access r2)". The LWR in the LWL's delay slot merges into the pending
+// LWL value, so the pair reads the unaligned word whatever rt held before.
+TEST_CASE("IOP core: LWL then LWR back to back on one register merge through the pending load") {
+    IopFixture f;
+    // Bytes at 0x200000: 00 11 22 33 44 55 66 77; the word at +3 is 0x66554433.
+    f.bus.write<u32>(0x00200000u, 0x33221100u);
+    f.bus.write<u32>(0x00200004u, 0x77665544u);
+    f.set(kA0, 0x00200000u);
+    f.set(kT0, 0x0BADF00Du);
+    f.load({as::lwl(kT0, kA0, 6), as::lwr(kT0, kA0, 3), as::nop(), as::or_(kV0, kZero, kT0)});
+    CHECK(f.run(4) == StopReason::StepLimit);
+    CHECK(f.r(kV0) == 0x66554433u);
+
+    // The same pair the other way round (lwr first).
+    IopFixture g;
+    g.bus.write<u32>(0x00200000u, 0x33221100u);
+    g.bus.write<u32>(0x00200004u, 0x77665544u);
+    g.set(kA0, 0x00200000u);
+    g.set(kT0, 0x0BADF00Du);
+    g.load({as::lwr(kT0, kA0, 3), as::lwl(kT0, kA0, 6), as::nop(), as::or_(kV0, kZero, kT0)});
+    CHECK(g.run(4) == StopReason::StepLimit);
+    CHECK(g.r(kV0) == 0x66554433u);
+}
+
 // --- Reserved Instruction --------------------------------------------------------------
 
 TEST_CASE("IOP core: an unknown/MIPS-II+/R5900-only opcode is Reserved Instruction, counted and fatal") {
