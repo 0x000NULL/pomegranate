@@ -10,7 +10,7 @@
 #                 --gs-threads 6 (RUNFLAGS=--plain for the interpreter) -> runs/run/<id>/
 #   make run1     target #1 (Disgaea) for 600 frames, frames every 60 to runs/run1/frames
 #   make run2     Fantavision (B1) for 600 frames, frames every 60 to runs/run2/frames
-#   make regress  replay tests/regress/* and diff frame hashes
+#   make regress  replay tests/regress/* (one process per game, in parallel) and diff frame hashes
 #   make sweep    boot every ROM headless for 1800 frames -> runs/sweep/SUMMARY.md, COMPAT.md
 #   make ledger   recompute the determinism ledger hashes (M7: must stay identical)
 #   make bench    Disgaea 3D-scene / boot speed benchmark (M7)
@@ -90,8 +90,11 @@ run2: build
 	@echo "--- runs/run2/latest.txt ---"
 	@cat runs/run2/latest.txt
 
+# One process per game, REGRESS_JOBS at a time, each capped by a timeout
+# (tools/sweep/regress_par.py; logs in runs/regress/).
+REGRESS_JOBS ?= 12
 regress: build
-	$(PS2EMU) regress tests/regress --roms-dir roms --jit --gs-threads 6
+	python3 tools/sweep/regress_par.py --ps2emu $(PS2EMU) --jobs $(REGRESS_JOBS)
 
 # M7: determinism ledger (tests/determinism/ledger.txt) and the speed bench.
 ledger: build
