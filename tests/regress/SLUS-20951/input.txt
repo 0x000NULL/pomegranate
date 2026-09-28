@@ -1,0 +1,9 @@
+# Viewtiful Joe (SLUS-20951), M8 lane R: no memory card; Cross on Yes of 'Continue without
+# saving?' (twice), the Clover / Capcom logos and the intro, START skips its end: title menu.
+# Grammar: common/input.h.
+300 0 cross
+306 0 none
+420 0 cross
+426 0 none
+3700 0 start
+3706 0 none

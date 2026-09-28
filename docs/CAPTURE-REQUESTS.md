@@ -29,3 +29,5 @@ files), then cite them at the marker.
 | 19 | Stall VIF1 on an I bit with quadwords queued and read VIF1_STAT.FQC. | FQC in an FBRST/interrupt stall (ps2autotests intstall reads 0) |
 | 20 | On VU1 run `IADDI vi1,vi0,1` / NOP / `IADDI vi1,vi1,-1` / `IBEQ vi1,vi0,+2`, and the same with ILW, MTIR and LQI (which increments its VI register) as the writer, and record whether each branch is taken. | VU branch reads of a VI written in the previous pair (DECISIONS #76) |
 | 21 | Write CHCR = 1 to a running chain-mode toIPU (ch4) with D_ENABLEW bit 16 set, then again with it clear, and read back Dn_CHCR's MOD/TAG bits. | CHCR writes while suspended (DECISIONS #77) |
+| 22 | Call SetVSyncFlag(&f, &c) once, clear f after the first VBLANK sets it, and report whether f is set again at the second VBLANK. | SetVSyncFlag one-shot (DECISIONS #78) |
+| 23 | Run a toSPR source-chain DMA with CHCR.TTE = 1 and a REF tag with nonzero bits 0-63, and dump the scratchpad qword at the start SADR. | toSPR TTE stores the whole tag qword (GTA III) |

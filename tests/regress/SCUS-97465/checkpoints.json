@@ -1,0 +1,7 @@
+{
+  "image": "Ratchet - Deadlocked.chd",
+  "checkpoints": [
+    { "frame": 600, "crc": "c83ae873", "note": "no memory card notice: 'Ratchet: Deadlocked requires 400 KB of free space ... Press any button to continue'" },
+    { "frame": 1800, "crc": "e533b999", "tier": "T1", "note": "title: Ratchet Deadlocked logo (top left) over Ratchet strapped into the DreadZone chair, Press the START button" }
+  ]
+}

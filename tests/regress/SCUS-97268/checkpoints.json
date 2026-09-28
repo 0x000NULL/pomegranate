@@ -1,0 +1,7 @@
+{
+  "image": "Ratchet & Clank - Going Commando.chd",
+  "checkpoints": [
+    { "frame": 600, "crc": "999e3a99", "note": "no memory card notice: 'Ratchet & Clank: Going Commando requires 475 KB of free space ... Press any button to continue'" },
+    { "frame": 2700, "crc": "fb3afdd3", "tier": "T1", "note": "title: Ratchet and Clank on the couch in front of the TV, Press START" }
+  ]
+}

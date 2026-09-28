@@ -1001,6 +1001,35 @@ TEST_CASE("HLE calls: idle EE -> VBLANK -> chain -> pop -> idle again, with SetV
     CHECK(!g_counters.any_unimpl());
 }
 
+TEST_CASE("HLE calls: a SetVSyncFlag registration is consumed by the VBLANK that writes it") {
+    // libgraph's sceGsSyncV registers two slots of its own stack frame on
+    // every call and never unregisters: a later VBON must not write into
+    // whatever reuses that stack (Going Commando, lane R).
+    Fx f;
+    f.boot_thread();
+    f.sys(0x10, ee::intc::VBLANK_START, f.install(1, handler(1, 0)), kNext);
+    CHECK(f.sys(0x73, kScratch, kScratch + 0x10) == 0);
+    f.wr(kScratch, 0);
+    f.wr(kScratch + 0x10, 0x11111111u);
+    CHECK(f.sys(0x14, ee::intc::VBLANK_START) == 1);
+    f.k().go_idle(f.core(), Site::BetweenInstructions);
+    RunBudget b;
+    b.cycles = 6'000'000;  // the first VBLANK_START
+    f.m.run(b);
+    CHECK(f.results() == std::vector<u32>{1});
+    CHECK(f.rd(kScratch) == 1);
+    CHECK(f.rd(kScratch + 0x10) == static_cast<u32>(f.m.gs().csr()));
+    // The slots are reused: the next VBLANK leaves them alone.
+    f.wr(kScratch, 0x33333333u);
+    f.wr(kScratch + 0x10, 0x44444444u);
+    b.cycles = 5'000'000;  // one more field
+    f.m.run(b);
+    CHECK(f.results() == std::vector<u32>{1, 1});  // the chain still runs
+    CHECK(f.rd(kScratch) == 0x33333333u);
+    CHECK(f.rd(kScratch + 0x10) == 0x44444444u);
+    CHECK(f.k().frame_depth() == 0);
+}
+
 // --- limits, save state ------------------------------------------------------------------------------
 
 TEST_CASE("HLE calls: more than kMaxFrames nested frames is fatal") {

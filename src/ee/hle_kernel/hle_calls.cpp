@@ -211,10 +211,18 @@ bool HleKernel::pop_interrupt_frame(EeCore& core, Site site) {
 
 void HleKernel::kernel_vsync_bookkeeping() {
     if (vsync_flag_ptr_ == 0 || !bus_) return;
-    // ps2tek SetVSyncFlag: the kernel's default VBLANK handler writes
-    // *flag = 1 and the GS CSR into *csr.
+    // SetVSyncFlag: the kernel's default VBLANK handler writes *flag = 1 and
+    // the GS CSR into *csr, once: the registration is consumed by that
+    // write. TODO(verify) one-shot (no ps2tek/ps2sdk text; inferred from the
+    // shipped callers): libgraph's sceGsSyncV (Ratchet & Clank 0x118c60,
+    // Going Commando 0x11b190) registers two slots of its own stack frame
+    // on every call, never unregisters, and returns as soon as the flag or
+    // I_STAT.VBON is seen. Were the pointers kept, every later VBON would
+    // write 1 and the CSR into whatever reuses that stack: Going Commando's
+    // stream reader got a saved s6 of 1 and died at 00351438 (lane R).
     bus_->write<u32>(vsync_flag_ptr_, 1);
     if (vsync_csr_ptr_ != 0) bus_->write<u64>(vsync_csr_ptr_, gs_ ? gs_->csr() : 0);
+    vsync_flag_ptr_ = vsync_csr_ptr_ = 0;
 }
 
 void HleKernel::dispatch_intc_line(EeCore& core, unsigned line, Site site) {

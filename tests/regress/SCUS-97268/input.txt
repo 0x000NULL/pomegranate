@@ -1,0 +1,5 @@
+# Ratchet & Clank: Going Commando (SCUS-97268), M8 lane R: no memory card; Cross past the
+# no-card notice, then the SCEA / Insomniac cards, the intro movie and the title (Press START).
+# Grammar: common/input.h.
+700 0 cross
+706 0 none

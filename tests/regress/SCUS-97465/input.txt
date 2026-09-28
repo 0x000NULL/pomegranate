@@ -1,0 +1,5 @@
+# Ratchet: Deadlocked (SCUS-97465), M8 lane R: no memory card; Cross past the no-card notice,
+# then the SCEA / Insomniac cards and the title (Press the START button).
+# Grammar: common/input.h.
+700 0 cross
+706 0 none
