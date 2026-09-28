@@ -16,3 +16,12 @@
 # Summary screen 'Begin with these settings?': Cross on Yes starts the opening movie.
 2100 0 cross
 2106 0 none
+# After the 2760 checkpoint: Start pauses the opening movie ('Continue / Skip
+# Scene'), Down moves to Skip Scene, Cross skips to the first in-engine scene
+# (Roxas's room, VU1 microcode geometry).
+2770 0 start
+2776 0 none
+2800 0 down
+2806 0 none
+2830 0 cross
+2836 0 none

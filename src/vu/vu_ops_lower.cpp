@@ -19,6 +19,12 @@
 //     after the delay slot). JALR reads its target before the link is
 //     written (branch.expected: "JALR same regs" jumps to the old value).
 //     The core masks the target to the micro memory size.
+//   - Conditional branches (IBEQ/IBNE/IBLTZ/IBGTZ/IBLEZ/IBGEZ) read their
+//     VI operands through vu.branch_vi(): a register written by an integer
+//     calculation op (IADD/ISUB/IADDI/IADDIU/ISUBIU/IAND/IOR) in the pair
+//     issued just before still reads its old value. JR/JALR read vi
+//     directly (branch.expected "JALR diff regs": IADDI vi1, 6 then JALR vi1
+//     jumps to 6). Rule and scope in vu.cpp's header.
 //   - Flag readers see vu.flags_visible(): FSAND/FSOR vi = status op imm12,
 //     FSEQ vi = (status == imm12); FMAND/FMOR vi = mac op vi[is], FMEQ vi =
 //     (mac == vi[is]); FCAND vi1 = (clip & imm24) != 0, FCEQ vi1 = (clip ==
@@ -246,6 +252,12 @@ void set_vi(LowerOut& out, unsigned vi, u32 value) {
     out.vi_value = static_cast<u16>(value & 0xFFFFu);
 }
 
+/// An integer calculation result (see LowerOut::int_alu).
+void set_vi_alu(LowerOut& out, unsigned vi, u32 value) {
+    set_vi(out, vi, value);
+    out.int_alu = out.vi_write;
+}
+
 void set_vf(LowerOut& out, unsigned vf, const u128& value, unsigned dest) {
     vf &= 31u;
     if (vf == 0 || dest == 0) return;
@@ -366,11 +378,11 @@ void exec_special(Vu& vu, u32 w, LowerOut& out) {
     const u32 o6 = dec::op6(w);
     const unsigned it = dec::it(w), is = dec::is(w), id = dec::id(w);
     switch (o6) {
-        case lo::IADD: set_vi(out, id, static_cast<u32>(r.vi[is]) + r.vi[it]); return;
-        case lo::ISUB: set_vi(out, id, static_cast<u32>(r.vi[is]) - r.vi[it]); return;
-        case lo::IADDI: set_vi(out, it, static_cast<u32>(r.vi[is]) + static_cast<u32>(dec::imm5(w))); return;
-        case lo::IAND: set_vi(out, id, static_cast<u32>(r.vi[is] & r.vi[it])); return;
-        case lo::IOR: set_vi(out, id, static_cast<u32>(r.vi[is] | r.vi[it])); return;
+        case lo::IADD: set_vi_alu(out, id, static_cast<u32>(r.vi[is]) + r.vi[it]); return;
+        case lo::ISUB: set_vi_alu(out, id, static_cast<u32>(r.vi[is]) - r.vi[it]); return;
+        case lo::IADDI: set_vi_alu(out, it, static_cast<u32>(r.vi[is]) + static_cast<u32>(dec::imm5(w))); return;
+        case lo::IAND: set_vi_alu(out, id, static_cast<u32>(r.vi[is] & r.vi[it])); return;
+        case lo::IOR: set_vi_alu(out, id, static_cast<u32>(r.vi[is] | r.vi[it])); return;
         default: break;
     }
     if (o6 < 0x3Cu) {
@@ -518,8 +530,8 @@ void exec_lower(Vu& vu, u32 w, LowerOut& out) {
             vu.store_q(qaddr(r.vi[is], dec::imm11(w)), splat_u128(v), dest);
             return;
         }
-        case lo::IADDIU: set_vi(out, it, r.vi[is] + dec::imm15(w)); return;
-        case lo::ISUBIU: set_vi(out, it, r.vi[is] - dec::imm15(w)); return;
+        case lo::IADDIU: set_vi_alu(out, it, r.vi[is] + dec::imm15(w)); return;
+        case lo::ISUBIU: set_vi_alu(out, it, r.vi[is] - dec::imm15(w)); return;
         case lo::FCEQ: set_vi(out, 1, (f.clip & 0xFFFFFFu) == dec::imm24(w) ? 1u : 0u); return;
         case lo::FCSET:
             out.clip_write = true;
@@ -554,7 +566,7 @@ void exec_lower(Vu& vu, u32 w, LowerOut& out) {
         case lo::IBGTZ:
         case lo::IBLEZ:
         case lo::IBGEZ:
-            if (branch_cond(op7, static_cast<s16>(r.vi[is]), static_cast<s16>(r.vi[it])))
+            if (branch_cond(op7, static_cast<s16>(vu.branch_vi(is)), static_cast<s16>(vu.branch_vi(it))))
                 branch_to(out, vu.pc() + 1u + static_cast<u32>(dec::imm11(w)));
             return;
         default: out.invalid = true; return;

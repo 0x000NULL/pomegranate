@@ -370,6 +370,60 @@ TEST_CASE("VU core: branch delay slot") {
     CHECK(f.r0.tpc == 5);
 }
 
+namespace {
+constexpr u32 IADDI(unsigned t, unsigned s, s32 imm5) {
+    return 0x80000000u | (t << 16) | (s << 11) | ((static_cast<u32>(imm5) & 0x1F) << 6) | 0x32;
+}
+constexpr u32 IBEQ(unsigned t, unsigned s, s32 off) { return t7(0x28, 0, s, t, static_cast<u32>(off)); }
+constexpr u32 IBNE(unsigned t, unsigned s, s32 off) { return t7(0x29, 0, s, t, static_cast<u32>(off)); }
+}  // namespace
+
+TEST_CASE("VU core: a conditional branch right after an integer op reads the old VI value") {
+    // IADDI vi1 -> 0, then IBEQ vi1, vi0 in the very next pair: the branch
+    // still sees 1 and falls through; with one pair in between it sees 0.
+    for (const bool gap : {false, true}) {
+        Fix f;
+        u32 pc = 0;
+        f.p0(pc++, NOPU, IADDIU(1, 0, 1));
+        f.p0(pc++, NOPU);
+        f.p0(pc++, NOPU, IADDI(1, 1, -1));
+        if (gap) f.p0(pc++, NOPU);
+        f.p0(pc++, NOPU, IBEQ(0, 1, 2));  // -> the E pair
+        f.p0(pc++, NOPU | IB, 0x11);      // delay slot
+        f.p0(pc++, NOPU | IB, 0x22);      // skipped when taken
+        f.p0(pc++, NOPU | EB);
+        f.p0(pc++, NOPU);
+        f.vu0.start(0);
+        CHECK(f.vu0.run_to_idle());
+        CHECK(f.r0.vi[1] == 0);
+        CHECK(f.r0.i == (gap ? 0x11u : 0x22u));
+    }
+}
+
+TEST_CASE("VU core: KH2-shaped unrolled count loop runs exactly N times") {
+    // The shape of Kingdom Hearts II's VU1 transform loop: the counter is
+    // decremented and tested in the next pair, the work (vi2++) sits in the
+    // delay slots. It emits N results only with the old-value branch read.
+    for (u32 n = 1; n <= 6; ++n) {
+        Fix f;
+        f.p1(0, NOPU, IADDIU(1, 0, n));
+        f.p1(1, NOPU, IADDI(1, 1, -1));
+        f.p1(2, NOPU);                    // loop head
+        f.p1(3, NOPU, IADDI(1, 1, -1));
+        f.p1(4, NOPU, IBEQ(0, 1, 5));     // -> 10
+        f.p1(5, NOPU, IADDI(2, 2, 1));    // "store"
+        f.p1(6, NOPU);
+        f.p1(7, NOPU, IADDI(1, 1, -1));
+        f.p1(8, NOPU, IBNE(0, 1, -7));    // -> 2
+        f.p1(9, NOPU, IADDI(2, 2, 1));    // "store"
+        f.p1(10, NOPU | EB);
+        f.p1(11, NOPU);
+        f.vu1.start(0);
+        CHECK(f.vu1.run_to_idle(1000));
+        CHECK(f.r1.vi[2] == n);
+    }
+}
+
 TEST_CASE("VU core: E bit on a branch pair - slot runs, TPC is the target") {
     Fix f;
     f.p0(0, NOPU | EB, B(5));  // -> pair 6

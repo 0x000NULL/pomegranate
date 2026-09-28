@@ -4,11 +4,11 @@
 # Every speed change must reproduce every row; change a row only with a
 # DECISIONS entry saying why.
 # rom | input | frames | state_hash
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 600 | dfd551c822330ebd
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 1680 | d31b1b64e6f4d24f
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 2400 | c28be01d738e873b
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 5550 | cb7e2970a61a8736
-Fantavision (USA).iso | - | 600 | 3d30d17f5ae87af3
-Fantavision (USA).iso | - | 1200 | f9eb2a59c09cf6b2
-God of War II .chd | - | 1800 | 2e57320c448afa8f
-Kingdom Hearts II.chd | - | 1200 | 8fe5c929a20a887e
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 600 | 32cef9c1ef546711
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 1680 | e6a7a91847b74ccb
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 2400 | 756f599cc867d037
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 5550 | bb16f089844f4896
+Fantavision (USA).iso | - | 600 | 17fc2219b7067333
+Fantavision (USA).iso | - | 1200 | 94abdd60a1eed41a
+God of War II .chd | - | 1800 | 57e4c91e76b737d1
+Kingdom Hearts II.chd | - | 1200 | e3af7178dd980762

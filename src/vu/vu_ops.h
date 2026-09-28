@@ -54,6 +54,10 @@ struct LowerOut {
     bool vi_write = false;
     unsigned vi = 0;
     u16 vi_value = 0;
+    // The VI write comes from an integer calculation op (IADD, ISUB, IADDI,
+    // IADDIU, ISUBIU, IAND, IOR): a conditional branch in the next pair
+    // still reads the old value (Vu::branch_vi).
+    bool int_alu = false;
     // Branch / jump taken: target pair index (masked by the core).
     bool branch = false;
     u32 target = 0;

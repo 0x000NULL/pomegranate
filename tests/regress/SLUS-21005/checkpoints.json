@@ -5,6 +5,10 @@
     { "frame": 1590, "crc": "1fc684a9", "tier": "T1", "note": "title screen: Kingdom Hearts II logo, Sora, NEW GAME / LOAD (card detected, no dialog)" },
     { "frame": 1760, "crc": "b3087533", "note": "New Game: 'Select Game Mode.' Beginner / Standard / Proud, cursor on Standard Mode" },
     { "frame": 1960, "crc": "9aef1d91", "note": "New Game: 'Select sound type.' Stereo / Pro Logic II / Monaural, cursor on Stereo" },
-    { "frame": 2760, "crc": "ec4b2245", "note": "opening movie (IPU): 'BUENA VISTA GAMES' over the clouds" }
+    { "frame": 2760, "crc": "ec4b2245", "note": "opening movie (IPU): 'BUENA VISTA GAMES' over the clouds" },
+    { "frame": 3000, "crc": "6211c4d7", "note": "first in-engine scene after Skip Scene: Roxas's room, bookshelf with the K boxes (VU1 microcode geometry, DECISIONS VU conditional-branch VI rule)" },
+    { "frame": 3400, "crc": "efe84455", "note": "Roxas's room: star lamp, cork board, desk (camera pan)" },
+    { "frame": 4100, "crc": "1990f795", "note": "Roxas sitting up on his bed by the window (skinned character, VU1 skinning program)" },
+    { "frame": 4240, "crc": "c791c5a5", "note": "close-up of Roxas, subtitle 'Another dream about him...'" }
   ]
 }

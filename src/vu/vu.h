@@ -49,8 +49,11 @@
 //     FDIV while one is pending stalls until the first lands.
 //   - EFU (E* ops, VU1 only): pending P with a per-op latency (vu_ops
 //     returns it); WAITP / a second EFU op stall until it lands.
-//   - Integer (VI) writes land at the end of the pair (no stall);
-//     a branch reads the VI values the previous pair left.
+//   - Integer (VI) writes land at the end of the pair (no stall) and the
+//     next pair's integer ops read them, but a conditional branch
+//     (IB*) issued right after an integer calculation op (IADD, ISUB, IADDI,
+//     IADDIU, ISUBIU, IAND, IOR) still reads that register's old value
+//     (`branch_vi`; rule and evidence at the top of vu.cpp).
 // At program end the pipeline drains, so the EE (CFC2) always sees the
 // final values. The exact cycle rules derived from the oracles (Q lands on
 // the absolute clock at issue + 7 / 13 regardless of stalls, the WAITQ pair's
@@ -186,6 +189,14 @@ public:
     /// (the pending value once it has landed).
     u32 q_visible() const;
     u32 p_visible() const;
+    /// VI register `i` as a conditional branch (IBEQ .. IBGEZ) reads it:
+    /// the value before the integer calculation op of the pair issued on
+    /// the previous cycle, if that op wrote `i`; vi[i] otherwise.
+    u16 branch_vi(unsigned i) const {
+        i &= 15u;
+        if (ialu_valid_ && ialu_vi_ == i && clock_ == ialu_next_) return ialu_old_;
+        return r_.vi[i];
+    }
     /// The pc (pair index) of the instruction being executed, for
     /// BAL/JALR link values and branch targets.
     u32 pc() const { return pc_; }
@@ -201,7 +212,7 @@ public:
     u64 pairs() const { return pairs_; }
     u64 xgkicks() const { return xgkicks_; }
 
-    void serialize(Stream& s);  ///< "VU0S" / "VU1S" v1 (pipeline + run state; not VuRegs)
+    void serialize(Stream& s);  ///< "VU0S" / "VU1S" v2 (pipeline + run state; not VuRegs)
 
 private:
     /// Execute one pair at pc_ (including stalls), advancing clock_.
@@ -269,6 +280,13 @@ public:
     bool kick_stall_ = false;  ///< a second XGKICK waits for kick_
     u32 kick_stall_qaddr_ = 0;
     u32 vif_top_ = 0, vif_itop_ = 0;
+    // The last pair's integer calculation write, for branch_vi: register,
+    // its value before the write, and the clock the next pair issues at
+    // for the old value to apply (a stalled branch sees the new value).
+    bool ialu_valid_ = false;
+    u8 ialu_vi_ = 0;
+    u16 ialu_old_ = 0;
+    Cycles ialu_next_ = 0;
     bool in_kick_ = false;     ///< re-entrancy guard for xgkick_continue (transient: false between calls, not saved)
 
     u64 pairs_ = 0;

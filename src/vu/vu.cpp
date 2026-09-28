@@ -35,8 +35,26 @@
 //     and the P in flight lands then (no reader can tell within that pair).
 //   - The whole pipeline drains at program end (Q/P land, flags are the
 //     register values); the clock does not advance for it.
-//   - VI writes commit at the end of the pair; a branch sees the VI values
-//     of the previous pair.
+//   - VI writes commit at the end of the pair and the next pair's integer
+//     ops read them (ps2tek: integer latency 1 through the bypass), except
+//     that a conditional branch (IBEQ/IBNE/IBLTZ/IBGTZ/IBLEZ/IBGEZ) issued
+//     on the cycle right after an integer calculation op (IADD, ISUB,
+//     IADDI, IADDIU, ISUBIU, IAND, IOR) that wrote one of its operands
+//     reads that register's value from BEFORE the write (branch_vi).
+//     Evidence: Kingdom Hearts II's VU1 microcode (SLUS-21005) decrements a
+//     vertex counter and branches on it in the next pair in two unrolled
+//     loops (`iaddi vi2, vi2, -1` / `ibeq vi2, vi0, exit` with a
+//     store in the delay slot; the skinning loop likewise with vi9); they
+//     emit exactly N results for a count of N only with the old-value
+//     read - with the new value they emit N - 1 and leave the last vertex
+//     untransformed (world coordinates drawn as screen coordinates), and a
+//     bone count of 1 decrements through 0 and spins for 65536 iterations,
+//     writing past the output buffer. ps2autotests branch.expected pins
+//     JALR to the NEW value (IADDI vi1, 6 then JALR vi1 jumps to 6), so
+//     JR/JALR read vi directly. TODO(verify): whether other VI writers
+//     (ILW/ILWR, LQI/LQD/SQI/SQD increments, MTIR, FS*/FM*/FC*, BAL/JALR
+//     links) behave the same, and whether a stall between the two pairs
+//     makes the branch see the new value (modelled: it does).
 //   - E bit: the next pair (delay slot) executes, then the program ends;
 //     TPC = the pair that would run next (the branch target when a branch
 //     is pending). An E/D/T bit inside the E delay slot is ignored.
@@ -164,6 +182,7 @@ void Vu::reset() {
     kick_stall_ = false;
     kick_stall_qaddr_ = 0;
     vif_top_ = vif_itop_ = 0;
+    ialu_valid_ = false;
     r_.reset();
     clock_ = keep;
     // A VIF waiting for this program (MSCAL) must not hang on a reset unit.
@@ -189,8 +208,10 @@ void Vu::start(u32 pc_dwords) {
     pc_ = next_pc_ = pc_dwords & pc_mask();
     branch_pending_ = end_pending_ = false;
     branch_target_ = end_bits_ = 0;
+    ialu_valid_ = false;
     vpu_stat_ = (vpu_stat_ & ~(vpu::DSTOP | vpu::TSTOP)) | vpu::RUNNING;
     seed_flags();
+    LOG(vu, "vu%u start pc %04x top %03x itop %03x", n_, pc_, vif_top_, vif_itop_);
 }
 
 void Vu::force_break() {
@@ -321,7 +342,15 @@ void Vu::step() {
 
     if (ibit) {
         r_.i = lower;
+        ialu_valid_ = false;
     } else {
+        // Remember an integer calculation write for the next pair's branch.
+        ialu_valid_ = lo.int_alu && lo.vi_write && (lo.vi & 15u) != 0;
+        if (ialu_valid_) {
+            ialu_vi_ = static_cast<u8>(lo.vi & 15u);
+            ialu_old_ = r_.vi[ialu_vi_];
+            ialu_next_ = clock_ + 1;
+        }
         commit_lower(*this, lo);
         flags_changed |= lo.status_write || lo.clip_write;
     }
@@ -384,6 +413,7 @@ void Vu::end_program(u32 stop_bits) {
     running_ = false;
     end_pending_ = false;
     branch_pending_ = false;
+    ialu_valid_ = false;
     end_bits_ = 0;
     vpu_stat_ = (vpu_stat_ & ~(vpu::RUNNING | vpu::FDIV_BUSY | vpu::EFU_BUSY)) | stop_bits;
     if (stop_bits & (vpu::DSTOP | vpu::TSTOP)) intc_.raise(n_ ? ee::intc::VU1 : ee::intc::VU0);
@@ -431,6 +461,12 @@ void Vu::xgkick_continue() {
             }
             u64 tag_lo;
             std::memcpy(&tag_lo, data_ + kick_.qaddr * 16u, 8);
+            if (g_log.enabled(LogCh::vu)) {
+                u64 tag_hi;
+                std::memcpy(&tag_hi, data_ + kick_.qaddr * 16u + 8u, 8);
+                LOG(vu, "vu1 xgkick tag @%03x %016llx %016llx", kick_.qaddr, static_cast<unsigned long long>(tag_lo),
+                    static_cast<unsigned long long>(tag_hi));
+            }
             u32 total = 1u + giftag_data_qw(tag_lo);
             kick_.eop = (tag_lo & GT::EOP) != 0;
             if (total > nq - kick_.walked) {
@@ -534,7 +570,7 @@ void Vu::store_q(u32 qaddr, const u128& v, unsigned dest) {
 // --- save state ------------------------------------------------------------------------
 
 void Vu::serialize(Stream& s) {
-    if (!s.section_begin(n_ ? "VU1S" : "VU0S", 1)) return;
+    if (!s.section_begin(n_ ? "VU1S" : "VU0S", 2)) return;
     s.value(running_);
     s.value(pc_);
     s.value(next_pc_);
@@ -568,6 +604,10 @@ void Vu::serialize(Stream& s) {
     s.value(kick_stall_qaddr_);
     s.value(vif_top_);
     s.value(vif_itop_);
+    s.value(ialu_valid_);
+    s.value(ialu_vi_);
+    s.value(ialu_old_);
+    s.value(ialu_next_);
     s.value(pairs_);
     s.value(xgkicks_);
     s.section_end();
@@ -576,6 +616,7 @@ void Vu::serialize(Stream& s) {
         branch_target_ &= pc_mask();
         flag_head_ %= kFlagRing;
         kick_.qaddr &= data_size() / 16u - 1u;
+        ialu_vi_ &= 15u;
         in_kick_ = false;
     }
 }
