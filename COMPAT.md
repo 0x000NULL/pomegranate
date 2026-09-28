@@ -20,7 +20,7 @@ from a `tests/regress/<id>/checkpoints.json` checkpoint tagged `"tier"` whose PN
 | SLUS-21621 | Shin Megami Tensei - Persona 3 FES |  | T2 | T2 | 9960 | B3 |  | picture@393, budget-frames@1800 |
 | SLUS-20898 | Star Wars - Battlefront |  | T2 | T2 | 7050 | B3 |  | picture@104, budget-frames@1800 |
 | SLUS-20763 | Beyond Good & Evil |  | T2 | T1 | 1800 |  |  | picture@4, budget-frames@1800 |
-| SLUS-20672 | Final Fantasy X-2 |  | T2 | T1 | 1000 | B3 |  | picture@539, budget-frames@1800 |
+| SLUS-20672 | Final Fantasy X-2 |  | T2 | T1 | 1200 | B3 |  | picture@539, budget-frames@1800 |
 | SLUS-20370 | Kingdom Hearts |  | T2 | T1 | 1800 |  |  | picture@42, budget-frames@1800 |
 | SLUS-21799 | Kingdom Hearts - Re-Chain of Memories |  | T2 | T1 | 1800 | B3 |  | picture@36, budget-frames@1800 |
 | SCUS-97268 | Ratchet & Clank - Going Commando |  | T2 | T1 | 2700 |  |  | picture@23, budget-frames@1800 |
