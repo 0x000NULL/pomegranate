@@ -258,6 +258,9 @@ TEST_CASE("VIF: UNPACK consumes the right number of words for each format, CL/WL
         {0x0201, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 4, 8},  // CL 1 < WL 2: filling, 2 of 4 read
         {0x0201, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 3, 8},  // 1*(3/2) + min(1,1) = 2 read
         {0x0102, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 3, 12}, // CL 2 > WL 1: skipping, all read
+        {0x0000, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 3, 12}, // M8: CYCLE 0 is a plain write, all read
+        {0x0200, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 3, 12}, // M8: CL 0 reads every vector
+        {0x0000, VR::cmd::UNPACK + VR::cmd::UNPACK_S_8, 0, 64},   // NUM 0 = 256 bytes
     };
     for (const Case& c : cases) {
         CAPTURE(c.cmd);
@@ -518,6 +521,80 @@ TEST_CASE("VIF: DMAC channel 1 -> VIF1: TTE tag VIFcodes decode, an I-bit stall 
     CHECK(vps(f.r1(VR::STAT)) == 0);
 }
 
+TEST_CASE("VIF: a GS local->host download reaches RAM through VIF1 and DMAC channel 1 (DIR = 0, ps2sdk screenshot.c order)") {
+    Fix f;
+    Scheduler sched;
+    IopMemory iop;
+    ::ps2::sif::Sif sif(sched, f.mem, iop);
+    sif.bind(sched);
+    sif.reset();
+    EeDmac dmac(sched, IrqLine{}, f.mem, iop, sif);
+    dmac.bind(sched);
+    dmac.reset();
+    dmac.attach_sink(dmac::CH_VIF1, &f.vif1);
+    f.vif1.set_dmac(&dmac);  // VIF1 becomes channel 1's source
+    namespace GR = ::ps2::ee::gs::reg;
+    namespace GI = ::ps2::ee::gif;
+    // A 16x2 CT32 rectangle at (4, 1) of a 64-wide buffer at block 0x100.
+    for (u32 y = 0; y < 4; ++y)
+        for (u32 x = 0; x < 24; ++x) f.gsm.write(0, 0x100, 1, x, y, 0xA0000000u | (y << 8) | x);
+    // The blit packet goes to the GS through VIF1 DIRECT (PATH2), FINISH last but one.
+    auto ad = [](u64 data, u32 reg) {
+        u128 q{};
+        q.d[0] = data;
+        q.d[1] = reg;
+        return q;
+    };
+    u128 tag{};
+    tag.d[0] = 5u | (u64{1} << 15) | (u64{1} << 60);  // NLOOP 5, EOP, PACKED, NREG 1
+    tag.d[1] = 0xE;                                   // A+D
+    std::vector<u128> pkt = {qw4(0, vc(VR::cmd::MSKPATH3, 0, 0x8000), vc(VR::cmd::FLUSHA), vc(VR::cmd::DIRECT, 0, 6)),
+                             tag,
+                             ad(0x100u | (u64{1} << 16), GR::BITBLTBUF),
+                             ad(4u | (u64{1} << 16), GR::TRXPOS),
+                             ad(16u | (u64{2} << 32), GR::TRXREG),
+                             ad(0, GR::FINISH),
+                             ad(1, GR::TRXDIR)};
+    CHECK(f.vif1.push(std::span<const u128>(pkt.data(), pkt.size())) == pkt.size());
+    CHECK(f.gs.download_active());
+    CHECK((f.gs.csr() & ::ps2::ee::gs::csr::FINISH) != 0);
+    u128 probe{};
+    CHECK(f.gif.read_fifo(std::span<u128>(&probe, 1)) == 0);  // BUSDIR still host->local
+    CHECK((f.gif.read32(GI::STAT) & GI::stat::DIR) == 0u);
+    // Reverse the bus and FIFO, then DMA 8 quadwords (16 x 2 x 4 bytes) to RAM.
+    f.w1(VR::STAT, VR::stat::FDR);
+    CHECK((f.r1(VR::STAT) & VR::stat::FDR) != 0);
+    f.gs.write(::ps2::ee::gs::BUSDIR, 8, 1);
+    CHECK((f.gif.read32(GI::STAT) & GI::stat::DIR) != 0u);
+    dmac.write32(dmac::VIF1_BASE + dmac::MADR, 0x2000);
+    dmac.write32(dmac::VIF1_BASE + dmac::QWC, 8);
+    dmac.write32(dmac::VIF1_BASE + dmac::CHCR, dmac::chcr::STR);  // normal, DIR = 0
+    run_to(sched, 1000);
+    CHECK((dmac.chcr(dmac::CH_VIF1) & dmac::chcr::STR) == 0);
+    CHECK(dmac.madr(dmac::CH_VIF1) == 0x2080u);
+    for (u32 y = 0; y < 2; ++y)
+        for (u32 x = 0; x < 16; ++x) {
+            CAPTURE(x);
+            CAPTURE(y);
+            CHECK(rd32(f.mem.ram + 0x2000, y * 16 + x) == (0xA0000000u | ((y + 1) << 8) | (x + 4)));
+        }
+    CHECK(!f.gs.download_active());
+    CHECK(g_counters.total(Cat::stub) == 0);
+    f.gs.write(::ps2::ee::gs::BUSDIR, 8, 0);
+    f.w1(VR::STAT, 0);
+    CHECK((f.r1(VR::STAT) & VR::stat::FDR) == 0);
+
+    // A download that ends inside a quadword: the rest of it reads as zero.
+    f.gs.write_reg(GR::TRXREG, 3u | (u64{1} << 32));
+    f.gs.write_reg(GR::TRXDIR, 1);
+    f.gs.write(::ps2::ee::gs::BUSDIR, 8, 1);
+    u128 two[2]{};
+    CHECK(f.gif.read_fifo(std::span<u128>(two, 2)) == 1);
+    CHECK(two[0].w[0] == (0xA0000100u | 4u));
+    CHECK(two[0].w[2] == (0xA0000100u | 6u));
+    CHECK(two[0].w[3] == 0u);
+}
+
 TEST_CASE("VIF: save/load mid-command continues the stream") {
     Fix f;
     CHECK(f.feed(f.vif1, {vc(VR::cmd::STCYCL, 0, 0x0102), vc(VR::cmd::STROW), 10, 11}) == 1);
@@ -763,6 +840,33 @@ TEST_CASE("VIF: STCYCL skipping / filling writes, WL 0 = 256, COL by mask row, a
             CHECK(stcycl_run(n, c.cl, c.wl, false) == want);
             if (c.cl <= 8 && c.wl <= 8) CHECK(stcycl_run(n, c.cl, c.wl, true) == want);
         }
+    }
+}
+
+TEST_CASE("VIF: CYCLE 0 UNPACK is a plain write that reads its data (Midnight Club 3's VIF0 upload)") {
+    // Midnight Club 3 sends VIF0 {NOP, UNPACK V4-32 NUM 0x40} in a TTE tag's
+    // upper half and 0x40 data quadwords, CYCLE never set: the data must be
+    // unpacked, not decoded as VIFcodes (it would stop on ER1).
+    for (unsigned n = 0; n < 2; ++n) {
+        CAPTURE(n);
+        Fix f;
+        vu::Vif& v = vifn(f, n);
+        Fix::w(v, n, VR::FBRST, VR::fbrst::RST);
+        f.feed(v, {vc(VR::cmd::NOP), vc(up(VR::cmd::UNPACK_V4_32), 2, 5), 0x3f66019au, 2, 3, 4, 0x3f000000u, 6, 7, 8,
+                   vc(VR::cmd::MARK, 0, 0x55)});
+        CHECK(Fix::r(v, n, VR::MARK) == 0x55u);
+        CHECK((Fix::r(v, n, VR::STAT) & VR::stat::ER1) == 0);
+        CHECK(rd32(vu_data(f, n), 5 * 4) == 0x3f66019au);
+        CHECK(rd32(vu_data(f, n), 5 * 4 + 3) == 4u);
+        CHECK(rd32(vu_data(f, n), 6 * 4) == 0x3f000000u);
+        CHECK(rd32(vu_data(f, n), 6 * 4 + 3) == 8u);
+        // CL 0 with WL 2: every vector reads data, contiguous, mask row by cycle index.
+        f.feed(v, {vc(VR::cmd::STCYCL, 0, 0x0200), vc(up(VR::cmd::UNPACK_S_32), 3, 20), 11, 12, 13,
+                   vc(VR::cmd::MARK, 0, 0x66)});
+        CHECK(Fix::r(v, n, VR::MARK) == 0x66u);
+        CHECK(rd32(vu_data(f, n), 20 * 4) == 11u);
+        CHECK(rd32(vu_data(f, n), 21 * 4) == 12u);
+        CHECK(rd32(vu_data(f, n), 22 * 4) == 13u);
     }
 }
 

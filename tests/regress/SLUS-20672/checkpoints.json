@@ -2,6 +2,7 @@
   "image": "Final Fantasy X-2 .chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 1000, "crc": "b7d00ca5", "tier": "T1", "note": "title screen: Yuna/Rikku/Paine artwork, FINAL FANTASY X-2 logo, two-item menu (New Game / Load) - the menu labels render in katakana on this US disc (see lane K2 report), (c) 2003 Square" }
+    { "frame": 900, "crc": "73c661c2", "note": "opening credits movie (renders since DECISIONS #79): Yuna's twin pistols fading in over black" },
+    { "frame": 1200, "crc": "9715efb5", "tier": "T1", "note": "title screen after START at 950 skips the intro: Yuna/Rikku/Paine artwork, FINAL FANTASY X-2 logo, New Game / Load in English, (c) 2003 SQUARE ENIX CO., LTD. (the katakana labels and SQUARE CO. line before #79 were a misrender)" }
   ]
 }

@@ -2,6 +2,6 @@
   "image": "Viewtiful Joe.chd",
   "checkpoints": [
     { "frame": 400, "crc": "72e23b2c", "note": "no memory card prompt: 'Continue without saving?' Yes / Retry" },
-    { "frame": 3900, "crc": "61e4cb0a", "tier": "T1", "note": "title menu: Viewtiful Joe logo, NEW GAME / LOAD GAME / OPTIONS" }
+    { "frame": 3900, "crc": "80418524", "tier": "T1", "note": "title menu: Viewtiful Joe logo, NEW GAME / LOAD GAME / OPTIONS" }
   ]
 }

@@ -42,9 +42,57 @@
 //     or at kick(). The GIF (PATH3, 16 quadwords) and VIF0/VIF1 (8/16)
 //     FIFOs sit behind the sinks (gif.h, vif.h), so e.g. a GIF DMA with
 //     PATH3 masked moves 16 quadwords (GIF_STAT.FQC = 16) and then stalls.
+//   * Start (M8 lane X): the first step (up to 64 quadwords / 64 tags)
+//     runs at the CHCR.STR write, in the EE's instruction order, and the
+//     rest follows at bus pace from there. The DMAC begins a transfer as
+//     soon as STR is set (ps2tek Dn_CHCR bit 8 "STR - Start/busy";
+//     TODO(verify) the start latency, taken as 0), while the EE
+//     runs a scheduler slice (up to 2048 cycles) ahead of the event queue;
+//     with the first read deferred to the slice's end, stores the EE made
+//     after the kick reached RAM first. On hardware they would not have:
+//     a short transfer is over within tens of cycles, and the EE's
+//     write-back data cache (not modelled) keeps such stores out of RAM
+//     anyway. Final Fantasy X builds a 9-quadword GIF packet on its stack,
+//     kicks channel 2 and calls a VIF1 wait loop whose locals (1234, 4660)
+//     overwrite the packet; read late, the GIFtag said NLOOP 1234 and PATH3
+//     lost packet sync for good (every later packet parsed as A+D writes to
+//     undefined registers). Completion (STR clear, CIS) still happens at a
+//     later step (except for the at-once cases: QWC 0, a bad address, and
+//     a CHCR write after the data, below).
+//   * CHCR write after the data (M8 lane X2): a CHCR write to a channel
+//     whose transfer has moved all its data (only its completion step is
+//     pending) first completes that transfer (STR clear, CIS); the write is
+//     then taken as for an idle channel (STR set starts a new transfer from
+//     the registers as written). The data moved at the first step is
+//     instantaneous here, so only the model's completion latency is left,
+//     and that step is dispatched at the end of the EE's scheduler slice,
+//     up to 2048 cycles late; on hardware a short transfer is over by the
+//     time the EE's next DMAC register store arrives (TODO(verify) the
+//     EE/DMAC bus arbitration). A CHCR write while data is still to move
+//     (a long, stalled or held transfer) is handled as before. Beyond Good
+//     & Evil kicks VIF0 twice, 10 EE cycles apart with no wait between: an
+//     8-transfer UNPACK chain, then QWC/TADR/CHCR again for the VU0
+//     microcode MPG chain; with STR still set the MPG was never sent and
+//     VU0 later ran zeroed micro memory forever (every COP2 wait ran it to
+//     the 16M-pair cap, so the game crawled at about one frame per minute:
+//     the regress "hang"). Before the first step moved to the STR write it
+//     was the UNPACK chain that was lost (the deferred step read the
+//     rewritten TADR). Sony's IPU library (We Love Katamari) waits for the
+//     IPU, not STR, after a 4-quadword toIPU transfer and then restarts
+//     the toIPU chain under D_ENABLER.CPND: without the completion first,
+//     the restart met STR still set and kept the old normal-mode CHCR
+//     (DECISIONS #77's mask) and the movie starved.
+//   * Hold (M8 lane X2): while D_ENABLER.CPND (bit 16, "DMAC disabled",
+//     ps2tek D_ENABLER/D_ENABLEW) is set no channel step runs: an STR
+//     write starts nothing yet and a running transfer moves nothing and
+//     does not complete. The channel waits like a stalled one
+//     (kDmaStallPoll) and a D_ENABLEW write that clears CPND kicks it at
+//     once. Sony's IPU library restarts toIPU under CPND; with the first
+//     step at the STR write the chain would run while the DMAC is
+//     disabled. SIF0 (ch5) is not held (TODO(verify)).
 //   * A channel with no device behind it (SIF2, SIF1 started by the guest,
-//     VIF1 with DIR = 0 in normal mode) runs at the same pace with its data
-//     discarded (counted STUB) instead of completing at once.
+//     VIF1 with DIR = 0 and no source attached) runs at the same pace with
+//     its data discarded (counted STUB) instead of completing at once.
 //   * MFIFO (ps2tek "DMAC MFIFO"): with D_CTRL.MFD = VIF1/GIF, fromSPR's
 //     RAM writes wrap in the ring D_RBOR | (addr & D_RBSR) (MADR follows);
 //     the drain channel in chain mode reads its tags and in-ring data from

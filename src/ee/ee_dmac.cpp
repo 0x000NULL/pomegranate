@@ -189,8 +189,10 @@ void EeDmac::attach_source(unsigned ch, DmaSource* src) {
 // mode, "Source Chain Tag ID", "Dest Chain Tag ID", D_SQWC).
 // Timing (the M8 model and its sources: ee_dmac.h; the rate is ps2tek's one
 // quadword per bus cycle, the step and poll sizes are model choices):
-//   * STR 0->1 schedules the first DmaStep at now + kEeCyclesPerQw (the
-//     MMIO write itself never pushes into the sink).
+//   * STR 0->1 runs the first step at the MMIO write itself (M8 lane X;
+//     ee_dmac.h "Start"). A CHCR write to a channel whose transfer has
+//     moved all its data completes that transfer first (M8 lane X2,
+//     ee_dmac.h "CHCR write after the data").
 //   * A step moves up to kDmaChunkQw quadwords (a TTE tag quadword counts as
 //     one) and reads up to kDmaChunkQw tags; the next step is due
 //     (quadwords pushed + tags read) * kEeCyclesPerQw later, or
@@ -201,7 +203,8 @@ void EeDmac::attach_source(unsigned ch, DmaSource* src) {
 //     deferred notification) makes that step's stall retry at now + 1.
 //   * The step after the last data finishes the transfer (STR clears, CIS
 //     sets), so a normal transfer of N quadwords started at t completes at
-//     t + kEeCyclesPerQw + N * kEeCyclesPerQw (N <= kDmaChunkQw).
+//     t + N * kEeCyclesPerQw (N <= kDmaChunkQw; the data moves at t, M8
+//     lane X), or earlier at a CHCR write (M8 lane X2).
 //   * A normal/interleave-mode start with QWC = 0 completes at once
 //     (TODO(verify): ps2autotests dma/spr/normal leaves its QWC-0 case out
 //     because hardware sometimes moves one quadword).
@@ -226,8 +229,8 @@ void EeDmac::attach_source(unsigned ch, DmaSource* src) {
 //     chains "seem to cause crashes"), anything outside RAM is counted and
 //     ends the transfer.
 //   * ch9 chain = the source-chain walker (tags from TADR in RAM); with TTE
-//     the {0, tag_hi} quadword is written to the SPR like data
-//     (TODO(verify)). ch8 chain = destination chain: each tag is the next
+//     the whole tag quadword is written to the SPR like data (M8 lane X2,
+//     GTA III; TODO(verify)). ch8 chain = destination chain: each tag is the next
 //     quadword of the SPR stream at SADR (SADR += 16), MADR = ADDR, QWC =
 //     tag QWC; CNT/CNTS continue, END ends after the data, IRQ + TIE too;
 //     an undefined ID acts as CNT (counted STUB, TODO(verify)). ps2tek has
@@ -331,16 +334,20 @@ void EeDmac::src_start(unsigned ch) {
         return;
     }
     if (ch == dmac::CH_VIF1 && (c.chcr & dmac::chcr::DIR) == 0) {
-        // VIF1 -> memory (a GS local->host download through the VIF1 FIFO;
-        // the GS side is a counted STUB, gs.cpp). M8: normal mode runs at
-        // bus pace with RAM untouched; chain mode still completes at once.
+        // VIF1 -> memory: a GS local->host download through the VIF1 FIFO.
+        // M8 (lane X): normal mode pulls from VIF1 (Vif::pull, the GS data
+        // through the GIF) into MADR and waits while it yields nothing;
+        // chain mode still completes at once. Without VIF1 attached as the
+        // source (unit fixtures) it runs at bus pace with RAM untouched.
         if (mod != dmac::chcr::MOD_NORMAL) {
             STUB("ee.dmac", "VIF1 to-memory transfer (CHCR.DIR = 0) in chain mode: completed");
             src_finish(ch);
             return;
         }
-        STUB("ee.dmac", "VIF1 to-memory transfer (CHCR.DIR = 0): paced, RAM untouched");
-        e.discard = true;
+        if (!source_[ch]) {
+            STUB("ee.dmac", "VIF1 to-memory transfer (CHCR.DIR = 0) with no source: paced, RAM untouched");
+            e.discard = true;
+        }
     }
     if (stall_drain(ctrl_, ch)) STUB("ee.dmac", "stall control (D_CTRL.STD) ignored: drain never waits");
     const u32 qwc = c.qwc & dmac::QWC_MASK;
@@ -363,10 +370,11 @@ void EeDmac::src_start(unsigned ch) {
         e.end_after = end_id || (irq && (c.chcr & dmac::chcr::TIE));
         e.in_ring = mfifo_drain(ch) && !ref_tag(id);
     }
-    e.pending = true;
-    e.ev = sched_->schedule_in(EventKind::DmaStep, kEeCyclesPerQw, ch);
     LOG(dma, "ch%u start: CHCR %08x MADR %08x QWC %04x TADR %08x SADR %04x", ch, c.chcr, c.madr, qwc, c.tadr,
         c.sadr);
+    // M8 (lane X): the first step runs at the STR write itself (ee_dmac.h
+    // "Start"), not at the end of the EE's scheduler slice.
+    src_step(ch, sched_->now());
 }
 
 bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled) {
@@ -377,7 +385,9 @@ bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled)
     const u32 sts = (ctrl_ & dmac::ctrl::STS_MASK) >> dmac::ctrl::STS_SHIFT;
     const bool stadr_follow = (ch == dmac::CH_FROM_SPR && sts == dmac::ctrl::STS_FROM_SPR) ||
                               (ch == dmac::CH_FROM_IPU && sts == dmac::ctrl::STS_FROM_IPU);
-    DmaSource* const src = sink_[ch] ? nullptr : source_[ch];
+    // M8: VIF1 with CHCR.DIR = 0 reads from its source although it has a sink.
+    const bool to_mem = ch == dmac::CH_VIF1 && (c.chcr & dmac::chcr::DIR) == 0;
+    DmaSource* const src = (sink_[ch] && !to_mem) ? nullptr : source_[ch];
     // M8 MFIFO: the drain channel reads a tag's in-ring data only up to
     // fromSPR's MADR (what has been written so far); fromSPR writes wrap
     // inside the ring. Both walk contiguous runs up to the ring's end.
@@ -477,6 +487,15 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
     e.kick_seen = false;
     DmaSink* sink = sink_[ch];
     if (!dmac::chcr_str(c.chcr) || (!sink && !source_[ch] && !spr_channel(ch) && !e.discard)) return;
+    if (enable_ & dmac::D_ENABLE_CPND) {
+        // M8 (lane X2): D_ENABLER.CPND = DMAC disabled (ee_dmac.h "Hold"):
+        // nothing moves and nothing completes; the channel waits as a
+        // stalled one does, and clearing CPND kicks it.
+        e.pending = true;
+        e.stalled = true;
+        e.ev = sched_->schedule(EventKind::DmaStep, now + kDmaStallPoll, ch);
+        return;
+    }
     if (!e.in_tag && e.end_after) {
         src_finish(ch);
         return;
@@ -548,7 +567,12 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
             u128 t{};
             t.d[1] = tag.d[1];  // {0, tag bits 127..64} (DECISIONS #46)
             if (ch == dmac::CH_TO_SPR) {
-                std::memcpy(spr_qw(ee_, c.sadr), &t, 16);  // TODO(verify): TTE on toSPR
+                // M8 (lane X2, lane R's evidence): toSPR stores the whole tag
+                // quadword. GTA III (0x17b250/0x17b300) patches byte 3 of the
+                // copied tag in the SPR to CNT and walks it as a fromSPR
+                // destination-chain tag, which needs its low 64 bits there.
+                // TODO(verify) on hardware.
+                std::memcpy(spr_qw(ee_, c.sadr), &tag, 16);
                 c.sadr = (c.sadr + 16u) & dmac::SADR_MASK;
             } else if (e.discard) {
             } else if (sink->push(std::span<const u128>(&t, 1)) == 0) {
@@ -676,6 +700,13 @@ void EeDmac::write_channel(unsigned ch, u32 off, u32 v) {
     Channel& c = ch_[ch];
     switch (off & ~0xFu) {
         case dmac::CHCR: {
+            // M8 (lane X2): a transfer whose data has all moved and whose
+            // completion step alone is pending is over by the time the EE
+            // writes CHCR again (ee_dmac.h "CHCR write after the data"):
+            // complete it first, then take the write as for an idle channel.
+            if (ch != kChSif0 && dmac::chcr_str(c.chcr) && eng_[ch].pending && !eng_[ch].in_tag &&
+                eng_[ch].end_after)
+                src_finish(ch);
             const bool was_str = dmac::chcr_str(c.chcr);
             // M8 (lane I): a CHCR write to a running channel while the DMAC
             // is suspended (D_ENABLER.CPND) changes STR only; MOD, ASP, TTE,
@@ -781,7 +812,12 @@ void EeDmac::write32(u32 addr, u32 value) {
     }
     if ((addr & ~0xFFu) == kEnableBlockBase) {
         if ((addr & ~0xFu) == dmac::D_ENABLER || (addr & ~0xFu) == dmac::D_ENABLEW) {
+            const bool was_held = (enable_ & dmac::D_ENABLE_CPND) != 0;
             enable_ = value;
+            // M8 (lane X2): the DMAC is enabled again: held channels go on
+            // at once (ee_dmac.h "Hold").
+            if (was_held && !(value & dmac::D_ENABLE_CPND))
+                for (unsigned ch = 0; ch < kChannels; ++ch) kick(ch);
             return;
         }
         IoDevice::unimpl_write(addr, value);

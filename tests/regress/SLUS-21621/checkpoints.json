@@ -2,7 +2,7 @@
   "image": "Shin Megami Tensei - Persona 3 FES.chd",
   "checkpoints": [
     { "frame": 570, "crc": "9a4ff30a", "note": "no memory card dialog on blue: 'No memory card (for PS2) inserted in MEMORY CARD slot 1 ... at least 78KB ... Start the game anyway?' Yes / No (cursor on No)" },
-    { "frame": 1320, "crc": "38044702", "tier": "T1", "note": "title screen: P3 FES logo on the green stained-glass art, PRESS ANY BUTTON (a garbled white rectangle covers the lower right - rendering bug, not in the game)" },
+    { "frame": 1320, "crc": "e3321897", "tier": "T1", "note": "title screen: P3 FES logo on the green stained-glass art, PRESS ANY BUTTON (a plain white rectangle covers the lower right - rendering bug, not in the game; it showed garbled texture before DECISIONS #79)" },
     { "frame": 1710, "crc": "d12f37b6", "note": "title menu over Aigis' silhouette: LOAD GAME / NEW GAME / CONFIG (cursor on LOAD GAME)" },
     { "frame": 5010, "crc": "e8e137b9", "note": "New Game difficulty prompt: 'Once you have begun, this setting cannot be changed without restarting the game. Continue?' Yes / No" },
     { "frame": 9760, "crc": "5185a3bc", "tier": "T2", "note": "contract name entry 'Enter your last name': empty field, keyboard cursor on A (before the scripted Right, Right, Cross)" },

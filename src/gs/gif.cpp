@@ -88,6 +88,20 @@ size_t Gif::path3_in(std::span<const u128> qw) {
     return n + take;
 }
 
+// --- M8: local->host (gif.h) ----------------------------------------------------
+
+size_t Gif::read_fifo(std::span<u128> out) {
+    if (!gs_.bus_to_host()) return 0;
+    size_t n = 0;
+    while (n < out.size()) {
+        u128 q{};
+        const size_t k = gs_.image_read(std::span<u8>(q.b, 16));
+        if (k == 0) break;  // q.b beyond k stays zero (TODO(verify) padding)
+        out[n++] = q;
+    }
+    return n;
+}
+
 // --- M5: deferred "path free" notifications -----------------------------------
 //
 // A notification only says "you may retry now": the hook's push() can still
@@ -313,6 +327,7 @@ u32 Gif::read32(u32 addr) {
             if (path_[1].waiting) v |= GI::stat::P1Q;
             if (owner_ != 0) v |= GI::stat::OPH | (owner_ << GI::stat::APATH_SHIFT);
             v |= (fifo_n_ << GI::stat::FQC_SHIFT) & GI::stat::FQC_MASK;  // M8: PATH3 FIFO occupancy
+            if (gs_.bus_to_host()) v |= GI::stat::DIR;                       // M8: GS BUSDIR.DIR
             return v;
         }
         // TODO(verify): ps2tek documents TAG0-3/CNT as readable only while

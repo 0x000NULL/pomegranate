@@ -290,6 +290,11 @@ State detail::decode_state(const Prim& p, const GsRegs& regs) {
     s.datm = f::test_datm(c.test);
     s.zte = f::test_zte(c.test);
     s.ztst = f::test_ztst(c.test);
+    // M8 (lane X): ZTE = 0 turns the depth unit off, the Z write included
+    // (TODO(verify): ps2tek calls ZTE 0 "prohibited?"; Fantavision's movie
+    // player sets TEST = 0 after a GS reset and downscales the movie into
+    // its frame buffer with ZBUF at block 0, which a Z write would stripe).
+    if (!s.zte) s.zmsk = true;
 
     s.blend = (p.attr & (f::ABE | f::AA1)) != 0;
     s.ba = f::alpha_a(c.alpha);

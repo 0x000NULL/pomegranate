@@ -32,3 +32,9 @@ files), then cite them at the marker.
 | 22 | Call SetVSyncFlag(&f, &c) once, clear f after the first VBLANK sets it, and report whether f is set again at the second VBLANK. | SetVSyncFlag one-shot (DECISIONS #78) |
 | 23 | Run a toSPR source-chain DMA with CHCR.TTE = 1 and a REF tag with nonzero bits 0-63, and dump the scratchpad qword at the start SADR. | toSPR TTE stores the whole tag qword (GTA III) |
 | 24 | On the IOP run `lw t0,0(a0)` directly followed by `lwl t0,5(a0)` (no nop) and report t0. | whether LWL merges into a plain load's pending value (DECISIONS #79) |
+| 25 | Start a short DMA (under 8 qw) and immediately rewrite the same channel's QWC/TADR/CHCR without polling STR; report whether the second write starts a new transfer. | CHCR write after the data (DECISIONS #80b) |
+| 26 | Start a channel while D_ENABLER.CPND is set and report whether any data moves before CPND is cleared. | CPND hold (DECISIONS #80c) |
+| 27 | After FBRST.RST with CYCLE=0, send VIF0 UNPACK V4-32 NUM 4 plus 4 data qwords plus MARK (repeat with CL=0 WL=2) and report VU0 memory, NUM, MARK and STAT. | UNPACK CL=0 (DECISIONS #80f) |
+| 28 | Draw a sprite with TEST.ZTE=0 and ZBUF.ZMSK=0 over a known Z buffer and report whether Z changed. | ZTE=0 disables Z write (DECISIONS #80g) |
+| 29 | Download a region whose size is not a multiple of 16 bytes and dump the last quadword the DMA writes. | download padding (DECISIONS #80e) |
+| 30 | Measure the cycles between a CHCR.STR write and the channel's first memory read. | DMA start latency (DECISIONS #80a) |

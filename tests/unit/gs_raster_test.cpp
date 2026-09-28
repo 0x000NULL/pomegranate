@@ -286,6 +286,20 @@ TEST_CASE("GS raster: depth test modes, saturation and ZMSK on Z24 and Z16") {
     fx.dot(1, 10, c, 0x1234);
     CHECK(fx.px(1, 10) == c);
     CHECK(fx.zpx(psm::Z16, 1, 10) == 0u);
+
+    // M8 (lane X): ZTE = 0 turns the depth unit off. The pixel is drawn
+    // whatever ZTST says and Z is not written even with ZMSK = 0, on the
+    // flat-fill path and the per-pixel path (Fantavision's movie scaler).
+    fx.zbp = kZbp;
+    fx.regs.r[R::ZBUF_1] = zbuf(kZbp, psm::Z32, 0);
+    fx.regs.r[R::TEST_1] = test(0, 1, 0, 0, 0, 0, 0, 0);  // ZTE 0, ZTST NEVER
+    fx.set_z(psm::Z32, 5, 0, 0x77);
+    fx.dot(5, 0, c, 0x1234);
+    CHECK(fx.px(5, 0) == c);
+    CHECK(fx.zpx(psm::Z32, 5, 0) == 0x77u);
+    fx.regs.r[R::ALPHA_1] = alpha(0, 1, 2, 1, 0x80);  // blend: the per-pixel path
+    fx.dot(6, 0, c, 0x1234, f::ABE);
+    CHECK(fx.zpx(psm::Z32, 6, 0) == 0u);
 }
 
 TEST_CASE("GS raster: alpha test methods and AFAIL modes") {

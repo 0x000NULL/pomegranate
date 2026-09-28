@@ -208,11 +208,11 @@ TEST_CASE("EE DMAC: a channel with no device runs at bus pace with its data disc
     f.set(dmac::CH_SIF2, dmac::CHCR, dmac::chcr::STR | dmac::chcr::DIR);
     CHECK(g_counters.get(Cat::stub, fnv1a32("ee.dmac: channel transfer with no device attached: paced, data discarded")) == 1);
     const Cycles q = EeDmac::kEeCyclesPerQw;
-    run_to(f.sched, q + 4 * q - 1);
+    run_to(f.sched, 4 * q - 1);  // M8: the first step ran at the STR write
     CHECK(f.running(dmac::CH_SIF2));
     CHECK(f.reg(dmac::CH_SIF2, dmac::QWC) == 0u);
     CHECK(f.reg(dmac::CH_SIF2, dmac::MADR) == 0x1040u);
-    run_to(f.sched, q + 4 * q);
+    run_to(f.sched, 4 * q);
     CHECK(!f.running(dmac::CH_SIF2));
     CHECK((f.dmac.stat() & dmac::stat::cis(dmac::CH_SIF2)) != 0);
 }
@@ -270,7 +270,8 @@ TEST_CASE("EE DMAC + GIF: with PATH3 masked a GIF DMA fills the 16-quadword FIFO
     f.dmac.write32(dmac::GIF_BASE + dmac::MADR, 0x1000);
     f.dmac.write32(dmac::GIF_BASE + dmac::QWC, 20);
     f.dmac.write32(dmac::GIF_BASE + dmac::CHCR, dmac::chcr::STR | dmac::chcr::DIR);
-    CHECK((f.gif.read32(GI::STAT) & GI::stat::FQC_MASK) == 0u);  // nothing moves before the first step
+    // M8 (lane X): the first step runs at the STR write: the FIFO is full at once.
+    CHECK(((f.gif.read32(GI::STAT) & GI::stat::FQC_MASK) >> GI::stat::FQC_SHIFT) == 16u);
     run_to(f.sched, 5000);
     const u32 st = f.gif.read32(GI::STAT);
     CHECK(((st & GI::stat::FQC_MASK) >> GI::stat::FQC_SHIFT) == 16u);

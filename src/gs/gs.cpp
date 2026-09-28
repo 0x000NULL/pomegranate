@@ -167,8 +167,12 @@ void Gs::write_reg(u32 reg, u64 value) {
                     }
                     return;
                 case 1:
-                    STUB("gs", "local->host transfer (TRXDIR 1)");
-                    trx_ = GsMemory::Trx{};
+                    // M8: a download (gs.h); the host reads it through the GIF.
+                    if (!GsMemory::trx_begin(trx_, 1, regs_.r[R::BITBLTBUF], regs_.r[R::TRXPOS],
+                                             regs_.r[R::TRXREG])) {
+                        LOG_ONCE(gs, "GS local->host transfer rejected (invalid PSM or empty region)");
+                        g_counters.bump(Cat::gs_reg, kIdTrxBegin, "gs: TRXDIR 1 begin failed");
+                    }
                     return;
                 case 2:
                     trx_ = GsMemory::Trx{};
@@ -283,6 +287,14 @@ size_t Gs::image_write(std::span<const u8> bytes) {
     return mem_.trx_write(trx_, bytes);
 }
 
+size_t Gs::image_read(std::span<u8> out) {
+    if (!download_active()) return 0;
+    if (async_) async_->sync();  // the download reads memory: every earlier command first
+    return mem_.trx_read(trx_, out);
+}
+
+bool Gs::bus_to_host() const { return (priv_.busdir & G::BUSDIR_DIR) != 0; }
+
 // --- privileged registers ---------------------------------------------------------------
 
 void Gs::attach(EeBus& bus) {
@@ -390,8 +402,7 @@ void Gs::write(u32 phys, unsigned bytes, u64 value) {
             return;
         case G::IMR: put_imr((priv_.imr & ~lane) | val); return;
         case G::BUSDIR:
-            merge(priv_.busdir);
-            if (priv_.busdir & G::BUSDIR_DIR) STUB("gs", "BUSDIR local->host");
+            merge(priv_.busdir);  // M8: read by Gif::read_fifo (a download needs DIR = 1)
             return;
         case G::SIGLBLID: merge(priv_.siglblid); return;
         default:

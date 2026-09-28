@@ -61,6 +61,15 @@
 // (no FIFO), kept for the device-level tests. GIF_CTRL.RST empties the FIFO
 // (TODO(verify)).
 //
+// M8 (lane X): local->host. read_fifo() is the GS -> host direction of the
+// GIF (ps2tek GIF_STAT bit 12 "Transfer direction (0=EE->GS, 1=GS->EE)",
+// which reads GS BUSDIR.DIR): while BUSDIR.DIR is set and a TRXDIR 1
+// download is in progress it hands out the download's data as quadwords
+// (VIF1 -> DMAC channel 1, CHCR.DIR = 0). A final partial quadword is
+// padded with zero bytes (TODO(verify): the SDK always sizes the DMA to
+// whole quadwords of pixels). With BUSDIR.DIR clear, or nothing to
+// download, it yields nothing and the reading DMA waits.
+//
 // Registers (0x10003000 block, ee_regs.h ee::gif): CTRL (RST resets the GIF
 // state and every path's packet; PSE pauses: every push returns 0), MODE
 // (M3R, IMT stored), STAT (M3R, M3P, IMT, PSE, P3Q/P2Q/P1Q = that path is
@@ -101,6 +110,8 @@ public:
     /// M8: PATH3 FIFO depth and occupancy (GIF_STAT.FQC).
     static constexpr u32 kFifoQw = 16;
     u32 fifo_count() const { return fifo_n_; }
+    /// M8: local->host data (see the file comment); returns the quadwords filled.
+    size_t read_fifo(std::span<u128> out);
 
     /// VIF1 MSKPATH3.
     void set_path3_vif_mask(bool masked);

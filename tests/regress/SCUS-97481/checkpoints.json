@@ -3,6 +3,6 @@
   "mc1": "fresh",
   "checkpoints": [
     { "frame": 120, "crc": "6a7be844", "note": "Sony Computer Entertainment presents card" },
-    { "frame": 600, "crc": "46588f06", "tier": "T1", "note": "title screen: GOD OF WAR II logo, New Game / Load / Options / Treasures, (X) = Select, dark background" }
+    { "frame": 600, "crc": "2320bf07", "tier": "T1", "note": "title screen: GOD OF WAR II logo, New Game / Load / Options / Treasures, (X) = Select, dark background" }
   ]
 }

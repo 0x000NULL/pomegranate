@@ -67,7 +67,13 @@
 // CL >= WL is a skipping write: blocks of WL written quadwords, CL - WL
 // skipped after each block, every write reads an input vector. CL < WL is
 // a filling write: contiguous quadwords, in each block of WL the first CL
-// read input and the other WL - CL are filled without data. The cycle
+// read input and the other WL - CL are filled without data. M8 (lane X):
+// CL 0 is neither: every write reads an input vector, in contiguous blocks of
+// WL (0 = 256) with nothing skipped, i.e. CYCLE 0 is a plain write
+// (TODO(verify)). stcycl.expected's CL 0 rows equal its CL = WL rows, which
+// fixes the layout but not the input; Midnight Club 3 unpacks NUM 0x40
+// V4-32 on VIF0 with CYCLE never set (0) and 0x40 quadwords of data behind
+// it, which a filling write would decode as VIFcodes (ER1). The cycle
 // counter restarts at every UNPACK (TODO(verify)). Mask row = min(cycle
 // index, 3). Input vectors are packed back to back in the stream (V4-5 =
 // 16 bits), the total rounded up to whole words. Output lanes: S x,x,x,x;
@@ -189,6 +195,12 @@ u32 cycle_wl(u32 cycle) {
     return wl ? wl : 256u;
 }
 
+/// A filling write (0 < CL < WL); CL 0 is a plain write (file comment).
+bool cycle_filling(u32 cycle) {
+    const u32 cl = cycle_cl(cycle);
+    return cl != 0 && cl < cycle_wl(cycle);
+}
+
 /// Bytes of one input vector for UNPACK command byte `c`.
 u32 unpack_vec_bytes(u32 c) {
     const u32 vn = ((c >> 2) & 3u) + 1u, vl = c & 3u;
@@ -204,7 +216,7 @@ u32 unpack_words(u32 code, u32 cycle) {
     if (num == 0) num = 256;
     const u32 cl = cycle_cl(cycle), wl = cycle_wl(cycle);
     u32 n_in = num;
-    if (cl < wl) n_in = cl * (num / wl) + std::min(num % wl, cl);
+    if (cycle_filling(cycle)) n_in = cl * (num / wl) + std::min(num % wl, cl);
     return (n_in * unpack_vec_bytes(c) + 3u) / 4u;
 }
 
@@ -297,6 +309,16 @@ void Vif::resume() {
 
 void Vif::vu_ended() { resume(); }
 
+void Vif::set_dmac(ee::EeDmac* dmac) {
+    dmac_ = dmac;
+    if (dmac_ && n_) dmac_->attach_source(ee::dmac::CH_VIF1, this);
+}
+
+size_t Vif::pull(std::span<u128> out) {
+    if (!n_ || !gif_) return 0;
+    return gif_->read_fifo(out);
+}
+
 void Vif::gif_path_free() { resume(); }
 
 void Vif::start_vu(u32 c, u32 imm) {
@@ -362,7 +384,7 @@ void Vif::unpack_write(const u32* d, bool fill) {
 bool Vif::unpack_drain() {
     const u32 c = cmd_ & 0x7Fu;
     const u32 cl = cycle_cl(cycle_), wl = cycle_wl(cycle_);
-    const bool filling = cl < wl;
+    const bool filling = cycle_filling(cycle_);
     const u32 vb = unpack_vec_bytes(c);
     const u32 vn = ((c >> 2) & 3u) + 1u, vl = c & 3u;
     const bool usn = (code_ & C::UNPACK_IMM_USN) != 0;
@@ -412,7 +434,7 @@ bool Vif::unpack_drain() {
         ++up_addr_;
         if (++up_cyc_ >= wl) {
             up_cyc_ = 0;
-            if (!filling) up_addr_ += cl - wl;  // skipping write
+            if (cl > wl) up_addr_ += cl - wl;  // skipping write
         }
     }
     return true;
@@ -597,7 +619,7 @@ size_t Vif::decode(std::span<const u128> qw) {
                 break;
             default:  // UNPACK
                 unpack_begin(code);
-                if (unpack_drain() && words_left_ == 0) {  // no input at all (CL 0 filling)
+                if (unpack_drain() && words_left_ == 0) {  // no input at all (defensive: every UNPACK now reads input)
                     complete();
                     continue;
                 }
@@ -721,6 +743,10 @@ void Vif::write32(u32 addr, u32 value) {
         case V::MARK:
             mark_ = value & 0xFFFFu;
             stat_ &= ~V::stat::MRK;
+            return;
+        case V::STAT:
+            // M8: FDR (VIF1) is the one writable STAT bit (ps2sdk screenshot.c).
+            if (n_) stat_ = (stat_ & ~V::stat::FDR) | (value & V::stat::FDR);
             return;
         default: return;  // other registers are read-only from the EE
     }

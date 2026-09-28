@@ -2,7 +2,7 @@
   "image": "Beyond Good & Evil.chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 960, "crc": "be36eba1", "note": "language menu: ENGLISH / FRANCAIS / ESPANOL over the nebula" },
-    { "frame": 1800, "crc": "08fd596c", "tier": "T1", "note": "title menu: BEYOND GOOD & EVIL logo, NEW GAME / LOAD / OPTIONS / BONUS, copyright line" }
+    { "frame": 960, "crc": "77f33109", "note": "language menu: ENGLISH / FRANCAIS / ESPANOL over the nebula" },
+    { "frame": 1800, "crc": "68e633a6", "tier": "T1", "note": "title menu: BEYOND GOOD & EVIL logo, NEW GAME / LOAD / OPTIONS / BONUS, copyright line" }
   ]
 }

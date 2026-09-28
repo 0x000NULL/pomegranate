@@ -152,6 +152,7 @@ State decode_state(const Prim& p, const GsRegs& regs) {
     s.datm = f::test_datm(c.test);
     s.zte = f::test_zte(c.test);
     s.ztst = f::test_ztst(c.test);
+    if (!s.zte) s.zmsk = true;  // M8 lane X: ZTE = 0 writes no Z (gs_raster.cpp)
 
     s.blend = (p.attr & (f::ABE | f::AA1)) != 0;
     s.ba = f::alpha_a(c.alpha);

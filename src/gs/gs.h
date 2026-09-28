@@ -15,8 +15,15 @@
 //
 // Transfers: a TRXDIR write starts BITBLTBUF/TRXPOS/TRXREG as
 // GsMemory::Trx (dir 0 host->local fed by image_write; 2 local->local done
-// at once; 1 local->host completes immediately as a counted STUB unless a
-// test needs data; 3 cancels).
+// at once; 3 cancels). M8 (lane X): dir 1 local->host starts a download of
+// the S* rectangle (SBP/SBW/SPSM, SSAX/SSAY) that image_read() hands out in
+// the transfer's stream order (the same packing IMAGE data has on upload,
+// GsMemory::trx_read); the host takes it through the GIF with BUSDIR set
+// (Gif::read_fifo -> VIF1 FIFO -> DMAC channel 1 with CHCR.DIR = 0, ps2tek
+// "GS Transfers": "BUSDIR must be set appropriately for GIF->VRAM and
+// VRAM->GIF"; the order of operations is ps2sdk ee/debug screenshot.c).
+// With a GS thread every read first sync()s it, so the pixels are those of
+// every earlier command, as without one.
 //
 // Privileged registers (ee_regs.h ee::gs): PMODE..BGCOLOR store and read
 // back. CSR:
@@ -91,6 +98,13 @@ public:
     /// dropped by the caller (logged once).
     size_t image_write(std::span<const u8> bytes);
     bool trx_active() const { return trx_.active && trx_.dir == 0; }
+    /// M8: local->host data (TRXDIR 1), up to out.size() bytes of the
+    /// transfer stream; returns how many (0 = no download in progress, or it
+    /// is complete).
+    size_t image_read(std::span<u8> out);
+    bool download_active() const { return trx_.dir == 1 && (trx_.active || trx_.carry_n != 0); }
+    /// BUSDIR.DIR: the host bus runs local->host.
+    bool bus_to_host() const;
 
     // --- privileged registers -----------------------------------------------------------
 

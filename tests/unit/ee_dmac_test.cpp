@@ -342,18 +342,13 @@ TEST_CASE("EE DMAC: normal mode moves QWC quadwords from RAM at kEeCyclesPerQw p
     f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
     f.set(dmac::CH_GIF, dmac::QWC, 3);
     f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
-    // The MMIO write only schedules: nothing reaches the sink yet.
-    CHECK(f.sink.got.empty());
-    CHECK(f.running(dmac::CH_GIF));
-    run_to(f.sched, EeDmac::kEeCyclesPerQw - 1);
-    CHECK(f.sink.got.empty());
-    run_to(f.sched, EeDmac::kEeCyclesPerQw);  // first step: all three quadwords
+    // M8 (lane X): the first step runs at the STR write itself: all three quadwords.
     REQUIRE(f.sink.got.size() == 3);
     for (u32 i = 0; i < 3; ++i) CHECK(same(f.sink.got[i], dq(i)));
     CHECK(f.reg(dmac::CH_GIF, dmac::MADR) == 0x1030u);
     CHECK(f.reg(dmac::CH_GIF, dmac::QWC) == 0u);
     CHECK(f.running(dmac::CH_GIF));  // completion is one step later: 3 qw of bus time
-    const Cycles done = EeDmac::kEeCyclesPerQw + 3 * EeDmac::kEeCyclesPerQw;
+    const Cycles done = 3 * EeDmac::kEeCyclesPerQw;
     run_to(f.sched, done - 1);
     CHECK(f.running(dmac::CH_GIF));
     CHECK(!f.cis(dmac::CH_GIF));
@@ -363,6 +358,111 @@ TEST_CASE("EE DMAC: normal mode moves QWC quadwords from RAM at kEeCyclesPerQw p
     CHECK(f.dmac.chcr(dmac::CH_GIF) == (kNormal & ~dmac::chcr::STR));
 }
 
+TEST_CASE("EE DMAC: the first step runs at the STR write, so a store after the kick does not reach the device") {
+    // M8 (lane X), Final Fantasy X: a 9-quadword GIF packet on the stack is
+    // kicked, then the next call's locals overwrite it. The DMAC has read it.
+    SrcFix f;
+    for (u32 i = 0; i < 9; ++i) put(f.ee.ram, 0x1000 + i * 16, dq(i));
+    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
+    f.set(dmac::CH_GIF, dmac::QWC, 9);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    put(f.ee.ram, 0x1000, dq(1234));
+    CHECK(f.running(dmac::CH_GIF));  // STR stays set for the transfer's bus time
+    CHECK(!f.cis(dmac::CH_GIF));
+    run_to(f.sched, 1000);
+    REQUIRE(f.sink.got.size() == 9);
+    CHECK(same(f.sink.got[0], dq(0)));
+    CHECK(!f.running(dmac::CH_GIF));
+}
+
+TEST_CASE("EE DMAC: a CHCR write after the data has moved completes the transfer; STR starts the new one") {
+    // M8 (lane X2), Beyond Good & Evil: two VIF0 chains kicked back to back
+    // (QWC, TADR, CHCR twice, no wait between). Both reach the device.
+    SrcFix f;
+    u8* r = f.ee.ram;
+    put(r, 0x2000, tag(dmatag::id::END, 2));
+    put(r, 0x2010, dq(1));
+    put(r, 0x2020, dq(2));
+    put(r, 0x3000, tag(dmatag::id::END, 1));
+    put(r, 0x3010, dq(3));
+    f.set(dmac::CH_VIF0, dmac::QWC, 0);
+    f.set(dmac::CH_VIF0, dmac::TADR, 0x2000);
+    f.set(dmac::CH_VIF0, dmac::CHCR, kChain);
+    REQUIRE(f.sink.got.size() == 2);
+    CHECK(f.running(dmac::CH_VIF0));  // only the completion step is pending
+    f.set(dmac::CH_VIF0, dmac::QWC, 0);
+    f.set(dmac::CH_VIF0, dmac::TADR, 0x3000);
+    f.set(dmac::CH_VIF0, dmac::CHCR, kChain);
+    CHECK(f.cis(dmac::CH_VIF0));  // the first transfer completed at the CHCR write
+    REQUIRE(f.sink.got.size() == 3);
+    CHECK(same(f.sink.got[2], dq(3)));
+    CHECK(f.running(dmac::CH_VIF0));
+    run_to(f.sched, 1000);
+    CHECK(!f.running(dmac::CH_VIF0));
+    CHECK(f.reg(dmac::CH_VIF0, dmac::TADR) == 0x3000u);
+
+    // A CHCR write while data is still to move changes nothing.
+    for (u32 i = 0; i < 100; ++i) put(r, 0x10000 + i * 16, dq(i));
+    f.set(dmac::CH_GIF, dmac::MADR, 0x10000);
+    f.set(dmac::CH_GIF, dmac::QWC, 100);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    REQUIRE(f.sink.got.size() == 3 + kDmaChunkQw);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    CHECK(f.sink.got.size() == 3 + kDmaChunkQw);
+    CHECK(!f.cis(dmac::CH_GIF));
+    run_to(f.sched, 10000);
+    CHECK(f.sink.got.size() == 3 + 100);
+    CHECK(f.cis(dmac::CH_GIF));
+}
+
+TEST_CASE("EE DMAC: D_ENABLER.CPND holds every channel; clearing it resumes them at once") {
+    // M8 (lane X2): an STR write while the DMAC is suspended moves nothing.
+    SrcFix f;
+    for (u32 i = 0; i < 3; ++i) put(f.ee.ram, 0x1000 + i * 16, dq(i));
+    f.dmac.write32(dmac::D_ENABLEW, dmac::D_ENABLE_CPND);
+    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
+    f.set(dmac::CH_GIF, dmac::QWC, 3);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    CHECK(f.sink.got.empty());
+    run_to(f.sched, 1000);  // held across its polls
+    CHECK(f.sink.got.empty());
+    CHECK(f.running(dmac::CH_GIF));
+    CHECK(f.reg(dmac::CH_GIF, dmac::QWC) == 3u);
+    const Cycles t = f.sched.now();
+    f.dmac.write32(dmac::D_ENABLEW, 0u);
+    run_to(f.sched, t + 1);  // the kick: the first step at now + 1
+    CHECK(f.sink.got.size() == 3);
+    CHECK(f.running(dmac::CH_GIF));
+    run_to(f.sched, t + 1 + 3 * EeDmac::kEeCyclesPerQw);
+    CHECK(!f.running(dmac::CH_GIF));
+    CHECK(f.cis(dmac::CH_GIF));
+
+    // We Love Katamari's IPU library: a short normal transfer moves its data,
+    // then (STR still set, completion pending) the DMAC is suspended and the
+    // channel restarted in chain mode. The restart is a new chain transfer,
+    // held until CPND clears; the old one completed at the CHCR write.
+    f.dmac.write32(dmac::D_STAT, dmac::stat::cis(dmac::CH_GIF));
+    put(f.ee.ram, 0x2000, tag(dmatag::id::END, 1));
+    put(f.ee.ram, 0x2010, dq(7));
+    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
+    f.set(dmac::CH_GIF, dmac::QWC, 2);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    REQUIRE(f.sink.got.size() == 5);
+    CHECK(f.running(dmac::CH_GIF));
+    f.dmac.write32(dmac::D_ENABLEW, dmac::D_ENABLE_CPND);
+    f.set(dmac::CH_GIF, dmac::QWC, 0);
+    f.set(dmac::CH_GIF, dmac::TADR, 0x2000);
+    f.set(dmac::CH_GIF, dmac::CHCR, kChain);
+    CHECK(f.cis(dmac::CH_GIF));
+    CHECK((f.dmac.chcr(dmac::CH_GIF) & dmac::chcr::MOD_MASK) == dmac::chcr::MOD_CHAIN);
+    CHECK(f.sink.got.size() == 5);  // held
+    f.dmac.write32(dmac::D_ENABLEW, 0u);
+    run_to(f.sched, f.sched.now() + 100);
+    REQUIRE(f.sink.got.size() == 6);
+    CHECK(same(f.sink.got[5], dq(7)));
+    CHECK(!f.running(dmac::CH_GIF));
+}
+
 TEST_CASE("EE DMAC: a long normal transfer is chunked (kDmaChunkQw per step) with QWC-proportional timing") {
     SrcFix f;
     for (u32 i = 0; i < 100; ++i) put(f.ee.ram, 0x10000 + i * 16, dq(i));
@@ -370,10 +470,9 @@ TEST_CASE("EE DMAC: a long normal transfer is chunked (kDmaChunkQw per step) wit
     f.set(dmac::CH_VIF1, dmac::QWC, 100);
     f.set(dmac::CH_VIF1, dmac::CHCR, kNormal);
     const Cycles q = EeDmac::kEeCyclesPerQw;
-    run_to(f.sched, q);
-    CHECK(f.sink.got.size() == kDmaChunkQw);
+    CHECK(f.sink.got.size() == kDmaChunkQw);  // M8: the first chunk moves at the STR write
     CHECK(f.reg(dmac::CH_VIF1, dmac::QWC) == 100u - kDmaChunkQw);
-    const Cycles t2 = q + static_cast<Cycles>(kDmaChunkQw) * q;
+    const Cycles t2 = static_cast<Cycles>(kDmaChunkQw) * q;
     run_to(f.sched, t2 - 1);
     CHECK(f.sink.got.size() == kDmaChunkQw);
     run_to(f.sched, t2);
@@ -478,9 +577,10 @@ TEST_CASE("EE DMAC: source chain CNT/NEXT/REF/CALL/RET/END walk, registers and C
     f.set(dmac::CH_GIF, dmac::QWC, 0);
     f.set(dmac::CH_GIF, dmac::TADR, 0x2000);
     f.set(dmac::CH_GIF, dmac::CHCR, kChain);
-    // 6 tags + 7 data quadwords in the first step, then one completion step.
+    // 6 tags + 7 data quadwords in the first step (at the STR write), then
+    // one completion step.
     const Cycles q = EeDmac::kEeCyclesPerQw;
-    const Cycles done = q + 13 * q;
+    const Cycles done = 13 * q;
     run_to(f.sched, done - 1);
     REQUIRE(f.sink.got.size() == 7);
     for (u32 i = 0; i < 7; ++i) CHECK(same(f.sink.got[i], dq(i + 1)));
@@ -604,21 +704,20 @@ TEST_CASE("EE DMAC: a sink accepting fewer quadwords stalls; the rest is retried
     f.set(dmac::CH_GIF, dmac::QWC, 3);
     f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
     const Cycles q = EeDmac::kEeCyclesPerQw;
-    run_to(f.sched, q);
-    CHECK(f.sink.got.size() == 1);
+    CHECK(f.sink.got.size() == 1);  // the first step, at the STR write
     CHECK(f.reg(dmac::CH_GIF, dmac::MADR) == 0x1010u);
     CHECK(f.reg(dmac::CH_GIF, dmac::QWC) == 2u);
-    run_to(f.sched, q + kDmaStallPoll - 1);
+    run_to(f.sched, kDmaStallPoll - 1);
     CHECK(f.sink.got.size() == 1);
-    run_to(f.sched, q + kDmaStallPoll);
+    run_to(f.sched, kDmaStallPoll);
     CHECK(f.sink.got.size() == 2);
-    run_to(f.sched, q + 2 * kDmaStallPoll);
+    run_to(f.sched, 2 * kDmaStallPoll);
     REQUIRE(f.sink.got.size() == 3);
     for (u32 i = 0; i < 3; ++i) CHECK(same(f.sink.got[i], dq(i)));
     // The last retry accepted everything offered: normal pacing again.
-    run_to(f.sched, q + 2 * kDmaStallPoll + q - 1);
+    run_to(f.sched, 2 * kDmaStallPoll + q - 1);
     CHECK(f.running(dmac::CH_GIF));
-    run_to(f.sched, q + 2 * kDmaStallPoll + q);
+    run_to(f.sched, 2 * kDmaStallPoll + q);
     CHECK(!f.running(dmac::CH_GIF));
 
     // A TTE tag quadword refused: the tag is re-read and resent later.
@@ -920,13 +1019,13 @@ TEST_CASE("EE DMAC: toSPR / fromSPR normal mode move RAM <-> SPR at SADR with QW
     f.set(kToSpr, dmac::QWC, 3);
     f.set(kToSpr, dmac::CHCR, kGo | dmac::chcr::DIR);  // DIR is ignored on SPR channels
     const Cycles q = EeDmac::kEeCyclesPerQw;
-    run_to(f.sched, q + 3 * q - 1);
+    run_to(f.sched, 3 * q - 1);  // M8: the first step ran at the STR write
     CHECK(f.running(kToSpr));
     for (u32 i = 0; i < 3; ++i) CHECK(same(spr_at(f.ee, 0x20 + i * 16), dq(i)));
     CHECK(f.reg(kToSpr, dmac::SADR) == 0x50u);
     CHECK(f.reg(kToSpr, dmac::MADR) == 0x1030u);
     CHECK(f.reg(kToSpr, dmac::QWC) == 0u);
-    run_to(f.sched, q + 3 * q);
+    run_to(f.sched, 3 * q);
     CHECK(!f.running(kToSpr));
     CHECK(f.cis(kToSpr));
     CHECK(f.sink.got.empty());  // nothing went to a device
@@ -1046,7 +1145,8 @@ TEST_CASE("EE DMAC: toSPR chain REFE/REF/END: SADR, MADR, TADR, CHCR tag, IRQ+TI
     CHECK(f.reg(kToSpr, dmac::SADR) == 0x100u);
 }
 
-TEST_CASE("EE DMAC: toSPR chain with TTE writes {0, tag_hi} into the SPR before the data") {
+TEST_CASE("EE DMAC: toSPR chain with TTE writes the whole tag quadword into the SPR before the data") {
+    // M8 (lane X2): the whole tag (GTA III rewrites its ID byte in the SPR).
     SrcFix f;
     put(f.ee.ram, 0x1000, dq(5));
     put(f.ee.ram, 0x2000, tag(dmatag::id::REFE, 1, 0x1000, false, 0xAAu, 0xBBu));
@@ -1054,7 +1154,7 @@ TEST_CASE("EE DMAC: toSPR chain with TTE writes {0, tag_hi} into the SPR before 
     f.set(kToSpr, dmac::TADR, 0x2000);
     f.set(kToSpr, dmac::CHCR, kGoChain | dmac::chcr::TTE);
     run_to(f.sched, 100);
-    CHECK(same(spr_at(f.ee, 0x00), qw4(0, 0, 0xAAu, 0xBBu)));
+    CHECK(same(spr_at(f.ee, 0x00), tag(dmatag::id::REFE, 1, 0x1000, false, 0xAAu, 0xBBu)));
     CHECK(same(spr_at(f.ee, 0x10), dq(5)));
     CHECK(f.reg(kToSpr, dmac::SADR) == 0x20u);
 }
@@ -1071,9 +1171,9 @@ TEST_CASE("EE DMAC: fromSPR destination chain reads CNT/END tags from the SPR st
     f.set(kFromSpr, dmac::QWC, 0);
     f.set(kFromSpr, dmac::CHCR, kGoChain);
     const Cycles q = EeDmac::kEeCyclesPerQw;
-    run_to(f.sched, q + 5 * q - 1);  // 2 tags + 3 data quadwords, then completion
+    run_to(f.sched, 5 * q - 1);  // 2 tags + 3 data quadwords at the STR write, then completion
     CHECK(f.running(kFromSpr));
-    run_to(f.sched, q + 5 * q);
+    run_to(f.sched, 5 * q);
     CHECK(!f.running(kFromSpr));
     CHECK(f.cis(kFromSpr));
     CHECK(same(ram_at(f.ee, 0x5000), dq(1)));
@@ -1332,10 +1432,8 @@ TEST_CASE("EE DMAC: a kick from inside the channel's own step makes its stall re
     f.dmac.write32(dmac::GIF_BASE + dmac::MADR, 0x1000);
     f.dmac.write32(dmac::GIF_BASE + dmac::QWC, 1);
     f.dmac.write32(dmac::GIF_BASE + dmac::CHCR, kNormal);
-    const Cycles q = EeDmac::kEeCyclesPerQw;
-    run_to(f.sched, q);
-    CHECK(sink.pushes == 1);
-    run_to(f.sched, q + 1);
+    CHECK(sink.pushes == 1);  // the first step, at the STR write
+    run_to(f.sched, 1);
     CHECK(sink.pushes == 2);
     REQUIRE(sink.got.size() == 1);
 }

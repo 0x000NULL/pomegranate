@@ -1,5 +1,5 @@
 { "image": "Fantavision (USA).iso",
   "checkpoints": [
     { "frame": 300, "crc": "2cfc8163", "note": "Sony Computer Entertainment America Presents card" },
-    { "frame": 600, "crc": "db2f49c3", "note": "intro movie plays (girl on a crate, FANTAVISION logo); phase moved by #77 (toIPU chain kept across the library stop/restart); every other 32-line band is black (B1)" }
+    { "frame": 600, "crc": "518334c5", "note": "intro movie plays (girl on a crate, FANTAVISION logo), whole frame drawn: the black 32-line bands of B1 are gone since DECISIONS #79 (TEST.ZTE = 0 disables the Z write)" }
   ] }

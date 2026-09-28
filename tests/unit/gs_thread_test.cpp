@@ -340,6 +340,37 @@ TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8")
     }
 }
 
+TEST_CASE("GS thread: a local->host download (TRXDIR 1) reads what every earlier draw wrote, for N = 0, 1, 4") {
+    Rig rig({0, 1, 4});
+    rig.reg(RG::FRAME_1, u64{1} << 16);  // FBP 0, FBW 1 (64 pixels), CT32
+    rig.reg(RG::SCISSOR_1, (u64{63} << 16) | (u64{63} << 48));
+    for (u32 k = 0; k < 8; ++k) {
+        rig.reg(RG::PRIM, 6);  // sprite
+        rig.reg(RG::RGBAQ, 0x80000000u | (k * 0x1F0Fu));
+        rig.reg(RG::XYZ2, u64{k * 4 * 16} | (u64{k * 2 * 16} << 16));
+        rig.reg(RG::XYZ2, u64{(k * 4 + 20) * 16} | (u64{(k * 2 + 30) * 16} << 16));
+    }
+    rig.reg(RG::BITBLTBUF, u64{1} << 16);  // SBP 0, SBW 1, CT32
+    rig.reg(RG::TRXPOS, u64{8} | (u64{4} << 16));
+    rig.reg(RG::TRXREG, u64{32} | (u64{24} << 32));
+    rig.reg(RG::TRXDIR, 1);  // no sync in between: image_read must see every draw
+    std::vector<std::vector<u8>> got;
+    for (auto& o : rig.v) {
+        CHECK(o->gs.download_active());
+        std::vector<u8> b(32 * 24 * 4 + 16);
+        const size_t n = o->gs.image_read(b);
+        CHECK(n == 32u * 24u * 4u);
+        b.resize(n);
+        CHECK(!o->gs.download_active());
+        got.push_back(b);
+    }
+    for (size_t i = 1; i < got.size(); ++i) CHECK(got[i] == got[0]);
+    u32 first = 0;
+    std::memcpy(&first, got[0].data(), 4);
+    CHECK(first == rig.v[0]->mem.read(psm::CT32, 0, 1, 8, 4));
+    CHECK(first != 0u);
+}
+
 TEST_CASE("GS thread: tiny hand-over rings (wrap-around, full rings, split images) change nothing") {
     for (u64 seed = 21; seed <= 23; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1200, false, true);
     for (u64 seed = 24; seed <= 26; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1200, true, true);

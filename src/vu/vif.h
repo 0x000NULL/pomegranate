@@ -42,6 +42,12 @@
 // and the DMAC retries the rest; vu_ended() / gif_path_free() re-check the
 // condition, decode the FIFO and kick the DMAC.
 // A VIFcode with bit 31 (I) raises INTC VIF0/VIF1 after the command.
+// M8 (lane X): VIF1 is also the device -> memory end of DMAC channel 1
+// (CHCR.DIR = 0, a GS local->host download, ps2sdk screenshot.c): pull()
+// passes on what Gif::read_fifo yields. STAT.FDR (bit 23, VIF1) is written
+// by the EE around such a transfer (screenshot.c sets it before the DMA and
+// clears it after) and reads back; pull() does not depend on it
+// (TODO(verify) what a DIR = 0 DMA sees with FDR clear).
 #pragma once
 #include <span>
 
@@ -67,7 +73,7 @@ namespace ps2::vu {
 
 class Vu;
 
-class Vif final : public ee::IoDevice, public DmaSink {
+class Vif final : public ee::IoDevice, public DmaSink, public DmaSource {
 public:
     /// n = 0 or 1. `gif` is used by VIF1 only (DIRECT, MSKPATH3); null for
     /// VIF0. `mem` gives the VU micro/data memories (MPG at M4, UNPACK M5).
@@ -79,8 +85,9 @@ public:
     /// The VU this VIF feeds (MPG/UNPACK memories, MSCAL start, FLUSHE wait,
     /// ITOP/TOP for XITOP/XTOP).
     void set_vu(Vu* vu) { vu_ = vu; }
-    /// The DMAC, to kick channel n when a stall clears.
-    void set_dmac(ee::EeDmac* dmac) { dmac_ = dmac; }
+    /// The DMAC, to kick channel n when a stall clears. VIF1 also attaches
+    /// itself as channel 1's device -> memory source (M8).
+    void set_dmac(ee::EeDmac* dmac);
     /// The VU's program ended (Machine routes Vu's end hook here): clear VEW,
     /// resume a waiting MSCAL/MPG/FLUSH*, kick the DMAC.
     void vu_ended();
@@ -90,6 +97,8 @@ public:
 
     // DmaSink (DMAC channel 0 / 1, and the FIFO).
     size_t push(std::span<const u128> qw) override;
+    // DmaSource (M8, VIF1: channel 1 with CHCR.DIR = 0): GS local->host data.
+    size_t pull(std::span<u128> out) override;
 
     // IoDevice: the register block (0x10003800 / 0x10003C00, 1 KB) and the
     // FIFO block (0x10004000 / 0x10005000) via write128.

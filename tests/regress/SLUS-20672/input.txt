@@ -1,0 +1,6 @@
+# Final Fantasy X-2 (SLUS-20672), M8: fresh card; the opening credits movie plays from about frame 800
+# (since DECISIONS #79 the first DMA step runs at the STR write and the intro renders); START at 950
+# skips it to the title screen.
+# Grammar: common/input.h.
+950 0 start
+956 0 none
