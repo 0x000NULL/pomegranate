@@ -1,17 +1,21 @@
 // `ps2emu bench <image>`: wall-clock speed of a headless run (M7).
 //
 //   ps2emu bench <image> [--frames N] [--warmup W] [--input F]
-//                        [--load-state S] [--save-state S] [--pal-rate]
-//                        [--mc1 F] [--mc2 F]
+//                        [--load-state S] [--save-state S] [--mc1 F] [--mc2 F]
+//                        [--jit] [--gs-threads N]
 //
 // Boots like `run`, optionally loads a state, runs W untimed warm-up frames,
 // then times N frames and reports emulated frames per second, % of real
 // time (NTSC 59.94 / PAL 50 fields per second), EE/IOP MIPS, VU1 Mpairs/s
 // and GS Mpixels/s, plus the final state_hash and frame CRC so every speed
 // change can be checked for bit-identical results. --save-state writes the
-// state at the end (tools/bench makes the Disgaea 3D-scene start state this
-// way). Host time is read here, in the frontend only; the Machine never sees
+// state at the end (tools/bench/scenes.sh makes each scene's start state
+// this way). M9: the timed frames run one at a time, as `play` runs them, so
+// each frame's wall time is known; "low1" is the 1%-low, the fps of the mean
+// of the slowest 1% of frame times (at least one frame), the second number of
+// the Phase 2 §2.7 gate. Host time is read here, in the frontend only; the Machine never sees
 // it (determinism rule, PS2EMU_PROMPT.md rule 6).
+#include <algorithm>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
@@ -35,7 +39,8 @@ namespace {
 int usage() {
     std::fputs(
         "usage: ps2emu bench <image> [--frames N] [--warmup W] [--input F] [--load-state S]\n"
-        "                    [--save-state S] [--mc1 F] [--mc2 F]\n",
+        "                    [--save-state S] [--mc1 F] [--mc2 F] [--jit]\n"
+        "                    [--gs-threads N]\n",
         stderr);
     return 2;
 }
@@ -130,12 +135,30 @@ int cmd_bench(int argc, char** argv) {
 
     const u64 f0 = m.frames(), ee0 = m.core().s.instructions, iop0 = m.iop_core().s.instructions;
     const u64 vu0 = m.vu(1).pairs(), px0 = m.raster().stats.pixels;
+    const gs::GsThread::Diag gd0 = m.gs_thread_diag();
+    const ee::jit::EeJit& jt = m.core().jit;
+    const u64 jc0 = jt.blocks_compiled, jr0 = jt.blocks_run, jf0 = jt.fallbacks, je0 = jt.evictions, js0 = jt.stale,
+              ja0 = jt.arena_resets;
     RunBudget b;
-    b.frames = frames;
+    b.frames = 1;
+    std::vector<double> frame_secs;
+    frame_secs.reserve(static_cast<size_t>(frames));
+    RunResult r;
     const auto t0 = std::chrono::steady_clock::now();
-    const RunResult r = m.run(b);
-    const auto t1 = std::chrono::steady_clock::now();
-    const double secs = std::chrono::duration<double>(t1 - t0).count();
+    auto tf = t0;
+    for (s64 i = 0; i < frames; ++i) {
+        r = m.run(b);
+        const auto tn = std::chrono::steady_clock::now();
+        frame_secs.push_back(std::chrono::duration<double>(tn - tf).count());
+        tf = tn;
+        if (r.reason != StopReason::BudgetFrames) break;
+    }
+    const double secs = std::chrono::duration<double>(tf - t0).count();
+    std::sort(frame_secs.begin(), frame_secs.end(), [](double x, double y) { return x > y; });
+    const size_t slow_n = std::min(frame_secs.size(), std::max<size_t>(1, frame_secs.size() / 100));
+    double slow_sum = 0;
+    for (size_t i = 0; i < slow_n; ++i) slow_sum += frame_secs[i];
+    const double low1 = slow_sum > 0 ? static_cast<double>(slow_n) / slow_sum : 0.0;
 
     const u64 df = m.frames() - f0;
     const double rate = cfg.region == ee::Region::Pal ? 50.0 : 59.94;
@@ -152,12 +175,23 @@ int cmd_bench(int argc, char** argv) {
     std::printf("frames: %" PRIu64 " (to %" PRIu64 ", stop %s)\n", df, m.frames(), stop_reason_name(r.reason));
     std::printf("seconds: %.3f\n", secs);
     std::printf("fps: %.2f\n", fps);
+    std::printf("low1: %.2f\n", low1);
     std::printf("speed: %.1f%%\n", fps / rate * 100.0);
     std::printf("ee_mips: %.1f\n", per_s(m.core().s.instructions - ee0));
     std::printf("iop_mips: %.1f\n", per_s(m.iop_core().s.instructions - iop0));
     std::printf("vu1_mpairs: %.2f\n", per_s(m.vu(1).pairs() - vu0));
     std::printf("gs_mpixels: %.2f\n", per_s(m.raster().stats.pixels - px0));
-    std::printf("state_hash: %016" PRIx64 "\n", m.state_hash());
+    if (jit)
+        std::printf("jit: compiled %" PRIu64 " (evictions %" PRIu64 ", stale %" PRIu64 ", arena resets %" PRIu64
+                    ") dispatched %" PRIu64 " fallbacks %" PRIu64 "\n",
+                    jt.blocks_compiled - jc0, jt.evictions - je0, jt.stale - js0, jt.arena_resets - ja0,
+                    jt.blocks_run - jr0, jt.fallbacks - jf0);
+    if (gs_threads > 0) {
+        const gs::GsThread::Diag gd = m.gs_thread_diag();
+        std::printf("gs_thread: jobs %" PRIu64 " serial %" PRIu64 " barriers %" PRIu64 " waits %" PRIu64 "\n",
+                    gd.jobs - gd0.jobs, gd.serial - gd0.serial, gd.barriers - gd0.barriers, gd.waits - gd0.waits);
+    }
+    std::printf("state_hash:%016" PRIx64 "\n", m.state_hash());
     std::printf("last_frame: %" PRIu64 " crc %08x\n", m.last_frame_index(), m.last_frame().crc());
     return 0;
 }

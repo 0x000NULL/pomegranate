@@ -88,8 +88,8 @@ public:
     using BlockFn = u32 (*)(EeState*, const u8*, Cycles);
 
     static constexpr u32 kMaxOps = 32;
-    static constexpr u32 kEntries = 1u << 16;  // direct-mapped by pc
-    static constexpr size_t kArenaBytes = size_t{64} << 20;
+    static constexpr u32 kEntries = 1u << 18;  // direct-mapped by pc (M9: 1 MB of code before two pcs share a slot)
+    static constexpr size_t kArenaBytes = size_t{256} << 20;  // M9: God of War II outgrew 64 MB
 
     /// One table slot; the exit stub reads it (layout fixed).
     struct Entry {
@@ -122,6 +122,8 @@ public:
     u64 blocks_run = 0;
     u64 arena_resets = 0;
     u64 fallbacks = 0;
+    u64 evictions = 0;  ///< compiles that replaced another pc's block (table conflict)
+    u64 stale = 0;      ///< blocks whose code changed under them (recompiled)
     /// Print the `top` blocks by instructions executed (hits * length).
     void dump_hot(FILE* out, unsigned top) const;
 

@@ -739,7 +739,13 @@ void GsThread::exec_draw(const Cmd& c) {
     const bool zacc = st.zvalid && (!st.zmsk || (st.zte && st.ztst >= 2));
     if (zacc) add_rect(zp, st.zsw, st.zbp, x0, x1, y0, y1);
     const bool tex = st.tme && st.tkind != detail::TexKind::None;
-    if (tex) add_rect(tp, st.tsw, st.tbp, st.wu.min_out(), st.wu.max_out(), st.wv.min_out(), st.wv.max_out());
+    if (tex) {
+        // M9: a sprite's own UV box (a post-process pass copying one region
+        // of a buffer into another no longer counts as reading its frame).
+        u32 tu0 = st.wu.min_out(), tu1 = st.wu.max_out(), tv0 = st.wv.min_out(), tv1 = st.wv.max_out();
+        Rasterizer::sprite_texels(p, st, tu0, tu1, tv0, tv1);
+        add_rect(tp, st.tsw, st.tbp, tu0, tu1, tv0, tv1);
+    }
     const u32 fpr0 = y0 >> st.fsw.ph_log, fpr1 = y1 >> st.fsw.ph_log;
     const u32 zpr0 = y0 >> st.zsw.ph_log, zpr1 = y1 >> st.zsw.ph_log;
 

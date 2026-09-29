@@ -1145,4 +1145,29 @@ void Rasterizer::draw_rows(const Prim& p, const detail::State& st, s64 ofx, s64 
     }
 }
 
+bool Rasterizer::sprite_texels(const Prim& p, const detail::State& st, u32& u0, u32& u1, u32& v0, u32& v1) {
+    if (p.type != prim_type::SPRITE || p.nverts < 2 || !st.tme) return false;
+    // Drawer::sprite interpolates u (and v) between the corners with a
+    // fraction in [0, 1], so every sample lies between corner_uv(0) and
+    // corner_uv(1); sample() then reads texel u >> 8 (nearest) or
+    // (u - 128) >> 8 and the one after it (bilinear).
+    const TexIn ti = tex_inputs(p, st);
+    s64 cu[2], cv[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!ti.stq) {
+            cu[i] = ti.s[i];
+            cv[i] = ti.t[i];
+        } else {
+            cu[i] = div_sat(static_cast<s128>(ti.s[i]) << (st.tw + 8), ti.q[i]);
+            cv[i] = div_sat(static_cast<s128>(ti.t[i]) << (st.th + 8), ti.q[i]);
+        }
+    }
+    const s64 ulo = std::min(cu[0], cu[1]), uhi = std::max(cu[0], cu[1]);
+    const s64 vlo = std::min(cv[0], cv[1]), vhi = std::max(cv[0], cv[1]);
+    const s64 d = st.bilinear ? 128 : 0, e = st.bilinear ? 1 : 0;
+    st.wu.range((ulo - d) >> 8, ((uhi - d) >> 8) + e, u0, u1);
+    st.wv.range((vlo - d) >> 8, ((vhi - d) >> 8) + e, v0, v1);
+    return true;
+}
+
 }  // namespace ps2::gs

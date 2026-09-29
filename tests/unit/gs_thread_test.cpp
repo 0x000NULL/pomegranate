@@ -269,7 +269,74 @@ void run_stream(u64 seed, unsigned steps, bool calm, bool small = false) {
     g_counters.clear();  // the invalid FRAME/TEX0 counters other tests count
 }
 
+u32 float_bits(float f) {
+    u32 b;
+    std::memcpy(&b, &f, 4);
+    return b;
+}
+
+/// M9: textured sprites that read one region of their own frame buffer
+/// and write another (post-process strips), sometimes overlapping, with
+/// UV or STQ, nearest or bilinear, every CLAMP mode. Band-split only when
+/// the sprite's UV box (Rasterizer::sprite_texels) misses its frame.
+void run_copy_stream(u64 seed, unsigned steps) {
+    Rng r{seed};
+    Rig g({0u, 1u, 2u, 4u, 8u});
+    g.fill(r);
+    random_globals(r, g);
+    g.reg(RG::XYOFFSET_1, u64{2048u * 16u} | (u64{2048u * 16u} << 32));
+    g.reg(RG::SCISSOR_1, u64{0} | (u64{639} << 16) | (u64{0} << 32) | (u64{447} << 48));
+    g.reg(RG::FRAME_1, u64{0} | (u64{10} << 16) | (u64{psm::CT32} << 24));
+    g.reg(RG::ZBUF_1, u64{200} | (u64{1} << 32));  // ZMSK
+    g.reg(RG::TEST_1, (u64{1} << 16) | (u64{1} << 17));  // ZTE, ZTST always
+    g.reg(RG::ALPHA_1, 0);
+    for (unsigned n = 0; n < steps; ++n) {
+        if (n % 16 == 0) {
+            const u32 tw = 9u + r.below(2), th = 9u + r.below(2);
+            g.reg(RG::TEX0_1, u64{0} | (u64{10} << 14) | (u64{psm::CT32} << 20) | (u64{tw} << 26) | (u64{th} << 30) |
+                                  (u64{1} << 34));
+            g.reg(RG::TEX1_1, r.below(2) ? (u64{1} << 5) | (u64{1} << 6) : 0u);  // MMAG/MMIN linear
+            const u32 wms = r.below(4), wmt = r.below(4);
+            const u32 mnu = r.below(300), mnv = r.below(200);
+            g.reg(RG::CLAMP_1, u64{wms} | (u64{wmt} << 2) | (u64{mnu} << 4) | (u64{mnu + r.below(300)} << 14) |
+                                   (u64{mnv} << 24) | (u64{mnv + r.below(200)} << 34));
+        }
+        const bool fst = r.chance(60);
+        g.reg(RG::PRIM, prim_type::SPRITE | (1u << 4) | (fst ? 1u << 8 : 0u) | (r.chance(30) ? 1u << 6 : 0u));
+        const u32 w = 1u + r.below(r.chance(50) ? 32u : 200u), h = 1u + r.below(r.chance(50) ? 440u : 120u);
+        const u32 x = r.below(640 - w), y = r.below(448 - h);
+        // Source: near the destination (often overlapping it) or elsewhere.
+        const s32 du = r.chance(50) ? static_cast<s32>(r.below(81)) - 40 : static_cast<s32>(r.below(400)) - 200;
+        const s32 dv = r.chance(50) ? static_cast<s32>(r.below(21)) - 10 : static_cast<s32>(r.below(400)) - 200;
+        for (unsigned i = 0; i < 2; ++i) {
+            const s32 px = static_cast<s32>(x + (i ? w : 0u)), py = static_cast<s32>(y + (i ? h : 0u));
+            const s32 u = std::max(0, px + du), v = std::max(0, py + dv);
+            g.reg(RG::RGBAQ, u64{r.next()} | (u64{float_bits(1.0f)} << 32));
+            g.reg(RG::ST, u64{float_bits(static_cast<float>(u) / 1024.0f)} |
+                              (u64{float_bits(static_cast<float>(v) / 1024.0f)} << 32));
+            g.reg(RG::UV, u64{static_cast<u32>(u) * 16u + r.below(16)} | (u64{static_cast<u32>(v) * 16u + r.below(16)} << 16));
+            g.reg(RG::XYZ2, u64{(2048u + static_cast<u32>(px)) * 16u} | (u64{(2048u + static_cast<u32>(py)) * 16u} << 16));
+        }
+        if (n % 61 == 60 && !g.same("copy stream")) {
+            MESSAGE("seed " << seed << " diverged by step " << n);
+            g_counters.clear();
+            return;
+        }
+    }
+    g.same("copy end");
+    // Both paths ran: sprites whose source misses their destination went
+    // to the workers, overlapping ones were drawn whole by the front.
+    const GsThread::Diag d = g.v[3]->th->diag();
+    CHECK(d.jobs > steps / 8);
+    CHECK(d.serial > steps / 8);
+    g_counters.clear();
+}
+
 }  // namespace
+
+TEST_CASE("GS thread: sprites copying within their own frame buffer match the synchronous GS for N = 1, 2, 4, 8") {
+    for (u64 seed = 1; seed <= 4; ++seed) run_copy_stream(seed * 0xC2B2AE3D27D4EB4Full, 600);
+}
 
 TEST_CASE("GS thread: random register streams match the synchronous GS for N = 1, 2, 4, 8") {
     for (u64 seed = 1; seed <= 6; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1500, false);

@@ -96,11 +96,12 @@ REGRESS_JOBS ?= 12
 regress: build
 	python3 tools/sweep/regress_par.py --ps2emu $(PS2EMU) --jobs $(REGRESS_JOBS)
 
-# M7: determinism ledger (tests/determinism/ledger.txt) and the speed bench.
+# M7: determinism ledger (tests/determinism/ledger.txt); M9: the speed bench
+# (Disgaea 3D, God of War II, Kingdom Hearts II scenes; DECISIONS #84).
 ledger: build
 	python3 tools/bench/ledger.py --ps2emu $(PS2EMU) --jobs 4
 bench: build
-	sh tools/bench/disgaea3d.sh $(PS2EMU)
+	sh tools/bench/scenes.sh $(PS2EMU)
 
 # M6: boot every ROM headless (tools/sweep/sweep.py); runs/sweep/SUMMARY.md.
 SWEEP_FRAMES ?= 1800

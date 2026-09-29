@@ -213,6 +213,12 @@ public:
         return raster_;
     }
     gs::Gs& gs() { return gs_; }
+    /// M9: the GS thread's host-side counters (bench), after a sync; zero
+    /// without GS threads.
+    gs::GsThread::Diag gs_thread_diag() {
+        gs_sync();
+        return gs_thread_ ? gs_thread_->diag() : gs::GsThread::Diag{};
+    }
     gs::Gif& gif() { return gif_; }
     vu::Vif& vif(unsigned n) { return n ? vif1_ : vif0_; }
     vu::Vu& vu(unsigned n) { return n ? vu1_ : vu0_; }

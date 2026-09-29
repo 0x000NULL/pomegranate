@@ -1153,6 +1153,7 @@ bool EeJit::run_block(EeCore& c, Cycles target) {
     const u8* host = pe.host + (pc & 0xFFFu);
     Entry& e = table_[(pc >> 2) & (kEntries - 1)];
     for (int attempt = 0; attempt < 2; ++attempt) {
+        if (e.pc != pc && e.pc != 0xFFFFFFFFu) ++evictions;
         if (e.pc != pc && !compile(c, e, pc, host)) {
             ++fallbacks;
             return false;
@@ -1173,6 +1174,7 @@ bool EeJit::run_block(EeCore& c, Cycles target) {
             return true;
         }
         e.pc = 0xFFFFFFFFu;  // stale: recompile from memory as it is now
+        ++stale;
     }
     ++fallbacks;
     return false;

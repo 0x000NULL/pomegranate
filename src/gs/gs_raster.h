@@ -78,6 +78,12 @@ public:
     /// rows may run it on one prim at the same time.
     static void draw_rows(const Prim& p, const detail::State& st, s64 ofx, s64 ofy, const u32* clut, GsMemory& mem,
                           const RowSel& rows, RasterStats& stats, GsMemory::CrossLog* xlog);
+    /// M9: the texels a textured sprite can read, a superset of what
+    /// draw_rows samples (u in [u0, u1], v in [v0, v1], after wrapping and
+    /// with the bilinear neighbours); false for any other prim (the caller
+    /// then uses the texture's whole wrap rectangle). Lets the GS thread
+    /// band-split a sprite that copies between two regions of one buffer.
+    static bool sprite_texels(const Prim& p, const detail::State& st, u32& u0, u32& u1, u32& v0, u32& v1);
 
     RasterStats stats;
 

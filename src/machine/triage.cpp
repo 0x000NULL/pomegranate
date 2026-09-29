@@ -403,7 +403,7 @@ void iop_callbacks(Machine& m, std::string& out) {
     for (const iop::hle::RCallback& c : h.r.cbs)
         if (c.kind != iop::hle::cbkind::None) q.push_back(&c);
     std::sort(q.begin(), q.end(), [](const iop::hle::RCallback* a, const iop::hle::RCallback* b) { return a->seq < b->seq; });
-    appendf(out, "iop_callbacks: %zu queued, armed %u, next seq %u\n", q.size(), h.r.cb_armed, h.r.cb_seq);
+    appendf(out, "iop_callbacks: %u queued, armed %u, next seq %u\n", static_cast<unsigned>(q.size()), h.r.cb_armed, h.r.cb_seq);
     for (const iop::hle::RCallback* c : q)
         appendf(out, "iop_callback: seq %u %s fn %08x a0 %08x a1 %08x dma_id %d\n", c->seq, cb_kind_name(c->kind), c->fn,
                 c->a0, c->a1, c->dma_id);

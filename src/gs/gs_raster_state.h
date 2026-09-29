@@ -29,6 +29,24 @@ struct Wrap {
     /// Every value operator() can return lies in [min_out, max_out].
     u32 min_out() const { return static_cast<u32>(andm == -1 ? lo : clamp64(orm, lo, hi)); }
     u32 max_out() const { return static_cast<u32>(andm == -1 ? hi : clamp64(andm | orm, lo, hi)); }
+    /// M9: a superset of operator()'s results over the inputs [i0, i1]
+    /// (i0 <= i1) in [out0, out1]. Clamp and region clamp are monotone;
+    /// repeat maps a range that stays inside one period in order; anything
+    /// else (a wrapping range, region repeat) is the whole [min_out, max_out].
+    void range(s64 i0, s64 i1, u32& out0, u32& out1) const {
+        if (andm == -1) {
+            out0 = (*this)(i0);
+            out1 = (*this)(i1);
+            return;
+        }
+        if (orm == 0 && lo == 0 && hi == andm && (i0 & ~andm) == (i1 & ~andm)) {
+            out0 = (*this)(i0);
+            out1 = (*this)(i1);
+            return;
+        }
+        out0 = min_out();
+        out1 = max_out();
+    }
 };
 
 /// How a texel's raw value becomes ABGR8888 (from TEX0.PSM).
