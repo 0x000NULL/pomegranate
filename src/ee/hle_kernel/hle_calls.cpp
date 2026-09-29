@@ -153,9 +153,25 @@ HleKernel::Frame* HleKernel::push_frame(EeCore& core, FrameKind kind, Site site)
         f.saved.save(s, site);
         f.has_saved = 1;
         f.saved_status = s.cop0.r[cop0::STATUS];
-        // Handlers are entered with EIE = 0: ExitHandler()'s `ei` is what
-        // re-enables interrupts, and the pop restores Status exactly.
+        // Handlers are entered with EIE = 0 (ExitHandler()'s `ei` sets it
+        // again), and the pop restores Status exactly. INTC/DMAC chains and
+        // kernel-handler overrides also run with EXL = 1: the kernel calls
+        // them from inside its interrupt exception and only its closing
+        // ERET clears EXL, so a handler's `ei` (ps2sdk ExitHandler = sync;
+        // ei, often issued well before the handler returns) sets EIE but
+        // cannot let another interrupt in before the frame pops (ps2tek
+        // "Status": an interrupt needs IE && EIE && !EXL && !ERL; ps2tek
+        // "Thread Scheduler": the BIOS saves the interrupted GPRs into one
+        // buffer, so its dispatcher does not nest; ps2sdk dispatch.s:
+        // ResumeIntrDispatch clears IE and EXL to go back to the kernel
+        // handler). Grand Theft Auto III's VIF1 DMAC handler (0x141158)
+        // kicks VIF1 and then does `sync; ei`; with EXL = 0 the next VIF1
+        // completion nested a DMAC frame each time until the frame stack
+        // overflowed (M8 lane L4). Alarm callbacks are not included: they
+        // run in user mode after the kernel's ERET (ps2sdk
+        // InvokeUserModeCallback).
         s.cop0.r[cop0::STATUS] &= ~cop0::status::EIE;
+        if (kind != FrameKind::AlarmCb) s.cop0.r[cop0::STATUS] |= cop0::status::EXL;
         u32 sp = kIntrStackTop;
         if (nested) sp = (s.gpr[mips::kSp].w[0] - 16u) & ~0xFu;
         interp::set_gpr32(core, mips::kSp, sp);
@@ -347,6 +363,14 @@ void HleKernel::end_intc_window() {
 }
 
 void HleKernel::enter_handler(EeCore& core, const Handler& h, u32 cause, Site site) {
+    // The handler runs with the gp of the code that registered it, not the
+    // interrupted code's. TODO(verify) (no ps2tek/ps2sdk text; capture
+    // request): Ratchet & Clank's hand-scheduled VU0 streaming loop
+    // (0x1ee650) uses $gp as a scratch register with interrupts enabled
+    // while its VIF1 chain raises tag interrupts whose DMAC handler
+    // (0x233e00) addresses its flags gp-relative; with the interrupted gp
+    // it faults (address error at 0x233eb4, M8 lane L4).
+    interp::set_gpr32(core, kGp, h.gp);
     interp::set_gpr32(core, mips::kA0, cause);
     if (h.has_arg) {
         interp::set_gpr32(core, mips::kA1, h.arg);
@@ -476,7 +500,7 @@ bool HleKernel::on_trampoline(EeCore& core, u32 slot) {
 // --- handler tables ------------------------------------------------------------------------------
 
 s32 HleKernel::add_handler(Handler* table, u16* heads, unsigned ncauses, u32 cause, u32 fn, s32 next, u32 arg,
-                           bool has_arg) {
+                           bool has_arg, u32 gp) {
     if (cause >= ncauses) return -1;
     u32 id = kMaxHandlers;
     for (u32 i = 0; i < kMaxHandlers; ++i) {
@@ -491,6 +515,7 @@ s32 HleKernel::add_handler(Handler* table, u16* heads, unsigned ncauses, u32 cau
     h.fn = fn;
     h.arg = arg;
     h.has_arg = has_arg ? 1 : 0;
+    h.gp = gp;
     h.enabled = 1;
     h.used = 1;
     u16& head = heads[cause];
@@ -704,7 +729,8 @@ bool HleKernel::dispatch_calls(EeCore& core, s32 number, Site site) {
             // AddIntcHandler(cause, fn, next) and AddIntcHandler2(cause, fn,
             // next, arg) share the number; a3 != 0 selects the 3-argument
             // handler form (TODO(verify): the kernel's real discriminator).
-            const s32 result = add_handler(intc_handlers_, intc_chain_head_, 15, a0, a1, static_cast<s32>(a2), a3, a3 != 0);
+            const s32 result = add_handler(intc_handlers_, intc_chain_head_, 15, a0, a1, static_cast<s32>(a2), a3, a3 != 0,
+                                           core.s.gpr[kGp].w[0]);
             LOG(ee_kernel, "AddIntcHandler%s(cause=%u, fn=%08x, next=%d, arg=%08x) -> %d", a3 ? "2" : "", a0, a1,
                 static_cast<s32>(a2), a3, result);
             if (result >= 0) hle_active_ = true;
@@ -716,7 +742,8 @@ bool HleKernel::dispatch_calls(EeCore& core, s32 number, Site site) {
             return true;
         case nr::kAddDmacHandler: {
             const s32 result =
-                add_handler(dmac_handlers_, dmac_chain_head_, kDmacCauses, a0, a1, static_cast<s32>(a2), a3, a3 != 0);
+                add_handler(dmac_handlers_, dmac_chain_head_, kDmacCauses, a0, a1, static_cast<s32>(a2), a3, a3 != 0,
+                            core.s.gpr[kGp].w[0]);
             LOG(ee_kernel, "AddDmacHandler%s(channel=%u, fn=%08x, next=%d, arg=%08x) -> %d", a3 ? "2" : "", a0, a1,
                 static_cast<s32>(a2), a3, result);
             if (result >= 0) hle_active_ = true;
@@ -858,6 +885,7 @@ void HleKernel::serialize_calls(Stream& st) {
             st.value(table[i].cause);
             st.value(table[i].fn);
             st.value(table[i].arg);
+            st.value(table[i].gp);  // HLEK v7
             st.value(table[i].next);
             st.value(table[i].has_arg);
             st.value(table[i].enabled);

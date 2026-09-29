@@ -1,0 +1,35 @@
+; vu0_handshake.vsm - VU0 micro program for tests/mips/ee/vu0_handshake.c
+; (M8 lane L4). Copied by the EE straight into VU0 micro memory 0.
+;
+; Sets VI01 = 1, counts VI03 down from 32 (a delay), then an M-bit pair
+; writes VI05 = 0x55 and releases a waiting QMTC2.I/CTC2.I. It then spins,
+; counting iterations in VI07, until the EE clears VI01 (a plain CTC2), and
+; finally stores VF02 (set by QMTC2.I) and VF03 (set by LQC2 while the
+; program runs) to VU0 data quadwords 20 and 21.
+        .vu
+        .align 4
+        .global hs_code_start
+        .global hs_code_end
+hs_code_start:
+        NOP                             iaddiu VI01, VI00, 1
+        NOP                             iaddiu VI03, VI00, 32
+        NOP                             iaddiu VI07, VI00, 0
+hs_delay:
+        NOP                             iaddi VI03, VI03, -1
+        NOP                             NOP
+        NOP                             ibne VI03, VI00, hs_delay
+        NOP                             NOP
+        NOP[M]                          iaddiu VI05, VI00, 0x55
+        NOP                             NOP
+hs_spin:
+        NOP                             ibeq VI01, VI00, hs_go
+        NOP                             NOP
+        NOP                             b hs_spin
+        NOP                             iaddi VI07, VI07, 1
+hs_go:
+        NOP                             sq VF02, 20(VI00)
+        NOP                             sq VF03, 21(VI00)
+        NOP[E]                          NOP
+        NOP                             NOP
+        .align 4
+hs_code_end:

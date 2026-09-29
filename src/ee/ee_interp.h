@@ -52,7 +52,7 @@ void exec_lqc2_sqc2(EeCore& core, u32 w, bool store);
 // M7 JIT entry points (ee/jit/ee_jit.h). exec_cop2 / exec_lqc2_sqc2 are
 // "vu_sync, then the body"; vu_sync does nothing while VU0 is idle.
 /// Exactly the vu_sync exec_cop2 / exec_lqc2_sqc2 would do before `w`
-/// (waiting for VU0 unless it is a plain move); returns 1 if VU0 is idle
+/// (the interlock rules of ee_cop2.cpp); returns 1 if VU0 is idle
 /// afterwards (always, with no Cop2Host).
 u32 cop2_sync(EeCore& core, u32 w);
 /// The body of COP2 instruction `w` without the leading sync, for the

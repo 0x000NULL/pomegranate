@@ -35,3 +35,5 @@ ee_mc_nocard.elf
 ee_ipu_idec.elf
 # M8 lane V: VBON polled with interrupts on and a VBON handler installed (INT0 recognition window, BLOCKERS B3)
 ee_vbon_poll.elf
+# M8 lane L4: COP2 interlock against a running VU0 program (QMTC2.I until the M bit; LQC2 and plain moves never wait)
+ee_vu0_handshake.elf

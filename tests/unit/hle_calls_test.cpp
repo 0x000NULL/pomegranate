@@ -1,6 +1,7 @@
 // HLE kernel, lane C: calling guest code from the kernel. Handler chains
 // (order, cancel, AddIntcHandler2), the interrupt frame contract (EIE,
-// kernel stack, resume at a pending branch, nesting after `ei`), Sony's
+// EXL, kernel stack, resume at a pending branch, no nesting even after
+// `ei`), Sony's
 // kernel-handler override path (SetSyscall 0x12C + `syscall -8`), alarms,
 // SetSyscall overrides, GetEntryAddress slot calls, the idle context, frame
 // overflow and a save state taken inside a frame. Guest handlers are
@@ -329,7 +330,7 @@ TEST_CASE("HLE calls: AddIntcHandler2 passes (cause, arg, 0); the plain form lea
 
 // --- interrupt frame contract ------------------------------------------------------------------
 
-TEST_CASE("HLE calls: handlers enter with EIE clear on the kernel stack; the pop restores Status and the context") {
+TEST_CASE("HLE calls: handlers enter with EIE clear and EXL set on the kernel stack; the pop restores Status and the context") {
     Fx f;
     f.boot_thread(0x00ABCD00u, 0x01FFFF00u);
     f.sys(0x10, T0_LINE, f.install(1, handler(1, 0)), kNext);
@@ -342,7 +343,7 @@ TEST_CASE("HLE calls: handlers enter with EIE clear on the kernel stack; the pop
     const u32 st = f.rec_status(0);
     CHECK((st & ee::cop0::status::EIE) == 0);
     CHECK((st & ee::cop0::status::IE) != 0);
-    CHECK((st & ee::cop0::status::EXL) == 0);
+    CHECK((st & ee::cop0::status::EXL) != 0);  // inside the kernel's exception
     CHECK(f.rec_sp(0) == HleKernel::kIntrStackTop);
     CHECK(f.rec_gp(0) == 0x00ABCD00u);
     // After the pop: Status exactly as before, sp/gp back, the thread resumes.
@@ -355,6 +356,21 @@ TEST_CASE("HLE calls: handlers enter with EIE clear on the kernel stack; the pop
     CHECK(f.s().gpr[T7].d[0] == t7 + 1);
     CHECK(!f.m.intc().pending(T0_LINE));
     CHECK(g_counters.get(Cat::progress, fnv1a32("intc handler call")) == 1);
+}
+
+TEST_CASE("HLE calls: a handler runs with the gp it was registered with, whatever the interrupted code holds") {
+    // Ratchet & Clank's VU0 streaming loop uses $gp as scratch with
+    // interrupts on; its VIF1 DMAC handler addresses flags gp-relative.
+    Fx f;
+    f.boot_thread(0x00ABCD00u, 0x01FFFF00u);
+    f.sys(0x12, 1, f.install(1, handler(1, 0)), kNext);  // AddDmacHandler(ch1) with gp 0x00ABCD00
+    f.sys(0x10, T0_LINE, f.install(2, handler(2, 0)), kNext);
+    f.s().gpr[GP].d[0] = 0xFF;  // the interrupted code's scratch value
+    REQUIRE(f.deliver(T0_LINE));
+    CHECK(f.results() == std::vector<u32>{2});
+    CHECK(f.rec_gp(0) == 0x00ABCD00u);
+    CHECK(f.s().gpr[GP].d[0] == 0xFFu);  // restored by the pop
+    CHECK(f.k().dmac_handler(0).gp == 0x00ABCD00u);
 }
 
 TEST_CASE("HLE calls: an interrupt delivered while a branch is pending resumes at the branch") {
@@ -391,10 +407,13 @@ TEST_CASE("HLE calls: an interrupt delivered while a branch is pending resumes a
     CHECK(f.s().pc == kMain + 20);
 }
 
-TEST_CASE("HLE calls: a second line nests only after the handler re-enables interrupts") {
+TEST_CASE("HLE calls: a second line never nests inside a handler; it is taken after the pop") {
     Fx f;
     f.boot_thread();
-    SUBCASE("ExitHandler-style `ei` inside the first handler nests the second line") {
+    SUBCASE("ExitHandler-style `ei` inside the first handler sets EIE, but EXL holds the second line") {
+        // Grand Theft Auto III's VIF1 DMAC handler shape: `sync; ei` early,
+        // then more work. On the console EXL stays set until the kernel's
+        // ERET, so nothing nests (DECISIONS #37 superseded, M8 lane L4).
         f.sys(0x10, T0_LINE, f.install(1, handler(1, 0, {as::ei(), as::nop(), as::nop()})), kNext);
         f.sys(0x10, T1_LINE, f.install(2, handler(2, 0)), kNext);
         f.m.intc().enable(T0_LINE);
@@ -406,12 +425,14 @@ TEST_CASE("HLE calls: a second line nests only after the handler re-enables inte
             REQUIRE(f.core().run_steps(1) == ee::StopReason::StepLimit);
             if (f.k().frame_depth() > max_depth) max_depth = f.k().frame_depth();
         }
-        CHECK(max_depth == 2);
-        CHECK(f.results() == std::vector<u32>{2, 1});  // TIMER1 ran inside TIMER0's handler
+        CHECK(max_depth == 1);
+        CHECK(f.results() == std::vector<u32>{1, 2});  // TIMER1 waited for TIMER0's frame to pop
+        CHECK(f.rec_sp(0) == HleKernel::kIntrStackTop);
         CHECK(f.rec_sp(1) == HleKernel::kIntrStackTop);
-        CHECK(f.rec_sp(0) < HleKernel::kIntrStackTop);  // nested: below the outer handler's sp
-        CHECK((f.rec_status(0) & ee::cop0::status::EIE) == 0);
-        CHECK((f.rec_status(1) & ee::cop0::status::EIE) != 0);  // the outer handler after its `ei`
+        CHECK((f.rec_status(0) & ee::cop0::status::EIE) != 0);  // after its `ei`
+        CHECK((f.rec_status(0) & ee::cop0::status::EXL) != 0);  // still inside the exception
+        CHECK((f.rec_status(1) & ee::cop0::status::EIE) == 0);
+        CHECK((f.rec_status(1) & ee::cop0::status::EXL) != 0);
     }
     SUBCASE("without `ei` the second line waits for the pop: one frame per line") {
         f.sys(0x10, T0_LINE, f.install(1, handler(1, 0)), kNext);

@@ -587,6 +587,9 @@ TEST_CASE("VU core: clip flags visible to FCGET 4 cycles later (clip.expected)")
 
 TEST_CASE("VU core: XGKICK to GIF PATH1, refused kick resumed, second kick stalls") {
     // Packet at VU1 qword 0x10: PACKED NLOOP 1 NREG 2 (PRIM, XYZ2) EOP: a point.
+    // PATH1 moves one quadword every kPath1CyclesPerQw (2) cycles from the
+    // cycle after the XGKICK pair, reading VU1 memory as it goes.
+    static_assert(kPath1CyclesPerQw == 2, "the timelines below assume 2 cycles per quadword");
     auto setup = [](Fix& f) {
         f.q1(0x10, 1u | (1u << 15) | (u64{2} << 60), 0x50);
         f.q1(0x11, 0, 0);  // PRIM = point
@@ -597,16 +600,49 @@ TEST_CASE("VU core: XGKICK to GIF PATH1, refused kick resumed, second kick stall
         f.p1(2, NOPU | EB);
         f.p1(3, NOPU);
     };
-    SUBCASE("free GIF: both packets drawn at once") {
+    SUBCASE("free GIF: the second kick waits for the first; the transfer outlives the program") {
         Fix f;
         setup(f);
         f.vu1.start(0);
+        // Pair 0 @100 kicks: quadwords move @101, 103, 105 (done @107). Pair 1
+        // @101 kicks again and the unit stalls until 107, when the second
+        // transfer starts (107, 109, 111); pairs 2 and 3 run @107, 108.
         CHECK(f.vu1.run_to_idle());
         CHECK(f.vu1.xgkicks() == 2);
+        CHECK(f.vu1.clock() == 109);
+        CHECK(f.ends[1] == 1);
+        CHECK(f.vu1.xgkick_pending());  // one quadword moved, two to go
+        CHECK(f.gif.prims_by_path(1) == 1);
+        f.vu1.run_to(110);
+        CHECK(f.vu1.xgkick_pending());  // the one @111 is not due yet
+        CHECK(f.gif.prims_by_path(1) == 1);
+        f.vu1.run_to(111);
         CHECK_FALSE(f.vu1.xgkick_pending());
         CHECK(f.gif.prims_by_path(1) == 2);
         CHECK(f.gif.idle());
-        CHECK(f.vu1.clock() == 104);
+        CHECK(f.ends[1] == 2);  // the end hook fires again: VIF1 MSCALF/FLUSH may go on
+    }
+    SUBCASE("a store after XGKICK to a quadword not yet transferred is sent (EOP in the E-bit delay slot)") {
+        Fix f;
+        // Two packets, neither with EOP in memory; the program writes EOP
+        // into the second tag's x word in the delay slot of `XGKICK` + E.
+        f.q1(0x10, 1u | (u64{2} << 60), 0x50);
+        f.q1(0x11, 0, 0);
+        f.q1(0x12, 0x100 | (u64{0x100} << 32), 0);
+        f.q1(0x13, 1u | (u64{2} << 60), 0x50);
+        f.q1(0x14, 0, 0);
+        f.q1(0x15, 0x200 | (u64{0x200} << 32), 0);
+        f.r1.vi[1] = 0x10;
+        f.r1.vi[2] = 0x8001;  // NLOOP 1 | EOP
+        f.p1(0, NOPU | EB, XGKICK(1));
+        f.p1(1, NOPU, t7(0x05, 8, 0, 2, 0x13));  // ISW.x vi2, 0x13(vi0)
+        f.vu1.start(0);
+        CHECK(f.vu1.run_to_idle());
+        f.vu1.run_to(200);
+        CHECK_FALSE(f.vu1.xgkick_pending());
+        CHECK(f.gif.prims_by_path(1) == 2);
+        CHECK(f.gif.idle());  // the walk ended at the second tag, not in the zeros after it
+        CHECK_FALSE(f.gif.path_busy(1));
     }
     SUBCASE("PATH3 owns the GIF") {
         Fix f;
@@ -627,16 +663,23 @@ TEST_CASE("VU core: XGKICK to GIF PATH1, refused kick resumed, second kick stall
         CHECK(f.vu1.kick_stall_);
         CHECK(f.vu1.clock() == 150);
         CHECK(f.gif.prims_by_path(1) == 0);
-        // Finish PATH3 (A+D TEXFLUSH): the GIF frees, PATH1 resumes both kicks.
+        // Finish PATH3 (A+D TEXFLUSH): the GIF frees and PATH1 resumes from
+        // the retry (VU clock 150): its tag moves now, the rest @152, 154.
         u128 ad{};
         ad.d[1] = 0x3F;
         CHECK(f.gif.push(3, std::span<const u128>(&ad, 1)) == 1);
+        CHECK(f.gif.prims_by_path(1) == 0);
+        CHECK(f.vu1.kick_stall_);
+        CHECK(f.vu1.xgkick_pending());
+        // The first transfer ends @156, the second starts then, the program
+        // resumes and ends; its transfer finishes inside run_to.
+        f.vu1.run_to(200);
         CHECK(f.gif.prims_by_path(1) == 2);
         CHECK_FALSE(f.vu1.kick_stall_);
         CHECK_FALSE(f.vu1.xgkick_pending());
-        f.vu1.run_to(200);
         CHECK_FALSE(f.vu1.busy());
         CHECK(f.vu1.pairs() == 4);
+        CHECK(f.vu1.clock() == 200);
     }
     SUBCASE("start address and packet data wrap at 16 KB") {
         Fix f;
@@ -649,7 +692,26 @@ TEST_CASE("VU core: XGKICK to GIF PATH1, refused kick resumed, second kick stall
         f.p1(1, NOPU);
         f.vu1.start(0);
         CHECK(f.vu1.run_to_idle());
+        f.vu1.run_to(110);
         CHECK(f.gif.prims_by_path(1) == 1);
         CHECK_FALSE(f.vu1.xgkick_pending());
     }
+}
+
+TEST_CASE("VU core: run_to_mbit stops after the M-bit pair, or at the program end") {
+    constexpr u32 MB = 1u << 29;
+    Fix f;
+    f.p0(0, NOPU, IADDIU(1, 0, 1));
+    f.p0(1, NOPU | MB, IADDIU(2, 0, 2));
+    f.p0(2, NOPU, IADDIU(3, 0, 3));
+    f.p0(3, NOPU | EB, IADDIU(4, 0, 4));
+    f.p0(4, NOPU);
+    f.vu0.start(0);
+    CHECK(f.vu0.run_to_mbit());
+    CHECK(f.vu0.busy());
+    CHECK(f.r0.vi[2] == 2);  // the M-bit pair executed
+    CHECK(f.r0.vi[3] == 0);  // nothing after it
+    CHECK(f.vu0.run_to_mbit());  // no further M bit: runs to the end
+    CHECK_FALSE(f.vu0.busy());
+    CHECK(f.r0.vi[4] == 4);
 }

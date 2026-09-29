@@ -25,7 +25,9 @@
 //     delay slot) executes; VPU_STAT running clears, TPC = pc of the pair
 //     after the slot, the pipeline drains (pending Q/P/flags land), the end
 //     hook fires.
-//   - M bit (29, VU0): ignored (it only allows VCALLMS interlock timing).
+//   - M bit (29, VU0): no effect on the program itself; it releases an EE
+//     QMTC2.I / CTC2.I waiting on the running program (run_to_mbit,
+//     ee_cop2.cpp).
 //   - D bit (28) / T bit (27): stop like E (D/T stop reported in VPU_STAT
 //     bits 1/2) and raise INTC VU0/VU1 when FBRST DE/TE for that unit is
 //     set; with the enable clear they are ignored.
@@ -62,11 +64,20 @@
 // the top of vu.cpp.
 //
 // XGKICK (VU1): `vi*16` (wrapping at 16 KB) is the start of a GIF packet
-// chain in VU1 data memory. The core walks tags until EOP and pushes the
-// quadwords to Gif::push(1, ...). A refused or partial push leaves the kick
-// pending (resumed by `gif_path_free()` or the next pair); a second XGKICK
-// while one is pending stalls the VU until the first completes. A walk
-// longer than the whole data memory is cut (counted).
+// chain in VU1 data memory. The transfer runs concurrently with the unit
+// (ps2tek "XGKICK Pipeline") and PATH1 has no buffer (ps2tek "GIF PATH3
+// Masking"), so the GIF reads each quadword from VU1 memory when it moves:
+// one quadword every kPath1CyclesPerQw cycles from the cycle after the
+// XGKICK pair, walking tags until EOP and pushing to Gif::push(1, ...). A
+// store the program makes before the transfer reaches an address is seen
+// (M8 lane L4: Ratchet & Clank's VU1 writes the list's last GIFtag, EOP,
+// in the delay slot of `XGKICK` + E bit). A refused or partial push leaves
+// the kick pending (resumed by `gif_path_free()`, the next pair or run_to)
+// and the transfer resumes from the retry time. A second XGKICK while one
+// is pending stalls the VU until the first completes. A kick still moving
+// when its program has ended continues in run_to(); when it completes then,
+// the end hook fires again so a VIF1 MSCALF/FLUSH waiting on PATH1 re-checks.
+// A walk longer than the whole data memory is cut (counted).
 //
 // VU0 register window (ps2tek): VU0 lower LQ/SQ/ILW/ISW addresses
 // 0x4000..0x43FF (quadword 0x400..0x43F) access VU1's VF00-31 (0x400..
@@ -97,6 +108,9 @@ inline constexpr unsigned kFlagLatency = 4;  ///< MAC/status/clip write -> visib
 inline constexpr unsigned kDivLatency = 7;   ///< DIV -> Q (ps2tek; fdivdelay pins it)
 inline constexpr unsigned kSqrtLatency = 7;
 inline constexpr unsigned kRsqrtLatency = 13;
+/// PATH1 (XGKICK) transfer rate: EE cycles per quadword. TODO(verify): one
+/// 128-bit GIF transfer per bus cycle (bus = EE / 2) is assumed.
+inline constexpr unsigned kPath1CyclesPerQw = 2;
 
 /// VPU_STAT bits for one unit (VU1's are these shifted left by 8).
 namespace vpu {
@@ -131,7 +145,9 @@ public:
 
     void set_peer(Vu* vu1) { peer_ = vu1; }
     /// Called when a program ends (E bit, D/T stop, force break), after the
-    /// pipeline drained. Machine routes it to the VIF (clear VEW, kick DMAC).
+    /// pipeline drained, and again when an XGKICK transfer completes after
+    /// its program ended. Machine routes it to the VIF (re-check VEW/VGW,
+    /// kick DMAC).
     void set_end_hook(void* self, void (*fn)(void* self, unsigned n)) {
         end_self_ = self;
         end_fn_ = fn;
@@ -163,6 +179,12 @@ public:
     /// cap trips). For the COP2 interlock and tests. Returns !busy().
     bool run_to_idle(u64 max_pairs = kRunToIdleCap);
     static constexpr u64 kRunToIdleCap = 1u << 24;
+    /// Run until a pair with the M bit (upper bit 29) has executed or the
+    /// program ends, at most `max_pairs` pairs (counted when the cap
+    /// trips): the QMTC2.I / CTC2.I interlock (ps2tek "VU Instruction
+    /// Format": the M bit ends the interlock on a single QMTC2.I/CTC2.I).
+    /// Returns true if the wait ended.
+    bool run_to_mbit(u64 max_pairs = kRunToIdleCap);
 
     Cycles clock() const { return clock_; }
     void set_clock(Cycles t) { clock_ = t; }
@@ -212,15 +234,23 @@ public:
     u64 pairs() const { return pairs_; }
     u64 xgkicks() const { return xgkicks_; }
 
-    void serialize(Stream& s);  ///< "VU0S" / "VU1S" v2 (pipeline + run state; not VuRegs)
+    void serialize(Stream& s);  ///< "VU0S" / "VU1S" v3 (pipeline + run state; not VuRegs)
 
 private:
     /// Execute one pair at pc_ (including stalls), advancing clock_.
     void step();
     void end_program(u32 stop_bits);
     void drain_pipeline();
-    void xgkick_start(u32 qaddr);
-    void xgkick_continue();
+    /// Start a PATH1 transfer at `qaddr`; its first quadword moves at `at`.
+    void xgkick_start(u32 qaddr, Cycles at);
+    /// Move the pending transfer's quadwords due by `now` (as far as the GIF
+    /// accepts). Returns the time the transfer that completed in this call
+    /// ended (after its last quadword), or -1 if none did.
+    Cycles xgkick_continue(Cycles now);
+    /// A stalled second XGKICK: move the first transfer up to `limit`; if it
+    /// completed, the unit resumes at its end (clock_) and the second one
+    /// starts. False while it is still pending.
+    bool resolve_kick_stall(Cycles limit);
     // Lane V helpers.
     u32 pc_mask() const { return micro_size() / 8u - 1u; }
     /// Land a pending Q (and P when ready or `force_p`); true if status changed.
@@ -275,6 +305,8 @@ public:
         u32 qaddr = 0;        ///< next quadword to push
         u32 qw_left = 0;      ///< data quadwords left in the current tag (0 = tag next)
         bool eop = false;     ///< the current tag has EOP
+        Cycles at = 0;        ///< clock at which the next quadword moves
+        bool refused = false; ///< the GIF refused the last push: resume from the retry time
         u32 walked = 0;       ///< quadwords walked (cap)
     } kick_{};
     bool kick_stall_ = false;  ///< a second XGKICK waits for kick_

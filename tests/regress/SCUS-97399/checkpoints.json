@@ -3,8 +3,8 @@
   "mc1": "fresh",
   "checkpoints": [
     { "frame": 120, "crc": "d4bf3be3", "note": "Sony Computer Entertainment America presents card" },
-    { "frame": 600, "crc": "f076dca2", "tier": "T1", "note": "title screen: GOD OF WAR logo over the dark animated fire background, New Game, (X) = Select" },
-    { "frame": 5370, "crc": "edd0f307", "tier": "T2", "note": "in game, player control: Kratos on the ship deck with the HUD (health bar, blades), undead soldiers ahead; stick still centred" },
-    { "frame": 5490, "crc": "32e15f44", "tier": "T2", "note": "after 90 frames of left stick: Kratos has run left to the ship's rail and the camera has panned with him" }
+    { "frame": 600, "crc": "bc64c9ef", "tier": "T1", "note": "title screen: GOD OF WAR logo over the dark animated fire background, New Game, (X) = Select" },
+    { "frame": 5370, "crc": "03918e88", "tier": "T2", "note": "in game, player control: Kratos on the ship deck with the HUD (health bar, blades), three undead soldiers ahead to the left; stick still centred" },
+    { "frame": 5490, "crc": "2067656b", "tier": "T2", "note": "after 90 frames of left stick: Kratos has run left to the ship's rail and the camera has panned with him, two soldiers on the right" }
   ]
 }

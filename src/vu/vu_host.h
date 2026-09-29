@@ -14,6 +14,7 @@ public:
     void sync(Cycles now) override;
     bool vu0_busy() const override { return vu0_.busy(); }
     void vu0_wait() override;
+    void vu0_wait_mbit() override;
     void vu0_start(u32 pc) override;
     void vu1_start(u32 pc) override;
     void write_fbrst(u32 v) override;

@@ -1,0 +1,16 @@
+# Grand Theft Auto III (SLUS-20062), M8 lanes K2 / L4: fresh memory card.
+# Start and Cross skip the intro credits and start a new game (no menu frame
+# is left on screen), the load screens and the opening cutscene play, and
+# the game begins on the Callahan Bridge at ~3900; the left stick held up
+# 4100-4220 walks Claude forward.
+# Grammar: common/input.h.
+2300 0 start
+2320 0 none
+2600 0 cross
+2620 0 none
+2900 0 start
+2920 0 none
+3200 0 cross
+3220 0 none
+4100 0 ly=0
+4220 0 none

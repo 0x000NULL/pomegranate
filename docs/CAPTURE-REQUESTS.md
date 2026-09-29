@@ -39,3 +39,6 @@ files), then cite them at the marker.
 | 29 | Download a region whose size is not a multiple of 16 bytes and dump the last quadword the DMA writes. | download padding (DECISIONS #80e) |
 | 30 | Measure the cycles between a CHCR.STR write and the channel's first memory read. | DMA start latency (DECISIONS #80a) |
 | 31 | During a GS local->host download (TRXDIR 1, BUSDIR=1, VIF1 STAT.FDR=1), read VIF1 STAT.FQC and a few `lq` from 0x10005000 before and after a partial ch1 DIR=0 DMA; also whether VIF1 FBRST.RST or GIF CTRL.RST clears MSKPATH3. | VIF1 FIFO PIO download (DECISIONS #81) |
+| 32 | Start a VU0 micro program that loops on vf1, then from the EE issue LQC2 vf1 / SQC2 vf2 and a plain CTC2 vi1 while it runs, and report whether the LQC2 completes before the program ends. | LQC2/SQC2 do not interlock with a running VU0 (DECISIONS #82a) |
+| 33 | Time a 64-quadword XGKICK from the kick to GIF_STAT.APATH leaving PATH1, and store over the list's last quadword in the XGKICK delay slot to see whether the GIF reads the new value. | PATH1 rate and read-on-move (DECISIONS #82b) |
+| 34 | In an INTC handler registered with gp = X, read $gp on entry after interrupting code whose gp is Y. | handler gp (DECISIONS #82d) |

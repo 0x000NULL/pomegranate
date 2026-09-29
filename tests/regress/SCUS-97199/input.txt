@@ -1,0 +1,6 @@
+# Ratchet & Clank (SCUS-97199), M8 lane L4: no memory card; Cross past the
+# no-card notice, then the SCEA / Insomniac cards, the starfield intro and the
+# title (PRESS START), after which the attract demo runs.
+# Grammar: common/input.h.
+700 0 cross
+706 0 none

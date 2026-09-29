@@ -20,6 +20,9 @@ public:
     virtual bool vu0_busy() const = 0;
     /// The COP2 interlock: run VU0 until its program ends (bounded, counted).
     virtual void vu0_wait() = 0;
+    /// The QMTC2.I / CTC2.I interlock: run VU0 until it executes a pair with
+    /// the M bit or its program ends (bounded, counted).
+    virtual void vu0_wait_mbit() = 0;
     /// VCALLMS / VCALLMSR: start VU0 at instruction-pair index `pc`.
     virtual void vu0_start(u32 pc) = 0;
     /// CTC2 CMSAR1: start VU1 at instruction-pair index `pc`.

@@ -9,6 +9,8 @@ void VuHost::sync(Cycles now) {
 
 void VuHost::vu0_wait() { vu0_.run_to_idle(); }
 
+void VuHost::vu0_wait_mbit() { vu0_.run_to_mbit(); }
+
 void VuHost::vu0_start(u32 pc) { vu0_.start(pc); }
 
 void VuHost::vu1_start(u32 pc) {

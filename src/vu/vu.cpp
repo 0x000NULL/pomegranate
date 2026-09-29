@@ -64,9 +64,14 @@
 //   - D/T bits with FBRST DE/TE set: stop like E (after the slot), VPU_STAT
 //     DSTOP/TSTOP, INTC VU0/VU1 raised at the end; with the enable clear
 //     the bit is ignored.
-//   - XGKICK starts a PATH1 transfer that proceeds concurrently (pushed at
-//     once as far as the GIF accepts, the rest retried at every pair, at
-//     every run_to and on gif_path_free). A second XGKICK while one is
+//   - XGKICK starts a PATH1 transfer that proceeds concurrently: the first
+//     quadword moves on the cycle after the XGKICK pair, then one every
+//     kPath1CyclesPerQw cycles (TODO(verify) rate), each read from VU1
+//     memory when it moves, so a later store to a quadword the GIF has not
+//     reached yet is transferred (Ratchet & Clank writes the chain's EOP tag
+//     in the E-bit delay slot after XGKICK). Due quadwords move at every
+//     pair, at run_to (also after the program ended) and on gif_path_free;
+//     a refused push resumes from its retry time. A second XGKICK while one is
 //     pending executes its pair and then stalls the unit until the first
 //     transfer completes (ps2tek: "the instruction after the second XGKICK
 //     will stall"); the second transfer then starts.
@@ -93,6 +98,13 @@ namespace GT = ::ps2::ee::giftag;
 
 constexpr u32 kUpperI = 1u << 31;
 constexpr u32 kUpperE = 1u << 30;
+constexpr u32 kUpperM = 1u << 29;
+
+/// "No time limit" for a transfer the unit waits on outside run_to (the EE
+/// interlock, a VU1 start waiting for the running program): far enough that
+/// every quadword is due, small enough that the rate arithmetic cannot
+/// overflow.
+constexpr Cycles kFarFuture = Cycles{1} << 60;
 constexpr u32 kUpperD = 1u << 28;
 constexpr u32 kUpperT = 1u << 27;
 
@@ -227,18 +239,24 @@ void Vu::write_fbrst(u32 bits) {
 }
 
 void Vu::run_to(Cycles t) {
-    if (kick_.active) xgkick_continue();
     while (running_ && clock_ < t) {
-        if (kick_stall_) {
-            xgkick_continue();
-            if (kick_stall_) {
-                clock_ = t;  // waiting for PATH1
-                break;
-            }
+        if (kick_stall_ && !resolve_kick_stall(t)) {
+            clock_ = t;  // waiting for PATH1
+            break;
         }
         step();
     }
+    // An idle unit's transfer keeps moving up to t; a running one's is up to
+    // date with its clock (step()).
+    if (kick_.active) xgkick_continue(running_ ? clock_ : std::max(clock_, t));
     if (!running_ && clock_ < t) clock_ = t;
+}
+
+bool Vu::resolve_kick_stall(Cycles limit) {
+    const Cycles end = xgkick_continue(limit);
+    if (kick_stall_) return false;
+    clock_ = std::max(clock_, end);
+    return true;
 }
 
 bool Vu::run_to_idle(u64 max_pairs) {
@@ -248,17 +266,34 @@ bool Vu::run_to_idle(u64 max_pairs) {
             VU_COUNT("run_to_idle cap reached");
             break;
         }
-        if (kick_stall_) {
-            xgkick_continue();
-            if (kick_stall_) {
-                VU_COUNT("run_to_idle blocked on XGKICK");
-                break;
-            }
+        if (kick_stall_ && !resolve_kick_stall(clock_ + kFarFuture)) {
+            VU_COUNT("run_to_idle blocked on XGKICK");
+            break;
         }
         step();
         ++n;
     }
     return !running_;
+}
+
+bool Vu::run_to_mbit(u64 max_pairs) {
+    u64 n = 0;
+    while (running_) {
+        if (n >= max_pairs) {
+            VU_COUNT("run_to_mbit cap reached");
+            return false;
+        }
+        if (kick_stall_ && !resolve_kick_stall(clock_ + kFarFuture)) {
+            VU_COUNT("run_to_mbit blocked on XGKICK");
+            return false;
+        }
+        u32 upper;
+        std::memcpy(&upper, micro_ + (pc_ & pc_mask()) * 8u + 4u, 4);
+        step();
+        ++n;
+        if (upper & kUpperM) return true;
+    }
+    return true;
 }
 
 // --- pipeline ----------------------------------------------------------------------
@@ -295,7 +330,7 @@ u32 Vu::q_visible() const { return (q_.active && clock_ >= q_.ready) ? q_.value 
 u32 Vu::p_visible() const { return (p_.active && clock_ >= p_.ready) ? p_.value : r_.p; }
 
 void Vu::step() {
-    if (kick_.active) xgkick_continue();
+    if (kick_.active) xgkick_continue(clock_);
     pc_ &= pc_mask();
     u32 lower, upper;
     std::memcpy(&lower, micro_ + pc_ * 8u, 4);
@@ -392,12 +427,12 @@ void Vu::step() {
         if (!gif_) {
             VU_COUNT("XGKICK on VU0");
         } else {
-            if (kick_.active) xgkick_continue();
+            if (kick_.active) xgkick_continue(clock_);
             if (kick_.active) {
                 kick_stall_ = true;
                 kick_stall_qaddr_ = lo.xgkick_qaddr;
             } else {
-                xgkick_start(lo.xgkick_qaddr);
+                xgkick_start(lo.xgkick_qaddr, clock_);  // clock_: the cycle after the XGKICK pair
             }
         }
     }
@@ -435,17 +470,24 @@ void Vu::drain_pipeline() {
 
 // --- XGKICK -------------------------------------------------------------------------
 
-void Vu::xgkick_start(u32 qaddr) {
+void Vu::xgkick_start(u32 qaddr, Cycles at) {
     kick_ = Kick{};
     kick_.active = true;
     kick_.qaddr = qaddr & (data_size() / 16u - 1u);
+    kick_.at = at;
     ++xgkicks_;
-    xgkick_continue();
+    xgkick_continue(at);
 }
 
-void Vu::xgkick_continue() {
-    if (!kick_.active || in_kick_ || !gif_) return;
+Cycles Vu::xgkick_continue(Cycles now) {
+    if (!kick_.active || in_kick_ || !gif_) return -1;
     in_kick_ = true;
+    // Refused last time: the path was blocked, so the transfer resumes from
+    // this retry, not from where it would have been.
+    if (kick_.refused) {
+        kick_.at = std::max(kick_.at, now);
+        kick_.refused = false;
+    }
     const u32 nq = data_size() / 16u;
     bool done = false;
     for (;;) {
@@ -459,6 +501,7 @@ void Vu::xgkick_continue() {
                 done = true;
                 break;
             }
+            if (kick_.at > now) break;  // the next GIFtag is read when it moves
             u64 tag_lo;
             std::memcpy(&tag_lo, data_ + kick_.qaddr * 16u, 8);
             if (g_log.enabled(LogCh::vu)) {
@@ -476,23 +519,36 @@ void Vu::xgkick_continue() {
             }
             kick_.qw_left = total;
         }
-        const u32 n = std::min(kick_.qw_left, nq - kick_.qaddr);
+        if (kick_.at > now) break;
+        // Quadwords due by `now`: one every kPath1CyclesPerQw from kick_.at.
+        const u64 due = static_cast<u64>(now - kick_.at) / kPath1CyclesPerQw + 1u;
+        const u32 n = static_cast<u32>(std::min<u64>(due, std::min(kick_.qw_left, nq - kick_.qaddr)));
         const u128* src = reinterpret_cast<const u128*>(data_ + kick_.qaddr * 16u);
         const u32 acc = static_cast<u32>(std::min<size_t>(gif_->push(1, std::span<const u128>(src, n)), n));
         kick_.qaddr = (kick_.qaddr + acc) & (nq - 1u);
         kick_.qw_left -= acc;
         kick_.walked += acc;
-        if (acc < n) break;  // refused / partial: retried later
+        kick_.at += static_cast<Cycles>(acc) * kPath1CyclesPerQw;
+        if (acc < n) {  // refused / partial: retried later
+            kick_.refused = true;
+            break;
+        }
     }
+    const Cycles end = done ? kick_.at : -1;
     if (done) kick_ = Kick{};
     in_kick_ = false;
     if (done && kick_stall_) {
         kick_stall_ = false;
-        xgkick_start(kick_stall_qaddr_);
+        xgkick_start(kick_stall_qaddr_, end);
+    } else if (done && !running_ && end_fn_) {
+        // The program ended before its transfer: a VIF1 MSCALF/FLUSH/FLUSHA
+        // waiting on PATH1 may go on now.
+        end_fn_(end_self_, n_);
     }
+    return end;
 }
 
-void Vu::gif_path_free() { xgkick_continue(); }
+void Vu::gif_path_free() { xgkick_continue(clock_); }
 
 // --- data memory and the VU0 -> VU1 register window ------------------------------
 
@@ -570,7 +626,7 @@ void Vu::store_q(u32 qaddr, const u128& v, unsigned dest) {
 // --- save state ------------------------------------------------------------------------
 
 void Vu::serialize(Stream& s) {
-    if (!s.section_begin(n_ ? "VU1S" : "VU0S", 2)) return;
+    if (!s.section_begin(n_ ? "VU1S" : "VU0S", 3)) return;
     s.value(running_);
     s.value(pc_);
     s.value(next_pc_);
@@ -600,6 +656,8 @@ void Vu::serialize(Stream& s) {
     s.value(kick_.qw_left);
     s.value(kick_.eop);
     s.value(kick_.walked);
+    s.value(kick_.at);       // v3 (M8): PATH1 transfer rate
+    s.value(kick_.refused);
     s.value(kick_stall_);
     s.value(kick_stall_qaddr_);
     s.value(vif_top_);

@@ -35,11 +35,24 @@
 // start VU0 at pair index imm / CMSAR0; CTC2 CMSAR1 starts VU1 at the value
 // written; CTC2 FBRST goes to the host; CFC2 VPU_STAT reads it; BC2 tests
 // "VU0 busy". Every COP2 instruction first syncs the VUs to the EE clock
-// when VU0 is running. The interlock: the ".I" forms of QMFC2/QMTC2/CFC2/
-// CTC2, every V* macro operation, VCALLMS/VCALLMSR and LQC2/SQC2 wait for
-// VU0's program to end first (TODO(verify): the plain forms of the moves
-// do not wait on hardware only while the M bit allows it; modelled as
-// "never wait").
+// when VU0 is running. The interlock while VU0 runs a micro program
+// (wait_kind):
+//   - every V* macro operation and VCALLMS/VCALLMSR: wait for the program
+//     to end (the macro unit is VU0 itself);
+//   - QMFC2.I / CFC2.I: wait for the program to end;
+//   - QMTC2.I / CTC2.I: wait until VU0 executes a pair with the M bit, or
+//     the program ends (ps2tek "VU Instruction Format": the M bit "ends
+//     interlock on a single QMTC2.I/CTC2.I"). TODO(verify): an M bit that
+//     executed before the transfer issued does not release it (modelled:
+//     the wait starts at the transfer);
+//   - plain QMFC2/QMTC2/CFC2/CTC2, BC2 and LQC2/SQC2: no wait; they read
+//     or write the register file as it stands at the EE's clock
+//     (ps2autotests vu/test_runner polls CFC2 VPU_STAT while VU0 runs).
+//     LQC2/SQC2 (M8 lane L4): Ratchet & Clank (SCUS-97199) starts a VU0
+//     program that spins until vi1 == 0 while it reads vf1..vf8 as its
+//     input; the EE fills those with LQC2 and then clears vi1 with a plain
+//     CTC2, so an LQC2 that waited for the program to end could never
+//     complete on the console. TODO(verify): no ps2tek/ps2sdk text.
 //
 // VU0 data memory is host-mapped at 0x11004000 (4 KB): VLQI/VSQI/VLQD/
 // VSQD/VILWR/VISWR go through the EE bus at 0x11004000 + ((vi * 16) & 0xFFF).
@@ -87,13 +100,37 @@ u32 ctrl_read(const vu::VuRegs& r, unsigned n) {
     }
 }
 
-/// Catch the VUs up to the EE clock; `wait` also runs VU0 to the end of its
-/// program (the interlock).
-void vu_sync(EeCore& c, bool wait) {
+/// What a COP2-side instruction waits for while VU0 runs a micro program.
+enum class Wait : u8 { None, End, MBit };
+
+/// The interlock rules (file comment): V* macro operations (VCALLMS/
+/// VCALLMSR included) and QMFC2.I / CFC2.I wait for the program to end;
+/// QMTC2.I / CTC2.I until an M-bit pair or the end; the plain moves, BC2
+/// and LQC2/SQC2 do not wait.
+Wait wait_kind(u32 w) {
+    if (mips::op(w) != opc::COP2) return Wait::None;  // LQC2 / SQC2
+    const u32 rs = mips::rs(w);
+    if (rs >= opc::cop2::SPECIAL_MIN) return Wait::End;
+    if ((w & opc::cop2::INTERLOCK) == 0) return Wait::None;
+    switch (rs) {
+        case opc::cop2::QMFC2:
+        case opc::cop2::CFC2: return Wait::End;
+        case opc::cop2::QMTC2:
+        case opc::cop2::CTC2: return Wait::MBit;
+        default: return Wait::None;  // BC2 (its low bit is the offset), reserved
+    }
+}
+
+/// Catch the VUs up to the EE clock, then apply the interlock `k`.
+void vu_sync(EeCore& c, Wait k) {
     Cop2Host* h = c.cop2;
     if (!h || !h->vu0_busy()) return;
     h->sync(c.s.cycles);
-    if (wait && h->vu0_busy()) h->vu0_wait();
+    if (!h->vu0_busy()) return;
+    if (k == Wait::End)
+        h->vu0_wait();
+    else if (k == Wait::MBit)
+        h->vu0_wait_mbit();
 }
 
 void ctrl_write(vu::VuRegs& r, unsigned n, u32 v) {
@@ -629,27 +666,22 @@ OpFn cop2_nosync_fn(u32 w) {
 }
 
 u32 cop2_sync(EeCore& c, u32 w) {
-    const u32 op = mips::op(w);
-    const bool wait = op == opc::LQC2 || op == opc::SQC2 || mips::rs(w) >= opc::cop2::SPECIAL_MIN ||
-                      (w & opc::cop2::INTERLOCK) != 0;
-    vu_sync(c, wait);
+    vu_sync(c, wait_kind(w));
     return (c.cop2 == nullptr || !c.cop2->vu0_busy()) ? 1u : 0u;
 }
 
 void exec_cop2(EeCore& c, u32 w) {
     namespace k = opc::cop2;
     const u32 rs = mips::rs(w);
-    if (rs >= k::SPECIAL_MIN) {
-        vu_sync(c, true);
-        exec_macro(c, w);
-        return;
-    }
     if (rs == k::BC2) {
         exec_bc2(c, w);
         return;
     }
-    vu_sync(c, (w & k::INTERLOCK) != 0);
-    exec_move(c, w);
+    vu_sync(c, wait_kind(w));
+    if (rs >= k::SPECIAL_MIN)
+        exec_macro(c, w);
+    else
+        exec_move(c, w);
 }
 
 namespace {
@@ -673,7 +705,7 @@ void lqc2_sqc2_body(EeCore& c, u32 w, bool store) {
 void lqc2_sqc2_nosync(EeCore& c, u32 w) { lqc2_sqc2_body(c, w, mips::op(w) == opc::SQC2); }
 
 void exec_lqc2_sqc2(EeCore& c, u32 w, bool store) {
-    vu_sync(c, true);  // cannot change the GPR the address comes from
+    vu_sync(c, Wait::None);  // no interlock: VU0 keeps running (file comment)
     lqc2_sqc2_body(c, w, store);
 }
 

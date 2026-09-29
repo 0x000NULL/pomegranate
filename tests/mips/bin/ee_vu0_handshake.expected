@@ -1,0 +1,7 @@
+plain cfc2 after vcallms: vi05 0000
+qmtc2.i: vi05 0055 vi07 0000 running 1
+lqc2: vi07 small 1 running 1
+vnop: running 0
+mem20 11111111 22222222 33333333 44444444
+mem21 55555555 66666666 77777777 88888888
+vu0_handshake: done

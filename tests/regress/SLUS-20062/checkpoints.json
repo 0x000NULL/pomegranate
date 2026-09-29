@@ -2,6 +2,11 @@
   "image": "Grand Theft Auto III .chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 1800, "crc": "b5114d3d", "note": "intro title card: grand theft auto III logo on black (not a menu; skipping the intro loads the game and hits an EE address error at ~3000, lane K2 report)" }
+    { "frame": 1800, "crc": "b5114d3d", "note": "intro title card: grand theft auto III logo on black (not a menu; Start and Cross skip the credits and start a new game without a menu frame on screen)" },
+    { "frame": 3000, "crc": "14f0f01c", "note": "load screen art: man in a grey suit holding a card" },
+    { "frame": 3500, "crc": "d098c323", "note": "opening cutscene on the bridge at night, Give Me Liberty title and subtitle" },
+    { "frame": 4000, "crc": "fba440dd", "note": "in game: Claude on the Callahan Bridge next to the car, HUD with clock, money, health, radar, enter-vehicle help text" },
+    { "frame": 4090, "crc": "7a2ca417", "tier": "T2", "note": "in game on the Callahan Bridge, before the stick input: car to the right of Claude" },
+    { "frame": 4260, "crc": "48de4c81", "tier": "T2", "note": "after the left stick held up 4100-4220: Claude walked forward, the camera followed and the car is out of frame; clock 04:15" }
   ]
 }

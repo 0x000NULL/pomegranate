@@ -150,6 +150,7 @@ public:
         u32 cause = 0;
         u32 fn = 0;
         u32 arg = 0;
+        u32 gp = 0;          // the registering caller's $gp, loaded before each call (hle_calls.cpp)
         u16 next = kNoLink;  // next handler in this cause's chain
         u8 has_arg = 0;      // AddIntcHandler2 form: handler(cause, arg, addr)
         u8 enabled = 1;
@@ -340,11 +341,12 @@ private:
 
     // --- lane C --- (hle_calls.cpp)
     /// Enter chain handler `id` of `table` inside the top frame: a0 = cause
-    /// (+ a1 = arg, a2 = 0 for the AddIntcHandler2 form), ra = the
-    /// kHandlerReturn slot, redirect to fn.
+    /// (+ a1 = arg, a2 = 0 for the AddIntcHandler2 form), gp = the gp it was
+    /// registered with, ra = the kHandlerReturn slot, redirect to fn.
     void enter_handler(EeCore& core, const Handler& h, u32 cause, Site site);
     /// Allocate + link a handler (next: -1 append, 0 prepend, id = before id).
-    s32 add_handler(Handler* table, u16* heads, unsigned ncauses, u32 cause, u32 fn, s32 next, u32 arg, bool has_arg);
+    s32 add_handler(Handler* table, u16* heads, unsigned ncauses, u32 cause, u32 fn, s32 next, u32 arg, bool has_arg,
+                    u32 gp);
     /// Unlink + free handler `id` of `cause`; open frames of `chain_kind`
     /// whose cursor is `id` are re-pointed at its predecessor.
     s32 remove_handler(Handler* table, u16* heads, unsigned ncauses, u32 cause, u32 id, FrameKind chain_kind);

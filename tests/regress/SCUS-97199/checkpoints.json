@@ -1,0 +1,9 @@
+{
+  "image": "Ratchet & Clank.chd",
+  "checkpoints": [
+    { "frame": 600, "crc": "f1b5e6ba", "note": "no memory card notice: 'Ratchet & Clank requires 350 KB of free space ... Press any button to continue'" },
+    { "frame": 1300, "crc": "9dcbdbb4", "note": "starfield intro: planet with a comet trail" },
+    { "frame": 2500, "crc": "9916cf4b", "tier": "T1", "note": "title: Ratchet and Clank logo over the fly-through background, PRESS START" },
+    { "frame": 3600, "crc": "8867caf0", "note": "attract demo: Ratchet fighting robots in a city street, bolt counter 17/20" }
+  ]
+}
