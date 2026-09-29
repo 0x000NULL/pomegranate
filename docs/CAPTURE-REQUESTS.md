@@ -38,3 +38,4 @@ files), then cite them at the marker.
 | 28 | Draw a sprite with TEST.ZTE=0 and ZBUF.ZMSK=0 over a known Z buffer and report whether Z changed. | ZTE=0 disables Z write (DECISIONS #80g) |
 | 29 | Download a region whose size is not a multiple of 16 bytes and dump the last quadword the DMA writes. | download padding (DECISIONS #80e) |
 | 30 | Measure the cycles between a CHCR.STR write and the channel's first memory read. | DMA start latency (DECISIONS #80a) |
+| 31 | During a GS local->host download (TRXDIR 1, BUSDIR=1, VIF1 STAT.FDR=1), read VIF1 STAT.FQC and a few `lq` from 0x10005000 before and after a partial ch1 DIR=0 DMA; also whether VIF1 FBRST.RST or GIF CTRL.RST clears MSKPATH3. | VIF1 FIFO PIO download (DECISIONS #81) |

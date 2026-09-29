@@ -112,6 +112,9 @@ public:
     u32 fifo_count() const { return fifo_n_; }
     /// M8: local->host data (see the file comment); returns the quadwords filled.
     size_t read_fifo(std::span<u128> out);
+    /// M8 (lane L1): quadwords read_fifo can still yield (0 with BUSDIR.DIR
+    /// clear); VIF1 STAT.FQC in the local->host direction.
+    u64 read_fifo_left() const;
 
     /// VIF1 MSKPATH3.
     void set_path3_vif_mask(bool masked);

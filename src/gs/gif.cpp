@@ -102,6 +102,8 @@ size_t Gif::read_fifo(std::span<u128> out) {
     return n;
 }
 
+u64 Gif::read_fifo_left() const { return gs_.bus_to_host() ? (gs_.download_left() + 15) / 16 : 0; }
+
 // --- M5: deferred "path free" notifications -----------------------------------
 //
 // A notification only says "you may retry now": the hook's push() can still

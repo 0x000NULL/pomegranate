@@ -103,6 +103,8 @@ public:
     /// is complete).
     size_t image_read(std::span<u8> out);
     bool download_active() const { return trx_.dir == 1 && (trx_.active || trx_.carry_n != 0); }
+    /// M8 (lane L1): bytes of the download image_read has still to hand out.
+    u64 download_left() const { return download_active() ? GsMemory::trx_left(trx_) : 0; }
     /// BUSDIR.DIR: the host bus runs local->host.
     bool bus_to_host() const;
 

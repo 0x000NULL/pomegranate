@@ -25,3 +25,26 @@
 2806 0 none
 2830 0 cross
 2836 0 none
+# M8 lane L1 (after the VIF1 FIFO download fix): the waking cutscene plays on
+# through the Twilight Town title card into the Usual Spot scene. Start pauses
+# it, Down moves to Skip Scene, Cross skips to the first free-roam moment
+# (tutorial: 'Move the left analog stick to make Roxas run').
+7200 0 start
+7206 0 none
+7240 0 down
+7246 0 none
+7280 0 cross
+7286 0 none
+# The tutorial messages are modal: Cross closes 'Move the left analog
+# stick...', then 'Approach the Armor Shop.', then 'If you can't remember what
+# to do next...'.
+8400 0 cross
+8406 0 none
+8580 0 cross
+8586 0 none
+8640 0 cross
+8646 0 none
+# T2: left stick fully up - Roxas runs away from the camera toward the Armor
+# Shop and the camera follows.
+8700 0 ly=0
+8840 0 none

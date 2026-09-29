@@ -595,6 +595,43 @@ TEST_CASE("VIF: a GS local->host download reaches RAM through VIF1 and DMAC chan
     CHECK(two[0].w[3] == 0u);
 }
 
+TEST_CASE("VIF: a GS local->host download read by PIO: STAT.FQC counts it (FDR set), FIFO loads return it") {
+    Fix f;
+    namespace GR = ::ps2::ee::gs::reg;
+    auto fqc = [&] { return (f.r1(VR::STAT) & VR::stat::FQC_MASK) >> VR::stat::FQC_SHIFT; };
+    auto pio = [&] {
+        u128 q{};
+        f.vif1.read128(VR::VIF1_FIFO, q);
+        return q;
+    };
+    for (u32 y = 0; y < 4; ++y)
+        for (u32 x = 0; x < 24; ++x) f.gsm.write(0, 0x100, 1, x, y, 0xB0000000u | (y << 8) | x);
+    // 20x4 CT32 at (0, 0): 80 pixels = 20 quadwords.
+    f.gs.write_reg(GR::BITBLTBUF, 0x100u | (u64{1} << 16));
+    f.gs.write_reg(GR::TRXPOS, 0);
+    f.gs.write_reg(GR::TRXREG, 20u | (u64{4} << 32));
+    f.gs.write_reg(GR::TRXDIR, 1);
+    CHECK(f.gs.download_active());
+    CHECK(fqc() == 0u);  // FDR and BUSDIR clear
+    f.gs.write(::ps2::ee::gs::BUSDIR, 8, 1);
+    CHECK(fqc() == 0u);  // FDR still clear: the FIFO runs memory -> VIF
+    CHECK(pio().w[0] == 0u);
+    f.w1(VR::STAT, VR::stat::FDR);
+    CHECK(fqc() == 16u);  // 20 left, the FIFO holds 16
+    for (u32 i = 0; i < 20; ++i) {
+        CAPTURE(i);
+        CHECK(fqc() == std::min(16u, 20u - i));
+        const u128 q = pio();
+        for (u32 k = 0; k < 4; ++k) {
+            const u32 px = i * 4 + k;
+            CHECK(q.w[k] == (0xB0000000u | ((px / 20) << 8) | (px % 20)));
+        }
+    }
+    CHECK(fqc() == 0u);
+    CHECK(!f.gs.download_active());
+    CHECK(pio().w[0] == 0u);  // nothing left: zero
+}
+
 TEST_CASE("VIF: save/load mid-command continues the stream") {
     Fix f;
     CHECK(f.feed(f.vif1, {vc(VR::cmd::STCYCL, 0, 0x0102), vc(VR::cmd::STROW), 10, 11}) == 1);

@@ -681,7 +681,7 @@ u32 Vif::read32(u32 addr) {
         case V::STAT:
             // M8: FIFO occupancy, except in an FBRST-cleared stall (intstall).
             if (is_stalled(stat_, err_)) return stat_;
-            return stat_ | ((fifo_n_ << V::stat::FQC_SHIFT) & V::stat::FQC_MASK);
+            return stat_ | ((fifo_count() << V::stat::FQC_SHIFT) & V::stat::FQC_MASK);
         case V::ERR: return err_;
         case V::MARK: return mark_;
         case V::CYCLE: return cycle_;
@@ -764,6 +764,22 @@ void Vif::write128(u32 addr, const u128& v) {
         return;
     }
     IoDevice::write128(addr, v);
+}
+
+u32 Vif::fifo_count() const {
+    // M8 (lane L1): VIF -> memory (FDR): what the GS download has left.
+    if (n_ && gif_ && (stat_ & V::stat::FDR) && fifo_n_ == 0)
+        return static_cast<u32>(std::min<u64>(gif_->read_fifo_left(), kFifoMax));
+    return fifo_n_;
+}
+
+void Vif::read128(u32 addr, u128& out) {
+    if (n_ && (addr & ~0xFu) == V::VIF1_FIFO) {
+        out = u128{};
+        if (gif_ && (stat_ & V::stat::FDR)) gif_->read_fifo(std::span<u128>(&out, 1));
+        return;
+    }
+    IoDevice::read128(addr, out);
 }
 
 void Vif::serialize(Stream& s) {

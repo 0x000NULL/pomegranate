@@ -48,6 +48,13 @@
 // by the EE around such a transfer (screenshot.c sets it before the DMA and
 // clears it after) and reads back; pull() does not depend on it
 // (TODO(verify) what a DIR = 0 DMA sees with FDR clear).
+// M8 (lane L1): the EE can also take the download by PIO. With STAT.FDR set
+// (VIF -> memory), STAT.FQC reads the quadwords the download has left, up to
+// the 16-quadword FIFO, and a 128-bit load from the VIF1 FIFO (0x10005000)
+// returns the next one (zero once nothing is left). Sony's store-image
+// routine (Kingdom Hearts II) moves the whole quadwords by DMA and then
+// polls FQC and reads the rest from the FIFO; it resets the GIF and VIF1
+// when FQC stays 0. TODO(verify): FQC during a DMA-driven download.
 #pragma once
 #include <span>
 
@@ -105,6 +112,7 @@ public:
     u32 read32(u32 addr) override;
     void write32(u32 addr, u32 value) override;
     void write128(u32 addr, const u128& v) override;
+    void read128(u32 addr, u128& out) override;
     const char* name() const override { return n_ ? "vif1" : "vif0"; }
 
     u32 stat() const { return stat_; }
@@ -143,6 +151,8 @@ private:
     // (VIS/VSS/VFS/ER1) holds the decoder; fifo_[0] is the partly decoded
     // one (its word position is in cmd_).
     static constexpr u32 kFifoMax = 16;
+    /// STAT.FQC (M8 lane L1: the download's quadwords with FDR set).
+    u32 fifo_count() const;
     u128 fifo_[kFifoMax]{};
     u32 fifo_n_ = 0;
     bool in_push_ = false;  ///< re-entrancy guard (transient, not saved)

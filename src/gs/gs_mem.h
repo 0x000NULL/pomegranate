@@ -235,6 +235,9 @@ public:
     size_t trx_write(Trx& t, std::span<const u8> data, bool store = true);
     /// Local->host: fills up to out.size() bytes, returns how many.
     size_t trx_read(Trx& t, std::span<u8> out) const;
+    /// M8: bytes of the local->host stream trx_read has still to hand out
+    /// (the pixels after the cursor in stream packing, plus a split pixel).
+    static u64 trx_left(const Trx& t);
     /// TRXDIR = 2: a local->local copy, done at once (TRXPOS.DIR order,
     /// source and destination formats from BITBLTBUF; mismatched formats
     /// copy raw values of the destination's width, TODO(verify)).

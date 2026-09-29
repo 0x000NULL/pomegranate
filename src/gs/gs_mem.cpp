@@ -405,6 +405,16 @@ size_t GsMemory::trx_read(Trx& t, std::span<u8> out) const {
     return o;
 }
 
+u64 GsMemory::trx_left(const Trx& t) {
+    u64 n = t.carry_n;
+    if (t.active && t.y < t.h) {
+        const u64 px = static_cast<u64>(t.h - t.y) * t.w - t.x;
+        const u32 nb = stream_bytes(t.psm);
+        n += nb == 0 ? (px + 1) / 2 : px * nb;  // T4: two pixels per byte
+    }
+    return n;
+}
+
 void GsMemory::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
     const u32 sp = f::bitblt_spsm(bitbltbuf), dp = f::bitblt_dpsm(bitbltbuf);
     const u32 w = f::trxreg_rrw(trxreg), h = f::trxreg_rrh(trxreg);
