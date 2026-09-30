@@ -260,6 +260,8 @@ int cmd_regress(int argc, char** argv) {
             only = argv[++i];
         } else if (a == "--jit") {
             base.jit = true;
+        } else if (a == "--no-vu-jit") {
+            base.vu_jit = false;
         } else if (a == "--gs-threads" && i + 1 < argc) {
             const long n = std::strtol(argv[++i], nullptr, 10);
             if (n < 0 || n > 64) usage = true;

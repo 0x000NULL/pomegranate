@@ -89,6 +89,7 @@
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
 #include "gs/gif.h"
+#include "vu/jit/vu_jit.h"
 #include "vu/vu_alu.h"
 #include "vu/vu_ops.h"
 #include "vu/vu_ops_decode.h"
@@ -173,23 +174,20 @@ void commit_lower(Vu& vu, const LowerOut& lo) {
     }
 }
 
-/// The fast lower classes' operations (Vu::Decoded::op).
-namespace FastOp {
-enum : u8 {
-    IADD, ISUB, IADDI, IAND, IOR, IADDIU, ISUBIU,              // Lo::IAlu
-    LQ, LQI, LQD, ILW, ILWR,                                   // Lo::LoadQ
-    SQ, SQI, SQD, ISW, ISWR,                                   // Lo::StoreQ
-    MOVE, MR32, MFIR, MTIR,                                    // Lo::MoveVf
-    FCEQ, FCSET, FCAND, FCOR, FSEQ, FSSET, FSAND, FSOR, FMEQ, FMAND, FMOR, FCGET,  // Lo::Flags
-    B, BAL, JR, JALR, IBEQ, IBNE, IBLTZ, IBGTZ, IBLEZ, IBGEZ,  // Lo::Branch
-};
-}  // namespace FastOp
-
 }  // namespace
 
 Vu::Vu(unsigned n, VuRegs& regs, u8* micro, u8* data, ee::Intc& intc, gs::Gif* gif)
     : n_(n), r_(regs), micro_(micro), data_(data), intc_(intc), gif_(gif) {
     set_pair_cache(true);
+}
+
+Vu::~Vu() = default;
+
+void Vu::set_jit(bool on) {
+    if (on && !jit_ && n_ == 1)
+        jit_ = std::make_unique<jit::VuJit>(*this);
+    else if (!on)
+        jit_.reset();
 }
 
 void Vu::set_fast_pairs(bool on) {
@@ -390,10 +388,15 @@ void Vu::write_fbrst(u32 bits) {
 void Vu::run_to(Cycles t) {
     const phase::Scope ph(phase::Vu);
     while (running_ && clock_ < t) {
-        if (kick_stall_ && !resolve_kick_stall(t)) {
-            clock_ = t;  // waiting for PATH1
-            break;
+        bool resolved = false;
+        if (kick_stall_) {
+            if (!resolve_kick_stall(t)) {
+                clock_ = t;  // waiting for PATH1
+                break;
+            }
+            resolved = true;  // the pair after the stall runs now, even at clock >= t
         }
+        if (!resolved && jit_ && fast_ && !branch_pending_ && !end_pending_ && jit_->run(t)) continue;
         step();
     }
     // An idle unit's transfer keeps moving up to t; a running one's is up to

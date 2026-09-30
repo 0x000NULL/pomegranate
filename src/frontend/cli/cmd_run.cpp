@@ -95,6 +95,7 @@ struct Options {
     std::string boot_elf;
     std::string wav;
     bool jit = false;           ///< M7 --jit
+    bool vu_jit = true;         ///< M9 --no-vu-jit clears it
     unsigned gs_threads = 0;    ///< M7 --gs-threads N
     std::string mc[2];          ///< M8 --mc1 / --mc2
 };
@@ -177,6 +178,8 @@ int cmd_run(int argc, char** argv) {
             opt.mc[a[4] - '1'] = argv[++i];
         } else if (a == "--jit") {
             opt.jit = true;
+        } else if (a == "--no-vu-jit") {
+            opt.vu_jit = false;
         } else if (a == "--gs-threads" && i + 1 < argc) {
             s64 n = 0;
             if (!parse_s64(argv[++i], n) || n > 64) return usage();
@@ -220,6 +223,7 @@ int cmd_run(int argc, char** argv) {
     cfg.libc_fio_hook = false;
     cfg.pc_histograms = !opt.summary.empty();
     cfg.jit = opt.jit;
+    cfg.vu_jit = opt.vu_jit;
     cfg.gs_threads = opt.gs_threads;
     Machine m(cfg);
     if (!opt.image.empty()) {

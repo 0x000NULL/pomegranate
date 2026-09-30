@@ -96,6 +96,7 @@ Machine::Machine(const MachineConfig& cfg)
                                &iop_exit_, nullptr}) {
     core_.attach(ee_bus_, kernel_);
     core_.jit.enabled = cfg.jit;  // M7 lane J: x86-64 block JIT (--jit)
+    vu1_.set_jit(cfg.jit && cfg.vu_jit);  // M9: VU1 block JIT
     // M8 hang triage: interrupt history timestamps (diagnostic only).
     intc_.set_diag_clock(core_.clock());
     iop_intc_.set_diag_clock(iop_core_.clock());

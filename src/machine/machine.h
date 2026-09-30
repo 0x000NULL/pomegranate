@@ -80,6 +80,9 @@ struct MachineConfig {
     /// results must be bit-identical to the interpreter (ledger). Off =
     /// interpreter only. Not part of the saved state or the config hash.
     bool jit = false;
+    /// M9: with `jit`, VU1 micro programs also run through the VU block JIT
+    /// (vu/jit/vu_jit.h); `--no-vu-jit` turns just that off (bisection).
+    bool vu_jit = true;
     /// M7: GS rasterization threads (lane T): 0 = everything on the emulation
     /// thread; N >= 1 = a GS front thread plus N raster workers splitting
     /// each primitive into screen bands. Bit-identical for every N (ledger).

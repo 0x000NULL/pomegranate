@@ -80,6 +80,7 @@ struct Options {
     std::string boot_elf;
     bool quiet = false;
     bool jit = true;       ///< M7: the EE JIT is on in the window (--no-jit)
+    bool vu_jit = true;    ///< M9: and the VU1 JIT (--no-vu-jit)
     s64 gs_threads = -1;   ///< M7: -1 = half the logical CPUs, at most 6 (--gs-threads N)
     std::string mc[2];     ///< M8: --mc1 / --mc2 memory card files
 };
@@ -220,6 +221,8 @@ int cmd_play(int argc, char** argv) {
             opt.boot_elf = argv[++i];
         } else if (a == "--no-jit") {
             opt.jit = false;
+        } else if (a == "--no-vu-jit") {
+            opt.vu_jit = false;
         } else if (a == "--gs-threads" && i + 1 < argc) {
             if (!parse_s64(argv[++i], opt.gs_threads) || opt.gs_threads > 64) return usage();
         } else if ((a == "--mc1" || a == "--mc2") && i + 1 < argc) {
@@ -256,6 +259,7 @@ int cmd_play(int argc, char** argv) {
     // M7: full speed needs the JIT and the threaded GS; both are
     // bit-identical to the plain interpreter / single-threaded GS.
     cfg.jit = opt.jit;
+    cfg.vu_jit = opt.vu_jit;
     if (opt.gs_threads < 0) {
         const unsigned hw = std::thread::hardware_concurrency();
         cfg.gs_threads = std::clamp(hw / 2u, 1u, 6u);

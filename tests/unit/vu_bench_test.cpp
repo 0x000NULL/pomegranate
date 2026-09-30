@@ -21,6 +21,7 @@
 #include "gs/gs_raster.h"
 #include "vu/vu.h"
 #include "vu/vu_regs.h"
+#include "pc_sampler.h"
 
 using namespace ps2;
 using namespace ps2::vu;
@@ -103,19 +104,23 @@ struct Rig {
     }
 };
 
-double run(bool cache, u64& pairs, std::vector<u8>& out, int upper_mode = 0) {
+double run(bool cache, u64& pairs, std::vector<u8>& out, int upper_mode = 0, bool jit = false) {
     auto g = std::make_unique<Rig>();
     g->intc.reset();
     g->gs.reset();
     g->gif.reset();
     g->vu.reset();
     g->vu.set_pair_cache(cache);
+    g->vu.set_jit(jit);
     g->upper_mode = upper_mode;
     g->program();
     const auto t0 = std::chrono::steady_clock::now();
     for (unsigned rep = 0; rep < 2000; ++rep) {
         g->start();
-        g->vu.run_to_idle();
+        if (jit)
+            g->vu.run_to(g->vu.clock() + (Cycles{1} << 40));  // run_to is the path the JIT takes
+        else
+            g->vu.run_to_idle();
     }
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     pairs = g->vu.pairs();
@@ -128,6 +133,7 @@ double run(bool cache, u64& pairs, std::vector<u8>& out, int upper_mode = 0) {
 }  // namespace
 
 TEST_CASE("VU bench: VU1 transform loop, cache off and on" * doctest::skip()) {
+    const test::PcSampler sampler;  // PC_SAMPLE=<file> (pc_sampler.h)
     u64 p0 = 0, p1 = 0;
     std::vector<u8> m0, m1;
     const double s0 = run(false, p0, m0);
@@ -147,6 +153,17 @@ TEST_CASE("VU bench: VU1 transform loop, cache off and on" * doctest::skip()) {
     const double s3 = run(true, p3, m3, 2);
     std::printf("VU bench: same loop with MAX.bc uppers (upper plumbing, no float math): cached %.1f Mpairs/s\n",
                 static_cast<double>(p3) / s3 / 1e6);
+    for (int mode = 0; mode < 3; ++mode) {
+        u64 pj = 0;
+        std::vector<u8> mj;
+        const double sj = run(true, pj, mj, mode, true);
+        std::printf("VU bench: JIT, %s uppers: %.1f Mpairs/s\n", mode == 0 ? "real" : (mode == 1 ? "NOP" : "MAX.bc"),
+                    static_cast<double>(pj) / sj / 1e6);
+        if (mode == 0) {
+            CHECK(pj == p1);
+            CHECK(mj == m1);
+        }
+    }
 }
 
 #include "common/ps2float_avx512.h"

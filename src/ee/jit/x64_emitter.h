@@ -191,6 +191,12 @@ public:
     void shift_cl(Shift op, Reg r, bool w) { rr(0xD3, op, r, w); }
     /// setcc on the low byte of r (RAX..RBX or R8..R15)
     void setcc(Cond c, Reg r) { rr2(0x0F, static_cast<u8>(0x90 + c), 0, r, false); }
+    /// d = c ? [m] : d (M9, the VU JIT's hazard stall)
+    void cmov(Cond c, Reg d, const Mem& m, bool w) { rm2(0x0F, static_cast<u8>(0x40 + c), d, m, w); }
+    /// d = c ? s : d
+    void cmov(Cond c, Reg d, Reg s, bool w) { rr2(0x0F, static_cast<u8>(0x40 + c), d, s, w); }
+    /// movsx r32, word [m] (M9)
+    void movsx16_32(Reg d, const Mem& m) { rm2(0x0F, 0xBF, d, m, false); }
 
     // --- control flow ------------------------------------------------------------------
     void jcc(Cond c, Label l) {

@@ -115,6 +115,11 @@ class Intc;
 
 namespace ps2::vu {
 
+namespace jit {
+class VuJit;
+struct VuAccess;
+}  // namespace jit
+
 inline constexpr unsigned kFmacLatency = 4;  ///< VF write -> ready (TODO(verify))
 inline constexpr unsigned kFlagLatency = 4;  ///< MAC/status/clip write -> visible to lower readers
 inline constexpr unsigned kDivLatency = 7;   ///< DIV -> Q (ps2tek; fdivdelay pins it)
@@ -154,6 +159,9 @@ public:
     /// VU0/VU1 D/T interrupts. `peer` (set_peer, VU0 only) is VU1 for the
     /// 0x4000 register window.
     Vu(unsigned n, VuRegs& regs, u8* micro, u8* data, ee::Intc& intc, gs::Gif* gif);
+    ~Vu();
+    Vu(const Vu&) = delete;
+    Vu& operator=(const Vu&) = delete;
 
     void set_peer(Vu* vu1) { peer_ = vu1; }
     /// Called when a program ends (E bit, D/T stop, force break), after the
@@ -250,6 +258,11 @@ public:
     /// pair through the Generic one, the pre-M9 step() body (lockstep tests).
     void set_fast_pairs(bool on);
     bool fast_pairs() const { return fast_; }
+    /// M9: run_to through the block JIT (vu/jit/vu_jit.h; VU1 only, and only
+    /// with the fast pairs on). Behaves identically either way.
+    void set_jit(bool on);
+    bool jit() const { return jit_ != nullptr; }
+    const jit::VuJit* jit_stats() const { return jit_.get(); }
 
     // --- statistics ----------------------------------------------------------------
     u64 pairs() const { return pairs_; }
@@ -258,6 +271,8 @@ public:
     void serialize(Stream& s);  ///< "VU0S" / "VU1S" v3 (pipeline + run state; not VuRegs)
 
 private:
+    friend class jit::VuJit;
+    friend struct jit::VuAccess;
     /// Execute one pair at pc_ (including stalls), advancing clock_.
     void step();
     void end_program(u32 stop_bits);
@@ -286,6 +301,17 @@ private:
     /// (step_t). The fast classes have no Q/P, flag, WAIT or XGKICK effect;
     /// everything else (and the I bit) is Generic, the exec_lower path.
     enum class Lo : u8 { Nop, Generic, IAlu, LoadQ, StoreQ, MoveVf, Branch, Flags };
+    /// The fast lower classes' operations (Decoded::op).
+    struct FastOp {
+        enum : u8 {
+            IADD, ISUB, IADDI, IAND, IOR, IADDIU, ISUBIU,              // Lo::IAlu
+            LQ, LQI, LQD, ILW, ILWR,                                   // Lo::LoadQ
+            SQ, SQI, SQD, ISW, ISWR,                                   // Lo::StoreQ
+            MOVE, MR32, MFIR, MTIR,                                    // Lo::MoveVf
+            FCEQ, FCSET, FCAND, FCOR, FSEQ, FSSET, FSAND, FSOR, FMEQ, FMAND, FMOR, FCGET,  // Lo::Flags
+            B, BAL, JR, JALR, IBEQ, IBNE, IBLTZ, IBGTZ, IBLEZ, IBGEZ,  // Lo::Branch
+        };
+    };
     struct Decoded;
     using PairFn = void (*)(Vu&, const Decoded&);
     struct Decoded {
@@ -326,6 +352,7 @@ private:
     void (*end_fn_)(void*, unsigned) = nullptr;
     std::unique_ptr<Decoded[]> cache_;  ///< micro_size() / 8 entries, or null (off)
     bool fast_ = true;                  ///< specialized pair handlers (set_fast_pairs)
+    std::unique_ptr<jit::VuJit> jit_;   ///< set_jit (derived, never saved)
 
 public:
     // Pipeline and run state (lane V may add fields; all of it is serialized).

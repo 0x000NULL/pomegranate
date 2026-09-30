@@ -34,6 +34,7 @@
 #include "common/phase.h"
 #include "disc/block_device.h"
 #include "machine/machine.h"
+#include "vu/jit/vu_jit.h"
 
 using namespace ps2;
 
@@ -42,7 +43,7 @@ namespace {
 int usage() {
     std::fputs(
         "usage: ps2emu bench <image> [--frames N] [--warmup W] [--input F] [--load-state S]\n"
-        "                    [--save-state S] [--mc1 F] [--mc2 F] [--jit]\n"
+        "                    [--save-state S] [--mc1 F] [--mc2 F] [--jit] [--no-vu-jit]\n"
         "                    [--gs-threads N]\n",
         stderr);
     return 2;
@@ -66,7 +67,7 @@ int fail(const char* what, const std::string& detail) {
 int cmd_bench(int argc, char** argv) {
     std::string image, input_path, load_state, save_state, mc[2];
     s64 frames = 600, warmup = 0;
-    bool jit = false, phases = false;
+    bool jit = false, phases = false, vu_jit = true;
     unsigned gs_threads = 0;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
@@ -84,6 +85,8 @@ int cmd_bench(int argc, char** argv) {
             mc[a[4] - '1'] = argv[++i];
         } else if (a == "--jit") {
             jit = true;
+        } else if (a == "--no-vu-jit") {
+            vu_jit = false;
         } else if (a == "--phases") {
             phases = true;
         } else if (a == "--gs-threads" && i + 1 < argc) {
@@ -115,6 +118,7 @@ int cmd_bench(int argc, char** argv) {
     cfg.region = cli::is_pal(boot.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
     cfg.libc_fio_hook = false;
     cfg.jit = jit;
+    cfg.vu_jit = vu_jit;
     cfg.gs_threads = gs_threads;
     Machine m(cfg);
     std::unique_ptr<disc::BlockDevice> dev = disc::open_image(image, &err);
@@ -230,6 +234,9 @@ int cmd_bench(int argc, char** argv) {
                     ") dispatched %" PRIu64 " fallbacks %" PRIu64 "\n",
                     jt.blocks_compiled - jc0, jt.evictions - je0, jt.stale - js0, jt.arena_resets - ja0,
                     jt.blocks_run - jr0, jt.fallbacks - jf0);
+    if (const vu::jit::VuJit* vj = m.vu(1).jit_stats())
+        std::printf("vu_jit: compiled %" PRIu64 " stale %" PRIu64 " arena resets %" PRIu64 " blocks run %" PRIu64 "\n",
+                    vj->blocks_compiled, vj->stale, vj->arena_resets, vj->blocks_run);
     if (gs_threads > 0) {
         const gs::GsThread::Diag gd = m.gs_thread_diag();
         std::printf("gs_thread: jobs %" PRIu64 " serial %" PRIu64 " barriers %" PRIu64 " waits %" PRIu64 "\n",

@@ -5,6 +5,7 @@
 // (A/B runs must print the same hashes). Skipped by default; run it on the
 // release build:
 //   build/release/ps2emu_tests --test-case='GS bench*' --no-skip
+// PC_SAMPLE=<file> profiles it (pc_sampler.h).
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
 #include <doctest.h>
 
@@ -16,15 +17,10 @@
 #include <initializer_list>
 #include <vector>
 
-#if defined(__linux__)
-#include <signal.h>
-#include <sys/time.h>
-#include <ucontext.h>
-#endif
-
 #include "ee/ee_regs.h"
 #include "gs/gs_mem.h"
 #include "gs/gs_raster.h"
+#include "pc_sampler.h"
 
 using namespace ps2;
 using namespace ps2::gs;
@@ -160,46 +156,6 @@ std::vector<Scene> scenes() {
     return out;
 }
 
-#if defined(__linux__)
-// GSB_SAMPLE=<file>: a SIGPROF program-counter sampler (every 50 us of CPU
-// time) that writes one hex offset from the executable's start per sample,
-// for addr2line (gprof -l cannot read this binary).
-extern "C" char __executable_start;
-constexpr unsigned kSamples = 1u << 22;
-unsigned long g_pc[kSamples];
-volatile unsigned g_npc = 0;
-void on_prof(int, siginfo_t*, void* uc) {
-    const unsigned i = g_npc;
-    if (i < kSamples) {
-        g_pc[i] = static_cast<unsigned long>(static_cast<ucontext_t*>(uc)->uc_mcontext.gregs[REG_RIP]) -
-                  reinterpret_cast<unsigned long>(&__executable_start);
-        g_npc = i + 1;
-    }
-}
-struct Sampler {
-    const char* out = std::getenv("GSB_SAMPLE");
-    Sampler() {
-        if (!out) return;
-        struct sigaction sa {};
-        sa.sa_sigaction = on_prof;
-        sa.sa_flags = SA_SIGINFO | SA_RESTART;
-        sigaction(SIGPROF, &sa, nullptr);
-        const itimerval it{{0, 50}, {0, 50}};
-        setitimer(ITIMER_PROF, &it, nullptr);
-    }
-    ~Sampler() {
-        if (!out) return;
-        const itimerval off{};
-        setitimer(ITIMER_PROF, &off, nullptr);
-        if (FILE* f = std::fopen(out, "w")) {
-            for (unsigned i = 0; i < g_npc; ++i) std::fprintf(f, "%lx\n", g_pc[i]);
-            std::fclose(f);
-        }
-    }
-};
-#else
-struct Sampler {};
-#endif
 
 u64 mem_hash(const GsMemory& m) {
     u64 h = 1469598103934665603ull;
@@ -214,7 +170,7 @@ TEST_CASE("GS bench: rasterizer scenes" * doctest::skip()) {
     // span|pixel: only that path (for profiling one of them).
     const char* only = std::getenv("GSB_SCENE");
     const char* path = std::getenv("GSB_PATH");
-    const Sampler sampler;
+    const test::PcSampler sampler;
     const char* reps_env = std::getenv("GSB_REPS");  // repetitions per scene (default 8)
     const unsigned reps = reps_env ? static_cast<unsigned>(std::atoi(reps_env)) : 8u;
     for (Scene& s : scenes())
