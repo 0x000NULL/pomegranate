@@ -159,9 +159,23 @@ OpRegs upper_regs(u32 w) {
     return o;
 }
 
-void exec_upper(Vu& vu, u32 w, UpperOut& out) {
+UpperDecoded decode_upper(u32 w) {
     const UOp u = decode(w);
-    if (u.kind == Kind::Nop || u.kind == Kind::Invalid) return;
+    UpperDecoded d;
+    d.kind = static_cast<u8>(u.kind);
+    d.src = static_cast<u8>(u.src);
+    d.acc = u.acc;
+    d.shift = static_cast<u8>(u.shift);
+    d.nop = u.kind == Kind::Nop || u.kind == Kind::Invalid;
+    d.vf_read = upper_regs(w).vf_read;
+    return d;
+}
+
+void exec_upper(Vu& vu, u32 w, UpperOut& out) { exec_upper(vu, w, decode_upper(w), out); }
+
+void exec_upper(Vu& vu, u32 w, const UpperDecoded& d, UpperOut& out) {
+    if (d.nop) return;
+    const UOp u{static_cast<Kind>(d.kind), static_cast<Src>(d.src), d.acc, d.shift};
     VuRegs& r = vu.regs();
     const unsigned dest = dec::dest(w);
     const unsigned ftn = dec::ft(w);

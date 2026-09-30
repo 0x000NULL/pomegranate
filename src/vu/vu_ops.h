@@ -91,8 +91,24 @@ struct LowerOut {
 OpRegs upper_regs(u32 op);
 OpRegs lower_regs(u32 op);
 
+/// M9: an upper word decoded once, for the Vu's pair cache (vu.h). Its
+/// fields are the private decoder's; only exec_upper reads them.
+struct UpperDecoded {
+    u8 kind = 0, src = 0, shift = 0;
+    bool acc = false;
+    bool nop = true;  ///< NOP or an unknown encoding: exec_upper does nothing
+    u32 vf_read = 0;  ///< upper_regs(op).vf_read
+};
+UpperDecoded decode_upper(u32 op);
+/// True if the lower word `op` has no effect at all (MOVE / MR32 to vf0 or
+/// with an empty dest, which is how assemblers encode the lower NOP): the
+/// core may skip exec_lower and commit_lower for it.
+bool lower_is_nop(u32 op);
+
 /// Upper (FMAC) word. Writes VuRegs through vu_alu.
 void exec_upper(Vu& vu, u32 op, UpperOut& out);
+/// The same with `d` = decode_upper(op).
+void exec_upper(Vu& vu, u32 op, const UpperDecoded& d, UpperOut& out);
 /// Lower word (not called for I-bit pairs). Must not write registers.
 void exec_lower(Vu& vu, u32 op, LowerOut& out);
 

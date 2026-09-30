@@ -173,7 +173,28 @@ void commit_lower(Vu& vu, const LowerOut& lo) {
 }  // namespace
 
 Vu::Vu(unsigned n, VuRegs& regs, u8* micro, u8* data, ee::Intc& intc, gs::Gif* gif)
-    : n_(n), r_(regs), micro_(micro), data_(data), intc_(intc), gif_(gif) {}
+    : n_(n), r_(regs), micro_(micro), data_(data), intc_(intc), gif_(gif) {
+    set_pair_cache(true);
+}
+
+void Vu::set_pair_cache(bool on) {
+    if (on && !cache_)
+        cache_ = std::make_unique<Decoded[]>(micro_size() / 8u);
+    else if (!on)
+        cache_.reset();
+}
+
+void Vu::decode_pair(Decoded& d, u64 raw) {
+    const u32 lower = static_cast<u32>(raw), upper = static_cast<u32>(raw >> 32);
+    d.raw = raw;
+    d.valid = true;
+    d.ibit = (upper & kUpperI) != 0;
+    d.up = decode_upper(upper);
+    u32 reads = d.up.vf_read;
+    if (!d.ibit) reads |= lower_regs(lower).vf_read;
+    d.vf_read = reads & ~1u;
+    d.lower_nop = !d.ibit && lower_is_nop(lower);
+}
 
 // --- run state -------------------------------------------------------------------
 
@@ -335,12 +356,14 @@ void Vu::step() {
     u32 lower, upper;
     std::memcpy(&lower, micro_ + pc_ * 8u, 4);
     std::memcpy(&upper, micro_ + pc_ * 8u + 4u, 4);
-    const bool ibit = (upper & kUpperI) != 0;
+    const u64 raw = u64{lower} | (u64{upper} << 32);
+    Decoded scratch;
+    Decoded* d = cache_ ? &cache_[pc_] : &scratch;
+    if (!d->valid || d->raw != raw) decode_pair(*d, raw);
+    const bool ibit = d->ibit;
 
     // FMAC read-after-write hazard: stall until every VF source is ready.
-    u32 reads = upper_regs(upper).vf_read;
-    if (!ibit) reads |= lower_regs(lower).vf_read;
-    reads &= ~1u;
+    u32 reads = d->vf_read;
     Cycles at = clock_;
     while (reads) {
         const unsigned i = static_cast<unsigned>(std::countr_zero(reads));
@@ -351,7 +374,7 @@ void Vu::step() {
     bool flags_changed = land_pending(false);
 
     LowerOut lo{};
-    if (!ibit) {
+    if (!ibit && !d->lower_nop) {
         exec_lower(*this, lower, lo);
         // FDIV / EFU unit busy and WAITQ / WAITP: the whole pair waits,
         // then the lower word is evaluated again at the new clock.
@@ -371,13 +394,15 @@ void Vu::step() {
     }
 
     UpperOut uo{};
-    exec_upper(*this, upper, uo);
+    exec_upper(*this, upper, d->up, uo);
     if (uo.vf_written > 0 && uo.vf_written < 32) vf_ready_[uo.vf_written] = clock_ + kFmacLatency;
     flags_changed |= uo.flags_written || uo.clip_written;
 
     if (ibit) {
         r_.i = lower;
         ialu_valid_ = false;
+    } else if (d->lower_nop) {
+        ialu_valid_ = false;  // what committing an empty LowerOut does
     } else {
         // Remember an integer calculation write for the next pair's branch.
         ialu_valid_ = lo.int_alu && lo.vi_write && (lo.vi & 15u) != 0;

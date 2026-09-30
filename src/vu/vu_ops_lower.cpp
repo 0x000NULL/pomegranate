@@ -510,6 +510,13 @@ OpRegs lower_regs(u32 w) {
     return o;
 }
 
+bool lower_is_nop(u32 w) {
+    if (dec::op7(w) != lo::SPECIAL || dec::op6(w) < 0x3Cu) return false;
+    const u32 op = dec::op11(w);
+    // MOVE / MR32 only write ft's dest lanes (set_vf drops vf0 and dest 0).
+    return (op == lo::MOVE || op == lo::MR32) && (dec::ft(w) == 0 || dec::dest(w) == 0);
+}
+
 void exec_lower(Vu& vu, u32 w, LowerOut& out) {
     const VuRegs& r = vu.regs();
     const u32 op7 = dec::op7(w);

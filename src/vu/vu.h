@@ -85,8 +85,20 @@
 // registers (0x430..0x43F: status, MAC, clip, -, R, I, Q, P, -, -, TPC,
 // ...), mirroring the CFC2 numbering 16..31. Other addresses wrap to the
 // unit's data size.
+//
+// Pair decode cache (M9, DECISIONS #85). Each micro-memory pair has one
+// pre-decoded entry: the VF registers the pair reads, the I bit, the upper
+// op's decoded form and whether the lower word is a no-op. step() compares
+// the entry's raw 64 bits with micro memory at every fetch and decodes
+// again when they differ, so no writer (VIF MPG, EE stores through the
+// host-mapped micro window, HLE copies, reset, state loads) needs an
+// invalidation hook. The cache is derived data, never serialized;
+// set_pair_cache(false) runs the uncached decoder (the lockstep tests).
 #pragma once
+#include <memory>
+
 #include "common/types.h"
+#include "vu/vu_ops.h"
 #include "vu/vu_regs.h"
 
 namespace ps2 {
@@ -230,6 +242,11 @@ public:
         vif_itop_ = itop;
     }
 
+    /// M9: turn the pair decode cache on (the default) or off. Either way
+    /// the unit behaves identically; off decodes every pair at every step.
+    void set_pair_cache(bool on);
+    bool pair_cache() const { return cache_ != nullptr; }
+
     // --- statistics ----------------------------------------------------------------
     u64 pairs() const { return pairs_; }
     u64 xgkicks() const { return xgkicks_; }
@@ -260,6 +277,17 @@ private:
     /// Reset the flag ring to one visible entry holding the register values.
     void seed_flags();
 
+    /// One decoded pair (see "Pair decode cache" above).
+    struct Decoded {
+        u64 raw = 0;  ///< lower | upper << 32, as in micro memory
+        bool valid = false;
+        bool ibit = false;
+        bool lower_nop = false;  ///< lower_is_nop (never with the I bit)
+        u32 vf_read = 0;         ///< VF registers the pair reads (vf0 cleared)
+        UpperDecoded up{};
+    };
+    static void decode_pair(Decoded& d, u64 raw);
+
     unsigned n_;
     VuRegs& r_;
     u8* micro_;
@@ -269,6 +297,7 @@ private:
     Vu* peer_ = nullptr;
     void* end_self_ = nullptr;
     void (*end_fn_)(void*, unsigned) = nullptr;
+    std::unique_ptr<Decoded[]> cache_;  ///< micro_size() / 8 entries, or null (off)
 
 public:
     // Pipeline and run state (lane V may add fields; all of it is serialized).
