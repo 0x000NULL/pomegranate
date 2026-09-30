@@ -219,7 +219,7 @@ int cmd_bench(int argc, char** argv) {
         std::printf("gs_thread: jobs %" PRIu64 " serial %" PRIu64 " barriers %" PRIu64 " waits %" PRIu64 "\n",
                     gd.jobs - gd0.jobs, gd.serial - gd0.serial, gd.barriers - gd0.barriers, gd.waits - gd0.waits);
     }
-    std::printf("state_hash:%016" PRIx64 "\n", m.state_hash());
+    std::printf("state_hash: %016" PRIx64 "\n", m.state_hash());
     std::printf("last_frame: %" PRIu64 " crc %08x\n", m.last_frame_index(), m.last_frame().crc());
     return 0;
 }

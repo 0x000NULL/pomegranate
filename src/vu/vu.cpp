@@ -177,9 +177,10 @@ void commit_lower(Vu& vu, const LowerOut& lo) {
 namespace FastOp {
 enum : u8 {
     IADD, ISUB, IADDI, IAND, IOR, IADDIU, ISUBIU,              // Lo::IAlu
-    LQ, LQI, LQD,                                              // Lo::LoadQ
-    SQ, SQI, SQD,                                              // Lo::StoreQ
-    MOVE, MR32, MFIR,                                          // Lo::MoveVf
+    LQ, LQI, LQD, ILW, ILWR,                                   // Lo::LoadQ
+    SQ, SQI, SQD, ISW, ISWR,                                   // Lo::StoreQ
+    MOVE, MR32, MFIR, MTIR,                                    // Lo::MoveVf
+    FCEQ, FCSET, FCAND, FCOR, FSEQ, FSSET, FSAND, FSOR, FMEQ, FMAND, FMOR, FCGET,  // Lo::Flags
     B, BAL, JR, JALR, IBEQ, IBNE, IBLTZ, IBGTZ, IBLEZ, IBGEZ,  // Lo::Branch
 };
 }  // namespace FastOp
@@ -248,6 +249,9 @@ void Vu::classify_lower(Decoded& d, u32 w, bool fast) {
                         case lo::MOVE: as(Lo::MoveVf, FastOp::MOVE, 0); break;
                         case lo::MR32: as(Lo::MoveVf, FastOp::MR32, 0); break;
                         case lo::MFIR: as(Lo::MoveVf, FastOp::MFIR, 0); break;
+                        case lo::MTIR: as(Lo::MoveVf, FastOp::MTIR, dec::fsf(w)); break;
+                        case lo::ILWR: as(Lo::LoadQ, FastOp::ILWR, 0); break;
+                        case lo::ISWR: as(Lo::StoreQ, FastOp::ISWR, 0); break;
                         case lo::LQI: as(Lo::LoadQ, FastOp::LQI, 0); break;
                         case lo::LQD: as(Lo::LoadQ, FastOp::LQD, 0); break;
                         case lo::SQI: as(Lo::StoreQ, FastOp::SQI, 0); break;
@@ -262,6 +266,20 @@ void Vu::classify_lower(Decoded& d, u32 w, bool fast) {
         switch (op7) {
             case lo::LQ: as(Lo::LoadQ, FastOp::LQ, imm11); break;
             case lo::SQ: as(Lo::StoreQ, FastOp::SQ, imm11); break;
+            case lo::ILW: as(Lo::LoadQ, FastOp::ILW, imm11); break;
+            case lo::ISW: as(Lo::StoreQ, FastOp::ISW, imm11); break;
+            case lo::FCEQ: as(Lo::Flags, FastOp::FCEQ, dec::imm24(w)); break;
+            case lo::FCSET: as(Lo::Flags, FastOp::FCSET, dec::imm24(w)); break;
+            case lo::FCAND: as(Lo::Flags, FastOp::FCAND, dec::imm24(w)); break;
+            case lo::FCOR: as(Lo::Flags, FastOp::FCOR, dec::imm24(w)); break;
+            case lo::FSEQ: as(Lo::Flags, FastOp::FSEQ, dec::imm12(w)); break;
+            case lo::FSSET: as(Lo::Flags, FastOp::FSSET, dec::imm12(w)); break;
+            case lo::FSAND: as(Lo::Flags, FastOp::FSAND, dec::imm12(w)); break;
+            case lo::FSOR: as(Lo::Flags, FastOp::FSOR, dec::imm12(w)); break;
+            case lo::FMEQ: as(Lo::Flags, FastOp::FMEQ, 0); break;
+            case lo::FMAND: as(Lo::Flags, FastOp::FMAND, 0); break;
+            case lo::FMOR: as(Lo::Flags, FastOp::FMOR, 0); break;
+            case lo::FCGET: as(Lo::Flags, FastOp::FCGET, 0); break;
             case lo::IADDIU: as(Lo::IAlu, FastOp::IADDIU, dec::imm15(w)); break;
             case lo::ISUBIU: as(Lo::IAlu, FastOp::ISUBIU, dec::imm15(w)); break;
             case lo::B: as(Lo::Branch, FastOp::B, imm11); break;
@@ -288,6 +306,7 @@ void Vu::classify_lower(Decoded& d, u32 w, bool fast) {
         case Lo::StoreQ: d.fn = pick<Lo::StoreQ>(unop); break;
         case Lo::MoveVf: d.fn = pick<Lo::MoveVf>(unop); break;
         case Lo::Branch: d.fn = pick<Lo::Branch>(unop); break;
+        case Lo::Flags: d.fn = pick<Lo::Flags>(unop); break;
         default: d.fn = pick<Lo::Generic>(unop); break;
     }
 }
@@ -509,6 +528,22 @@ void Vu::step_body(const Decoded& d) {
     u16 f_vi_v = 0;
     u128 f_vf_v{};
     u32 f_target = 0;
+    bool f_status = false, f_clip = false;
+    u32 f_status_v = 0, f_clip_v = 0;
+    auto first_lane = [&]() -> unsigned {
+        for (unsigned c = 0; c < 4; ++c)
+            if (d.dest & (8u >> c)) return c;
+        return 0;
+    };
+    auto splat_vi = [&](u32 v) {
+        u128 q;
+        for (unsigned c = 0; c < 4; ++c) q.w[c] = v;
+        return q;
+    };
+    (void)first_lane;
+    (void)splat_vi;
+    (void)f_status_v;
+    (void)f_clip_v;
     auto set_vi = [&](unsigned n, u32 v) {
         n &= 15u;
         if (n == 0) return;
@@ -572,6 +607,8 @@ void Vu::step_body(const Decoded& d) {
                 set_vf(d.ft, load_q(vi[d.is]));
                 set_vi(d.is, vi[d.is] + 1u);
                 break;
+            case FastOp::ILW: set_vi(d.it, load_q((vi[d.is] + d.imm) & 0xFFFFu).w[first_lane()]); break;
+            case FastOp::ILWR: set_vi(d.it, load_q(vi[d.is]).w[first_lane()]); break;
             default: {  // LQD
                 const u32 a = (vi[d.is] - 1u) & 0xFFFFu;
                 set_vf(d.ft, load_q(a));
@@ -586,6 +623,8 @@ void Vu::step_body(const Decoded& d) {
                 store_q(vi[d.it], vf_bits(d.fs), d.dest);
                 set_vi(d.it, vi[d.it] + 1u);
                 break;
+            case FastOp::ISW: store_q((vi[d.is] + d.imm) & 0xFFFFu, splat_vi(vi[d.it]), d.dest); break;
+            case FastOp::ISWR: store_q(vi[d.is], splat_vi(vi[d.it]), d.dest); break;
             default: {  // SQD
                 const u32 a = (vi[d.it] - 1u) & 0xFFFFu;
                 store_q(a, vf_bits(d.fs), d.dest);
@@ -606,6 +645,7 @@ void Vu::step_body(const Decoded& d) {
                 set_vf(d.ft, q);
                 break;
             }
+            case FastOp::MTIR: set_vi(d.it, vf_bits(d.fs).w[d.imm & 3u]); break;
             default: {  // MFIR
                 const u32 v = static_cast<u32>(static_cast<s32>(static_cast<s16>(vi[d.is])));
                 u128 q;
@@ -655,6 +695,30 @@ void Vu::step_body(const Decoded& d) {
         }
     }
 
+    if constexpr (L == Lo::Flags) {
+        const FlagSnapshot f = flags_visible();
+        switch (d.op) {
+            case FastOp::FCEQ: set_vi(1, (f.clip & 0xFFFFFFu) == d.imm ? 1u : 0u); break;
+            case FastOp::FCSET:
+                f_clip = true;
+                f_clip_v = d.imm;
+                break;
+            case FastOp::FCAND: set_vi(1, (f.clip & d.imm) != 0 ? 1u : 0u); break;
+            case FastOp::FCOR: set_vi(1, ((f.clip | d.imm) & 0xFFFFFFu) == 0xFFFFFFu ? 1u : 0u); break;
+            case FastOp::FSEQ: set_vi(d.it, (f.status & 0xFFFu) == d.imm ? 1u : 0u); break;
+            case FastOp::FSSET:
+                f_status = true;
+                f_status_v = d.imm & stat::STICKY_MASK;
+                break;
+            case FastOp::FSAND: set_vi(d.it, f.status & d.imm); break;
+            case FastOp::FSOR: set_vi(d.it, (f.status & 0xFFFu) | d.imm); break;
+            case FastOp::FMEQ: set_vi(d.it, (f.mac & 0xFFFFu) == vi[d.is] ? 1u : 0u); break;
+            case FastOp::FMAND: set_vi(d.it, f.mac & vi[d.is]); break;
+            case FastOp::FMOR: set_vi(d.it, (f.mac & 0xFFFFu) | vi[d.is]); break;
+            default: set_vi(d.it, f.clip & 0xFFFu); break;  // FCGET
+        }
+    }
+
     if constexpr (!UNop) {
         UpperOut uo{};
         if (d.upfn)
@@ -693,6 +757,11 @@ void Vu::step_body(const Decoded& d) {
             vf_ready_[f_vf_n] = clock_ + kFmacLatency;
         }
         if (f_vi) r_.vi[f_vi_n] = f_vi_v;
+        if constexpr (L == Lo::Flags) {
+            if (f_status) r_.status = (r_.status & stat::CURRENT_MASK) | (f_status_v & stat::STICKY_MASK);
+            if (f_clip) r_.clip = f_clip_v & 0xFFFFFFu;
+            flags_changed |= f_status || f_clip;
+        }
     }
     if (flags_changed) push_flags(clock_ + kFlagLatency);
 

@@ -285,7 +285,7 @@ private:
     /// M9: the lower word's class for the specialized pair handlers
     /// (step_t). The fast classes have no Q/P, flag, WAIT or XGKICK effect;
     /// everything else (and the I bit) is Generic, the exec_lower path.
-    enum class Lo : u8 { Nop, Generic, IAlu, LoadQ, StoreQ, MoveVf, Branch };
+    enum class Lo : u8 { Nop, Generic, IAlu, LoadQ, StoreQ, MoveVf, Branch, Flags };
     struct Decoded;
     using PairFn = void (*)(Vu&, const Decoded&);
     struct Decoded {

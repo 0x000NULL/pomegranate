@@ -323,6 +323,178 @@ UpperFn pick_fmac(bool acc, bool avx) {
     return acc ? &fmac_sse<K, S, true> : &fmac_sse<K, S, false>;
 }
 
+// --- M9 wave 2c: MAX/MINI, ABS, FTOI, ITOF, CLIP, OPMULA/OPMSUB -----------------------
+//
+// exec_upper's effect for these ops, on SSE registers:
+//   - MAX/MINI: the sign-magnitude key (vu_alu minmax_key: sign ? ~mag :
+//     mag, -0 below +0), raw bits returned, no flags;
+//   - ABS: the magnitude, no flags; FTOI/ITOF/ABS write ft;
+//   - FTOI: |x| * 2^shift < 2^31 is exact as a float (the exponent field
+//     plus shift) and cvttps2dq truncates it toward zero; |x| >= 2^31
+//     (exponent + shift >= 158, which includes exponent 255) saturates by
+//     sign; exponent-0 inputs are zero (ps2f::ftoi);
+//   - ITOF (AVX-512 only, else exec_upper): the int -> float conversion with
+//     round-toward-zero ({rz-sae}) is ps2f::itof's truncation, and dividing
+//     a nonzero result by 2^shift only lowers its exponent (>= 112);
+//   - CLIP: the compare key (vu_alu cmp_key: exponent 0 reads as zero) of
+//     x, y, z against +|w| and -|w|, six bits shifted into the clip flags;
+//   - OPMULA/OPMSUB: MUL / MSUB of fs.yzx and ft.zxy on xyz, ACC / fd.
+
+inline void store_dest(VuRegs& r, unsigned dst, unsigned dest, __m128i v) {
+    if (dst == 0) return;
+    u128& d = (dst == kAcc) ? r.acc : r.vf[dst & 31u];
+    const __m128i bit = _mm_set_epi32(8, 4, 2, 1);
+    const __m128i keep = _mm_cmpeq_epi32(_mm_and_si128(_mm_set1_epi32(kRev4[dest & 15u]), bit), bit);
+    const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(d.w));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(d.w), _mm_or_si128(_mm_and_si128(keep, v), _mm_andnot_si128(keep, old)));
+}
+
+inline void mark_written(UpperOut& out, unsigned dst, unsigned lanes) {
+    if (dst == kAcc)
+        out.acc_written = lanes != 0;
+    else if (dst != 0 && lanes != 0)
+        out.vf_written = static_cast<int>(dst);
+}
+
+inline __m128i minmax_key4(__m128i x) {
+    return _mm_xor_si128(_mm_and_si128(x, _mm_set1_epi32(0x7FFFFFFF)), _mm_srai_epi32(x, 31));
+}
+
+template <bool Mini, Src S>
+void minmax_h(Vu& vu, u32 w, UpperOut& out) {
+    VuRegs& r = vu.regs();
+    const unsigned dest = dec::dest(w);
+    const __m128i a = vf_reg(r, dec::fs(w));
+    const __m128i b = operand_b<S>(vu, r, w, vf_reg(r, dec::ft(w)));
+    const __m128i ka = minmax_key4(a), kb = minmax_key4(b);
+    const __m128i take_b = Mini ? _mm_cmpgt_epi32(ka, kb) : _mm_cmpgt_epi32(kb, ka);
+    const __m128i v = _mm_or_si128(_mm_and_si128(take_b, b), _mm_andnot_si128(take_b, a));
+    const unsigned dst = dec::fd(w);
+    store_dest(r, dst, dest, v);
+    mark_written(out, dst, dest);
+}
+
+void abs_h(Vu& vu, u32 w, UpperOut& out) {
+    VuRegs& r = vu.regs();
+    const unsigned dest = dec::dest(w), dst = dec::ft(w);
+    store_dest(r, dst, dest, _mm_and_si128(vf_reg(r, dec::fs(w)), _mm_set1_epi32(0x7FFFFFFF)));
+    mark_written(out, dst, dest);
+}
+
+template <unsigned Shift>
+void ftoi_h(Vu& vu, u32 w, UpperOut& out) {
+    VuRegs& r = vu.regs();
+    const unsigned dest = dec::dest(w), dst = dec::ft(w);
+    const __m128i x = vf_reg(r, dec::fs(w));
+    const __m128i e = _mm_and_si128(_mm_srli_epi32(x, 23), _mm_set1_epi32(0xFF));
+    const __m128i zero = _mm_cmpeq_epi32(e, _mm_setzero_si128());
+    const __m128i sat = _mm_cmpgt_epi32(_mm_add_epi32(e, _mm_set1_epi32(static_cast<int>(Shift))), _mm_set1_epi32(157));
+    const __m128i scaled = _mm_add_epi32(x, _mm_set1_epi32(static_cast<int>(Shift << 23)));
+    // Lanes that are zero or saturate are replaced below; keep their
+    // conversion input harmless (0.0).
+    const __m128i safe = _mm_andnot_si128(_mm_or_si128(zero, sat), scaled);
+    const __m128i t = _mm_cvttps_epi32(_mm_castsi128_ps(safe));
+    const __m128i neg = _mm_srai_epi32(x, 31);
+    const __m128i satv = _mm_xor_si128(_mm_set1_epi32(0x7FFFFFFF), neg);  // + -> INT_MAX, - -> INT_MIN
+    __m128i v = _mm_or_si128(_mm_and_si128(sat, satv), _mm_andnot_si128(sat, t));
+    v = _mm_andnot_si128(zero, v);
+    store_dest(r, dst, dest, v);
+    mark_written(out, dst, dest);
+}
+
+template <unsigned Shift>
+__attribute__((target("avx512f"))) void itof_h(Vu& vu, u32 w, UpperOut& out) {
+    VuRegs& r = vu.regs();
+    const unsigned dest = dec::dest(w), dst = dec::ft(w);
+    const __m128i i = vf_reg(r, dec::fs(w));
+    const __m512 f = _mm512_cvt_roundepi32_ps(_mm512_zextsi128_si512(i), _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+    const __m128i bits = _mm_castps_si128(_mm512_castps512_ps128(f));
+    const __m128i nz = _mm_andnot_si128(_mm_cmpeq_epi32(i, _mm_setzero_si128()), _mm_set1_epi32(-1));
+    const __m128i v = _mm_and_si128(nz, _mm_sub_epi32(bits, _mm_set1_epi32(static_cast<int>(Shift << 23))));
+    store_dest(r, dst, dest, v);
+    mark_written(out, dst, dest);
+}
+
+inline __m128i cmp_key4(__m128i x) {
+    const __m128i mag = _mm_and_si128(x, _mm_set1_epi32(0x7FFFFFFF));
+    const __m128i neg = _mm_srai_epi32(x, 31);
+    const __m128i k = _mm_sub_epi32(_mm_xor_si128(mag, neg), neg);  // neg ? -mag : mag
+    const __m128i e0 = _mm_cmpeq_epi32(_mm_and_si128(_mm_srli_epi32(x, 23), _mm_set1_epi32(0xFF)), _mm_setzero_si128());
+    return _mm_andnot_si128(e0, k);
+}
+
+void clip_h(Vu& vu, u32 w, UpperOut& out) {
+    VuRegs& r = vu.regs();
+    const __m128i fs = vf_reg(r, dec::fs(w));
+    const __m128i ft = vf_reg(r, dec::ft(w));
+    const __m128i kv = cmp_key4(fs);
+    // |w| as a compare key (exponent 0 reads as zero), broadcast.
+    const __m128i kw = _mm_shuffle_epi32(cmp_key4(_mm_and_si128(ft, _mm_set1_epi32(0x7FFFFFFF))), 0xFF);
+    const __m128i plus = _mm_cmpgt_epi32(kv, kw);                                   // v > +|w|
+    const __m128i minus = _mm_cmplt_epi32(kv, _mm_sub_epi32(_mm_setzero_si128(), kw));  // v < -|w|
+    static constexpr u8 kSpread[8] = {0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15};
+    const unsigned pm = static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(plus))) & 7u;
+    const unsigned mm = static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(minus))) & 7u;
+    const u32 f = kSpread[pm] | (u32{kSpread[mm]} << 1);
+    r.clip = ((r.clip << 6) | f) & 0xFFFFFFu;
+    out.clip_written = true;
+}
+
+template <bool Sub, class Kern>
+__attribute__((always_inline)) inline void op_body(Vu& vu, u32 w, UpperOut& out) {
+    VuRegs& r = vu.regs();
+    const __m128i a = _mm_shuffle_epi32(vf_reg(r, dec::fs(w)), _MM_SHUFFLE(3, 0, 2, 1));  // yzx
+    const __m128i b = _mm_shuffle_epi32(vf_reg(r, dec::ft(w)), _MM_SHUFFLE(3, 1, 0, 2));  // zxy
+    const unsigned dst = Sub ? dec::fd(w) : kAcc;
+    if constexpr (Sub) {
+        const __m128i acc = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r.acc.w));
+        fmac_store4(r, dst, DXYZ, Kern::template run<FK::Msub>(acc, a, b));
+    } else {
+        fmac_store4(r, dst, DXYZ, Kern::template run<FK::Mul>(_mm_setzero_si128(), a, b));
+    }
+    out.flags_written = true;
+    mark_written(out, dst, DXYZ);
+}
+
+template <bool Sub>
+void op_sse(Vu& vu, u32 w, UpperOut& out) {
+    op_body<Sub, KSse>(vu, w, out);
+}
+template <bool Sub>
+__attribute__((target("avx512f"))) void op_avx(Vu& vu, u32 w, UpperOut& out) {
+    op_body<Sub, KAvx>(vu, w, out);
+}
+
+template <bool Mini>
+UpperFn pick_minmax(Src s) {
+    switch (s) {
+        case Src::Ft: return &minmax_h<Mini, Src::Ft>;
+        case Src::Bc: return &minmax_h<Mini, Src::Bc>;
+        case Src::I: return &minmax_h<Mini, Src::I>;
+        default: return nullptr;
+    }
+}
+
+UpperFn pick_ftoi(unsigned shift) {
+    switch (shift) {
+        case 0: return &ftoi_h<0>;
+        case 4: return &ftoi_h<4>;
+        case 12: return &ftoi_h<12>;
+        case 15: return &ftoi_h<15>;
+        default: return nullptr;
+    }
+}
+
+UpperFn pick_itof(unsigned shift) {
+    switch (shift) {
+        case 0: return &itof_h<0>;
+        case 4: return &itof_h<4>;
+        case 12: return &itof_h<12>;
+        case 15: return &itof_h<15>;
+        default: return nullptr;
+    }
+}
+
 template <FK K>
 UpperFn pick_src(Src s, bool acc, bool avx) {
     switch (s) {
@@ -347,6 +519,14 @@ UpperFn upper_fast_fn(const UpperDecoded& d) {
         case Kind::Mul: return pick_src<FK::Mul>(s, d.acc, avx);
         case Kind::Madd: return pick_src<FK::Madd>(s, d.acc, avx);
         case Kind::Msub: return pick_src<FK::Msub>(s, d.acc, avx);
+        case Kind::Max: return pick_minmax<false>(s);
+        case Kind::Mini: return pick_minmax<true>(s);
+        case Kind::Abs: return &abs_h;
+        case Kind::Ftoi: return pick_ftoi(d.shift);
+        case Kind::Itof: return avx ? pick_itof(d.shift) : nullptr;
+        case Kind::Clip: return &clip_h;
+        case Kind::Opmula: return avx ? &op_avx<false> : &op_sse<false>;
+        case Kind::Opmsub: return avx ? &op_avx<true> : &op_sse<true>;
         default: return nullptr;
     }
 }
