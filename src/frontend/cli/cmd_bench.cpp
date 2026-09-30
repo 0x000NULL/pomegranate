@@ -154,10 +154,16 @@ int cmd_bench(int argc, char** argv) {
     // default: the timed numbers are taken without the extra thread.
     std::atomic<bool> sampling{phases};
     u64 phase_hits[phase::Count]{};
+    u64 front_hits[phase::FrontCount]{};
+    u64 worker_hits[phase::kWorkerTags]{};
     std::thread sampler([&] {
         while (sampling.load(std::memory_order_relaxed)) {
             const u8 ph = phase::g_current.load(std::memory_order_relaxed);
             if (ph < phase::Count) ++phase_hits[ph];
+            const u8 fr = phase::g_front.load(std::memory_order_relaxed);
+            if (fr < phase::FrontCount) ++front_hits[fr];
+            for (unsigned w = 0; w < phase::kWorkerTags; ++w)
+                worker_hits[w] += phase::g_worker[w].load(std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
@@ -208,6 +214,16 @@ int cmd_bench(int argc, char** argv) {
             std::printf(" %s %.1f%%", phase::kNames[i],
                         100.0 * static_cast<double>(phase_hits[i]) / static_cast<double>(phase_total));
         std::printf("\n");
+        if (gs_threads > 0) {
+            std::printf("gs_front:");
+            for (unsigned i = 0; i < phase::FrontCount; ++i)
+                std::printf(" %s %.1f%%", phase::kFrontNames[i],
+                            100.0 * static_cast<double>(front_hits[i]) / static_cast<double>(phase_total));
+            std::printf("\ngs_workers busy:");
+            for (unsigned w = 0; w < static_cast<unsigned>(gs_threads) && w < phase::kWorkerTags; ++w)
+                std::printf(" %.0f%%", 100.0 * static_cast<double>(worker_hits[w]) / static_cast<double>(phase_total));
+            std::printf("\n");
+        }
     }
     if (jit)
         std::printf("jit: compiled %" PRIu64 " (evictions %" PRIu64 ", stale %" PRIu64 ", arena resets %" PRIu64

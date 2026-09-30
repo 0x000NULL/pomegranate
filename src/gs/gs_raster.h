@@ -84,6 +84,12 @@ public:
     /// then uses the texture's whole wrap rectangle). Lets the GS thread
     /// band-split a sprite that copies between two regions of one buffer.
     static bool sprite_texels(const Prim& p, const detail::State& st, u32& u0, u32& u1, u32& v0, u32& v1);
+    /// M9: whether triangle and sprite rows go through the span path (a row
+    /// segment at a time, each stage a loop over its pixels: exactly the
+    /// integers of the per-pixel path; default on). Tests and benchmarks
+    /// switch it off to compare. Not thread safe against drawing.
+    static void set_span_path(bool on);
+    static bool span_path();
 
     RasterStats stats;
 

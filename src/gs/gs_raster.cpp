@@ -114,8 +114,20 @@
 //   * reads nobody uses are skipped (the old frame pixel without DATE /
 //     Cd / FBMSK; Z under ZTST ALWAYS), and a flat untextured sprite that
 //     needs no read is a store loop (Pipe::fill_row).
+// Speed (M9). Triangle and sprite rows go through Pipe::span4, four pixels
+// at a time in SSE4.1 vectors, whenever the prim's texture pages meet
+// neither its frame nor its Z pages (and those two do not meet): the same
+// integers in 32-bit lanes, the reads of a group before its writes, the
+// writes in pixel order. DATE and the depth test run before the texture;
+// a group they reject entirely skips it when its texel reads cannot be
+// cross-format, or are all of one (from, to) pair already noted (counted
+// in bulk). STQ triangles divide u and v only for the groups that get that
+// far. Interpolant stepping is branch-free, and a triangle's per-pixel
+// steps are divided once per prim instead of once per row.
 #include "gs/gs_raster.h"
 
+#include <atomic>
+#include <cstring>
 #include <initializer_list>
 
 #include "common/counters.h"
@@ -186,7 +198,22 @@ s64 div_sat_shl(s64 a, unsigned sh, s64 b) {
 struct FloorStep {
     s64 q = 0, r = 0, dq = 0, dr = 0, d = 1;
     void init(s128 n, s64 dn, s64 den) {
+        step(dn, den);
+        start(n);
+    }
+    /// The per-pixel step dn / den (den > 0): once per prim.
+    void step(s64 dn, s64 den) {
         d = den;
+        dq = dn / den;
+        dr = dn % den;
+        if (dr < 0) {
+            dr += den;
+            --dq;
+        }
+    }
+    /// A new start numerator with the same step (a triangle row).
+    void start(s128 n) {
+        const s64 den = d;
         constexpr s128 kLim = s128{1} << 62;
         if (n > -kLim && n < kLim) {  // the usual case: a 64-bit divide
             q = static_cast<s64>(n) / den;
@@ -199,20 +226,15 @@ struct FloorStep {
             r += den;
             --q;
         }
-        dq = dn / den;
-        dr = dn % den;
-        if (dr < 0) {
-            dr += den;
-            --dq;
-        }
     }
     void next() {
         q += dq;
         r += dr;
-        if (r >= d) {
-            r -= d;
-            ++q;
-        }
+        // if (r >= d) { r -= d; ++q; } without a branch (M9: the carry is
+        // data dependent and mispredicted about half the time).
+        const s64 c = -static_cast<s64>(r >= d);
+        r -= d & c;
+        q -= c;
     }
     /// N / d truncated toward zero.
     s64 trunc() const { return (q < 0 && r != 0) ? q + 1 : q; }
@@ -251,6 +273,90 @@ struct Frag {
     u32 fog = 0;
     s64 u = 0, v = 0;  ///< texel coordinates, 8 fractional bits
 };
+
+/// M9: the fragments of up to kMax consecutive pixels x0, x0 + 1, ... of one
+/// row (a triangle or sprite span), as arrays for Pipe::span. u and v fit 32
+/// bits: every producer stays within div_sat's +-2^30.
+struct Span {
+    static constexpr unsigned kMax = 32;
+    s32 y = 0, x0 = 0;
+    unsigned n = 0;
+    // Rounded up to whole groups of four; lanes past n are read (and
+    // ignored) by Pipe::span4, so they start as 0.
+    u32 r[kMax]{}, g[kMax]{}, b[kMax]{}, a[kMax]{}, z[kMax]{}, fog[kMax]{};
+    s32 u[kMax]{}, v[kMax]{};
+    /// STQ triangles leave u and v to Pipe::span4, which divides only for
+    /// pixels that pass the depth test: pixel x0 + i has the numerators
+    /// ns0 + i * dns (and t, q alike), u = div_sat_shl(ns, ush, nq).
+    bool stq = false;
+    unsigned ush = 0, vsh = 0;
+    s64 ns0 = 0, nt0 = 0, nq0 = 0, dns = 0, dnt = 0, dnq = 0;
+    void add(const Frag& f) {
+        r[n] = f.r;
+        g[n] = f.g;
+        b[n] = f.b;
+        a[n] = f.a;
+        z[n] = f.z;
+        fog[n] = f.fog;
+        u[n] = static_cast<s32>(f.u);
+        v[n] = static_cast<s32>(f.v);
+        ++n;
+    }
+};
+
+/// A conservative interval of 8 KB pages (not yet wrapped into the 512).
+struct PageIv {
+    u64 lo = 0, hi = 0;
+    bool none = true;
+};
+/// The pages holding pixels [x0, x1] x [y0, y1] of `s` (page offsets grow
+/// with the page row and column, and an unaligned base spills into the next
+/// page: the upper end adds a page's worth of words).
+PageIv page_iv(const GsMemory::Swz& s, u32 x0, u32 x1, u32 y0, u32 y1) {
+    if (!s.valid()) return {};
+    const u64 lo = (u64{s.base} + ((u64{y0 >> s.ph_log} * s.ppr + (x0 >> s.pw_log)) << 11)) >> 11;
+    const u64 hi = (u64{s.base} + ((u64{y1 >> s.ph_log} * s.ppr + (x1 >> s.pw_log)) << 11) + 2047u) >> 11;
+    return {lo, hi, false};
+}
+/// True if the two intervals can share a page of the 512 (wrapping).
+bool meets(const PageIv& a, const PageIv& b) {
+    if (a.none || b.none) return false;
+    const u64 la = a.hi - a.lo + 1u, lb = b.hi - b.lo + 1u;
+    if (la >= 512u || lb >= 512u) return true;
+    return ((b.lo - a.lo) & 511u) < la || ((a.lo - b.lo) & 511u) < lb;
+}
+
+std::atomic<bool> g_span_path{true};
+
+// SSE4.1 for the span path (GCC vector extensions; pmulld, pminsd, ...).
+#define GS_SSE41 __attribute__((target("sse4.1")))
+#define GS_SSE41_INL __attribute__((target("sse4.1"), always_inline)) inline
+using v4s = s32 __attribute__((vector_size(16)));
+using v4u = u32 __attribute__((vector_size(16)));
+/// True when the host has SSE4.1 (checked once); else the per-pixel path.
+bool span_isa() {
+    static const bool ok = [] {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("sse4.1") != 0;
+    }();
+    return ok;
+}
+GS_SSE41_INL v4s splat(s32 x) { return v4s{x, x, x, x}; }
+GS_SSE41_INL v4u splatu(u32 x) { return v4u{x, x, x, x}; }
+GS_SSE41_INL v4s load4(const s32* p) {
+    v4s v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+GS_SSE41_INL v4u load4(const u32* p) {
+    v4u v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+GS_SSE41_INL v4s vmin(v4s a, v4s b) { return a < b ? a : b; }
+GS_SSE41_INL v4s vmax(v4s a, v4s b) { return a > b ? a : b; }
+/// A blend selector for A / B / D: Cs (0), Cd (1) or 0.
+GS_SSE41_INL v4s pick3(u32 sel, v4s cs, v4s cd) { return sel == 0 ? cs : (sel == 1 ? cd : splat(0)); }
 
 unsigned color_bits(u32 p) {
     switch (p) {
@@ -401,7 +507,8 @@ public:
     /// `clut` = the prim's CLUT decoded to ABGR8888 by index (TexKind::Clut).
     Pipe(const State& st, GsMemory& mem, RasterStats& stats, const u32* clut, const RowSel& rows,
          GsMemory::CrossLog* xlog)
-        : s_(st), m_(mem), stats_(stats), clut_(clut), rows_(rows), xlog_(xlog), px_(select(st)) {}
+        : s_(st), m_(mem), stats_(stats), clut_(clut), rows_(rows), xlog_(xlog), px_(select(st)), sx_(select_span(st)),
+          wu_(w32(st.wu)), wv_(w32(st.wv)) {}
 
     /// The rows this pipe draws (GS thread workers draw interleaved rows).
     const RowSel& rows() const { return rows_; }
@@ -427,9 +534,130 @@ public:
         pixel(x, y, fr);
     }
 
+    /// M9: decides whether this prim's rows may go through span(): every
+    /// pixel of the prim lies in [x0, x1] x [y0, y1] (the clipped box). A
+    /// span reads all its texels, old frame pixels and Z values before it
+    /// writes, so it is only taken when no write can reach what another
+    /// pixel of the span reads: the texture's pages meet neither the
+    /// frame's nor the Z buffer's, and the frame's do not meet the Z
+    /// buffer's (a prim sampling its own frame keeps the per-pixel path).
+    void begin(s64 x0, s64 x1, s64 y0, s64 y1) {
+        vec_ = false;
+        if (!g_span_path.load(std::memory_order_relaxed) || !span_isa()) return;
+        const u32 ux0 = static_cast<u32>(x0), ux1 = static_cast<u32>(x1);
+        const u32 uy0 = static_cast<u32>(y0), uy1 = static_cast<u32>(y1);
+        const PageIv fp = page_iv(s_.fsw, ux0, ux1, uy0, uy1);
+        const bool zused = s_.zvalid && ((s_.zte && s_.ztst >= 2) || !s_.zmsk);
+        const PageIv zp = zused ? page_iv(s_.zsw, ux0, ux1, uy0, uy1) : PageIv{};
+        if (meets(fp, zp)) return;
+        if (s_.tme && s_.tkind != TexKind::None) {
+            const PageIv tp = page_iv(s_.tsw, s_.wu.min_out(), s_.wu.max_out(), s_.wv.min_out(), s_.wv.max_out());
+            if (meets(tp, fp) || meets(tp, zp)) return;
+            // Texture pages: all clean (unwritten or the texture's class),
+            // or all of one other class (every texel read is then a cross
+            // read of that one pair)?
+            const u8* pc = m_.page_classes();
+            const u8 cls = s_.tsw.cls, c0 = pc[tp.lo & 511u];
+            bool clean = tp.hi - tp.lo < 512u, uni = clean && c0 != 0 && c0 != cls;
+            for (u64 pg = tp.lo; (clean || uni) && pg <= tp.hi; ++pg) {
+                const u8 c = pc[pg & 511u];
+                clean = clean && (c == 0 || c == cls);
+                uni = uni && c == c0;
+            }
+            nocross_ = clean;
+            ucross_ = uni ? c0 : 0;
+        }
+        vec_ = true;
+    }
+    /// True when begin() chose span(); else the caller draws with pixel().
+    bool vec() const { return vec_; }
+    /// The pixels of `sp` (inside the scissor, not scan-masked, owned rows),
+    /// exactly as pixel() one after the other.
+    void span(const Span& sp) { (this->*sx_)(sp); }
+
 private:
     using PixelFn = void (Pipe::*)(s32, s32, const Frag&);
+    using SpanFn = void (Pipe::*)(const Span&);
 
+    /// Wrap with 32-bit fields (every field fits; texel indices are within
+    /// +-2^22).
+    struct Wrap32 {
+        s32 andm, orm, lo, hi;
+    };
+    static Wrap32 w32(const Wrap& w) {
+        return {static_cast<s32>(w.andm), static_cast<s32>(w.orm), static_cast<s32>(w.lo), static_cast<s32>(w.hi)};
+    }
+    GS_SSE41_INL static v4s wrap4(const Wrap32& w, v4s i) {
+        return vmin(vmax((i & w.andm) | w.orm, splat(w.lo)), splat(w.hi));  // lo <= hi
+    }
+    /// Four texels at wrapped (tx, ty) as ABGR8888 (texel()), with their
+    /// words and the page classes seen.
+    template <TexKind TK>
+    GS_SSE41_INL v4u fetch4(v4s tx, v4s ty, u32* word, u8* was) const {
+        const GsMemory::Swz& ts = s_.tsw;
+        const v4u utx = __builtin_convertvector(tx, v4u), uty = __builtin_convertvector(ty, v4u);
+        const v4u base = ts.base + (((uty >> ts.ph_log) * ts.ppr) << 11) + ((utx >> ts.pw_log) << 11);
+        const v4u idx = ((uty & ((1u << ts.ph_log) - 1u)) << ts.pw_log) | (utx & ((1u << ts.pw_log) - 1u));
+        const u32* words = m_.words();
+        const u8* pc = m_.page_classes();
+        v4u raw;
+        for (unsigned k = 0; k < 4; ++k) {
+            const u32 e = ts.lut[idx[k]];
+            const u32 wd = (base[k] + (e & 0x7FFu)) & (GsMemory::kWords - 1u);
+            word[k] = wd;
+            was[k] = pc[wd >> 11];
+            const u32 r = (words[wd] >> ((e >> 11) + ts.xshift)) & ts.mask;
+            if constexpr (TK == TexKind::Clut) raw[k] = clut_[r];  // r < 256 (T8*) / 16 (T4*)
+            else raw[k] = r;
+        }
+        if constexpr (TK == TexKind::C24) {
+            const v4u rgb = raw & 0xFFFFFFu;
+            const v4s clear = s_.aem ? (rgb == 0u) : splat(0);
+            return rgb | ((clear ? splatu(0) : splatu(s_.ta0)) << 24);
+        } else if constexpr (TK == TexKind::C16) {
+            const v4u r5 = raw & 31u, g5 = (raw >> 5) & 31u, b5 = (raw >> 10) & 31u;
+            const v4s clear = s_.aem ? ((r5 | g5 | b5) == 0u) : splat(0);
+            const v4u a = (raw & 0x8000u) != 0u ? splatu(s_.ta1) : (clear ? splatu(0) : splatu(s_.ta0));
+            return (r5 << 3) | (g5 << 11) | (b5 << 19) | (a << 24);
+        } else {
+            return raw;
+        }
+    }
+    /// u, v of pixels g .. g + 3 (the active ones divided for STQ spans).
+    GS_SSE41_INL static void uv4(const Span& sp, unsigned g, unsigned na, v4s& u, v4s& v) {
+        if (!sp.stq) {
+            u = load4(sp.u + g);
+            v = load4(sp.v + g);
+            return;
+        }
+        u = splat(0);
+        v = splat(0);
+        for (unsigned k = 0; k < na; ++k) {
+            const s64 i = static_cast<s64>(g + k);
+            const s64 nq = sp.nq0 + i * sp.dnq;
+            u[k] = static_cast<s32>(div_sat_shl(sp.ns0 + i * sp.dns, sp.ush, nq));
+            v[k] = static_cast<s32>(div_sat_shl(sp.nt0 + i * sp.dnt, sp.vsh, nq));
+        }
+    }
+    template <TexMode TM, TexKind TK>
+    GS_SSE41_INL v4u tex4(const Span& sp, unsigned g, unsigned na, bool notes);
+    template <TexMode TM, TexKind TK>
+    GS_SSE41 void span4(const Span& sp);
+    template <TexMode TM>
+    static SpanFn select_span_kind(TexKind k) {
+        switch (k) {
+            case TexKind::C32: return &Pipe::span4<TM, TexKind::C32>;
+            case TexKind::C24: return &Pipe::span4<TM, TexKind::C24>;
+            case TexKind::C16: return &Pipe::span4<TM, TexKind::C16>;
+            case TexKind::Clut: return &Pipe::span4<TM, TexKind::Clut>;
+            default: return &Pipe::span4<TM, TexKind::None>;
+        }
+    }
+    static SpanFn select_span(const State& st) {
+        if (!st.tme) return &Pipe::span4<TexMode::Off, TexKind::None>;
+        return st.bilinear ? select_span_kind<TexMode::Bilinear>(st.tkind)
+                           : select_span_kind<TexMode::Nearest>(st.tkind);
+    }
     // The texture stage is specialised per prim (sampling mode x texel
     // format); everything after it is shared (tail()). TexKind::None with a
     // sampling mode is an invalid TEX0.PSM: texels count and read as 0.
@@ -521,6 +749,16 @@ private:
     RowSel rows_;
     GsMemory::CrossLog* xlog_;  ///< nullptr: cross-format reads go straight to GsMemory
     PixelFn px_;
+    SpanFn sx_;  ///< span4 for this prim's sampling mode and texel format
+    Wrap32 wu_, wv_;
+    bool vec_ = false;
+    /// No texel of this prim can be a cross-format read (every texture page
+    /// is unwritten or of the texture's layout class): span4 may then skip
+    /// the texture of pixels already rejected.
+    bool nocross_ = false;
+    /// Nonzero: every texture page has this layout class, not the
+    /// texture's; once the pair is noted, texel reads are counted in bulk.
+    u8 ucross_ = 0;
 };
 
 template <TexMode TM, TexKind TK>
@@ -702,6 +940,278 @@ void Pipe::tail(u32 ux, u32 uy, s64 cr, s64 cg, s64 cb, u32 ca, u32 fz) {
     ++stats_.pixels;
 }
 
+// ---- the span path (M9) -------------------------------------------------------------------
+//
+// pixel_t() and tail() for a row segment, four pixels at a time in SSE4.1
+// vectors (GCC vector extensions; the host check is span_isa()): the same
+// integer formulas, in 32 bits (colours and alpha stay within 0..255 before
+// the blend, blend terms within +-2^16, texel indices within +-2^22, u and
+// v within +-2^30). Memory is read and written a pixel at a time: each
+// group of four reads its texels, old frame pixels and Z values, then
+// writes in pixel order, and Pipe::begin() only allows the path when no
+// write can reach a read of the same prim, so the order of the reads does
+// not matter. Cross-format texel reads are noted in pixel_t()'s order
+// (pixel by pixel, the bilinear texels in fetch order).
+
+template <TexMode TM, TexKind TK>
+GS_SSE41_INL v4u Pipe::tex4(const Span& sp, unsigned g, unsigned na, bool notes) {
+    if constexpr (TK == TexKind::None) {
+        return splatu(0);
+    } else if constexpr (TM == TexMode::Nearest) {
+        v4s u, v;
+        uv4(sp, g, na, u, v);
+        const v4s tx = wrap4(wu_, u >> 8), ty = wrap4(wv_, v >> 8);
+        u32 word[4];
+        u8 was[4];
+        const v4u t = fetch4<TK>(tx, ty, word, was);
+        const u8 cls = s_.tsw.cls;
+        bool cross = false;
+        if (notes)
+            for (unsigned k = 0; k < na; ++k) cross |= was[k] != 0 && was[k] != cls;
+        if (cross) [[unlikely]]
+            for (unsigned k = 0; k < na; ++k) m_.note_tex(s_.tsw, word[k], was[k], xlog_);
+        return t;
+    } else {
+        v4s u, v;
+        uv4(sp, g, na, u, v);
+        const v4s uu = u - 128, vv = v - 128;
+        const v4s i0 = uu >> 8, j0 = vv >> 8;
+        const v4s fu = uu & 255, fv = vv & 255;
+        const v4s tx0 = wrap4(wu_, i0), tx1 = wrap4(wu_, i0 + 1);
+        const v4s ty0 = wrap4(wv_, j0), ty1 = wrap4(wv_, j0 + 1);
+        u32 word[4][4];
+        u8 was[4][4];
+        const v4u t0 = fetch4<TK>(tx0, ty0, word[0], was[0]);
+        const v4u t1 = fetch4<TK>(tx1, ty0, word[1], was[1]);
+        const v4u t2 = fetch4<TK>(tx0, ty1, word[2], was[2]);
+        const v4u t3 = fetch4<TK>(tx1, ty1, word[3], was[3]);
+        const u8 cls = s_.tsw.cls;
+        bool cross = false;
+        if (notes)
+            for (unsigned k = 0; k < na; ++k)
+                for (unsigned j = 0; j < 4; ++j) cross |= was[j][k] != 0 && was[j][k] != cls;
+        if (cross) [[unlikely]]
+            for (unsigned k = 0; k < na; ++k)
+                for (unsigned j = 0; j < 4; ++j) m_.note_tex(s_.tsw, word[j][k], was[j][k], xlog_);
+        // sum c * wx * wy >> 16 as (h0 * (256 - fv) + h1 * fv) >> 16 with
+        // h = c0 * (256 - fu) + c1 * fu: the same integer (< 2^24).
+        const v4u ufu = __builtin_convertvector(fu, v4u), ufv = __builtin_convertvector(fv, v4u);
+        const v4u gu = 256u - ufu, gv = 256u - ufv;
+        v4u t = splatu(0);
+        for (unsigned c = 0; c < 32; c += 8) {
+            const v4u h0 = ((t0 >> c) & 255u) * gu + ((t1 >> c) & 255u) * ufu;
+            const v4u h1 = ((t2 >> c) & 255u) * gu + ((t3 >> c) & 255u) * ufu;
+            t |= ((h0 * gv + h1 * ufv) >> 16) << c;
+        }
+        return t;
+    }
+}
+
+template <TexMode TM, TexKind TK>
+GS_SSE41 void Pipe::span4(const Span& sp) {
+    const unsigned n = sp.n;
+    const u32 uy = static_cast<u32>(sp.y), ux0 = static_cast<u32>(sp.x0);
+    const u32* words = m_.words();
+    if constexpr (TM != TexMode::Off) {
+        stats_.texels += u64{n} * (TM == TexMode::Bilinear ? 4u : 1u);
+        if (xlog_) xlog_->y = sp.y;
+    }
+    const GsMemory::Swz& fs = s_.fsw;
+    const GsMemory::Swz& zs = s_.zsw;
+    const GsMemory::Swz::Row frow = fs.row(uy);
+    const bool z_on = s_.zvalid && !s_.zmsk;
+    const bool ztest = s_.zvalid && s_.zte;
+    const bool znever = ztest && s_.ztst == 0;
+    const bool zread = ztest && s_.ztst >= 2;
+    const GsMemory::Swz::Row zrow = (zread || z_on) ? zs.row(uy) : GsMemory::Swz::Row{0, 0};
+    const unsigned fbits = s_.fbits;
+    s32 dv4[4]{};
+    if (s_.dthe && fbits == 16) {
+        for (u32 k = 0; k < 4; ++k) {
+            s32 dv = static_cast<s32>((s_.dimx >> ((uy & 3u) * 16u + k * 4u)) & 7u);
+            if (dv & 4) dv -= 8;
+            dv4[k] = dv;
+        }
+    }
+    constexpr unsigned NT = TM == TexMode::Bilinear ? 4u : 1u;
+    u64 px = 0;
+    for (unsigned g = 0; g < n; g += 4) {
+        const unsigned na = n - g < 4 ? n - g : 4u;  // active lanes
+        // The texel reads of this group need no notes when none can be
+        // cross-format, or all are of one pair already noted (counted here).
+        bool bulk = true;
+        if constexpr (TM != TexMode::Off && TK != TexKind::None) {
+            if (!nocross_) {
+                bulk = ucross_ != 0 && m_.cross_noted(ucross_, s_.tsw.cls, xlog_);
+                if (bulk) m_.count_cross(u64{na} * NT, xlog_);
+            }
+        }
+        if (znever) {  // ZTST NEVER: nothing is written; only the texel reads count
+            if constexpr (TM != TexMode::Off)
+                if (!bulk) (void)tex4<TM, TK>(sp, g, na, true);
+            continue;
+        }
+
+        // Destination alpha test and depth test first (they read no texel):
+        // a group they kill needs no texture unless its reads may be
+        // cross-format (then they are counted as pixel_t() counts them).
+        v4s live = splat(-1);
+        GsMemory::Where fw[4], zwh[4];
+        v4u old = splatu(0), zold = splatu(0);
+        for (unsigned k = 0; k < 4; ++k) {
+            fw[k] = fs.at(frow, ux0 + g + k);
+            if (s_.need_old) old[k] = (words[fw[k].word] >> fw[k].shift) & fs.mask;
+        }
+        if (s_.date && fbits != 24) {
+            const unsigned bsh = fbits == 16 ? 15u : 31u;
+            live &= ((old >> bsh) & 1u) == s_.datm;
+        }
+        const v4u zmax = splatu(s_.zmax);
+        v4u z = load4(sp.z + g);
+        z = z > zmax ? zmax : z;
+        if (zread || z_on)
+            for (unsigned k = 0; k < 4; ++k) {
+                zwh[k] = zs.at(zrow, ux0 + g + k);
+                if (zread) zold[k] = (words[zwh[k].word] >> zwh[k].shift) & zs.mask;
+            }
+        if (zread) live &= s_.ztst == 2 ? z >= zold : z > zold;
+        if (bulk) {
+            bool any = false;
+            for (unsigned k = 0; k < na; ++k) any |= live[k] != 0;
+            if (!any) continue;
+        }
+
+        v4s cr = __builtin_convertvector(load4(sp.r + g), v4s);
+        v4s cg = __builtin_convertvector(load4(sp.g + g), v4s);
+        v4s cb = __builtin_convertvector(load4(sp.b + g), v4s);
+        v4s ca = __builtin_convertvector(load4(sp.a + g), v4s);
+
+        // Texture + colour function.
+        if constexpr (TM != TexMode::Off) {
+            const v4u t = tex4<TM, TK>(sp, g, na, !bulk);
+            const v4s tr = __builtin_convertvector(t & 0xFFu, v4s);
+            const v4s tg = __builtin_convertvector((t >> 8) & 0xFFu, v4s);
+            const v4s tb = __builtin_convertvector((t >> 16) & 0xFFu, v4s);
+            const v4s ta = __builtin_convertvector(t >> 24, v4s);
+            const v4s c255 = splat(255);
+            switch (s_.tfx) {
+                case 0:  // MODULATE
+                    cr = vmin((cr * tr) >> 7, c255);
+                    cg = vmin((cg * tg) >> 7, c255);
+                    cb = vmin((cb * tb) >> 7, c255);
+                    if (s_.tcc) ca = vmin((ca * ta) >> 7, c255);
+                    break;
+                case 1:  // DECAL
+                    cr = tr;
+                    cg = tg;
+                    cb = tb;
+                    if (s_.tcc) ca = ta;
+                    break;
+                default:  // HIGHLIGHT / HIGHLIGHT2
+                    cr = vmin(((cr * tr) >> 7) + ca, c255);
+                    cg = vmin(((cg * tg) >> 7) + ca, c255);
+                    cb = vmin(((cb * tb) >> 7) + ca, c255);
+                    if (s_.tcc) ca = s_.tfx == 2 ? vmin(ta + ca, c255) : ta;
+                    break;
+            }
+        }
+        // Fog.
+        if (s_.fge) {
+            const v4s fo = __builtin_convertvector(load4(sp.fog + g), v4s), nf = 255 - fo;
+            cr = (fo * cr + nf * static_cast<s32>(s_.fogr)) >> 8;
+            cg = (fo * cg + nf * static_cast<s32>(s_.fogg)) >> 8;
+            cb = (fo * cb + nf * static_cast<s32>(s_.fogb)) >> 8;
+        }
+
+        // Alpha test: which pixels write the frame / Z (-1 or 0 per lane).
+        v4s fbw = splat(-1), zw = splat(z_on ? -1 : 0), rgbo = splat(0);
+        if (s_.ate) {
+            const v4s ref = splat(static_cast<s32>(s_.aref));  // alpha and AREF are within 0..255
+            v4s pass;
+            switch (s_.atst) {
+                case 0: pass = splat(0); break;
+                case 1: pass = splat(-1); break;
+                case 2: pass = ca < ref; break;
+                case 3: pass = ca <= ref; break;
+                case 4: pass = ca == ref; break;
+                case 5: pass = ca >= ref; break;
+                case 6: pass = ca > ref; break;
+                default: pass = ca != ref; break;
+            }
+            switch (s_.afail) {
+                case 0: live &= pass; break;
+                case 1: zw &= pass; break;
+                case 2: fbw = pass; break;
+                default:
+                    zw &= pass;
+                    rgbo = ~pass;
+                    break;
+            }
+        }
+        live &= fbw | zw;
+
+        // Colour: blend, dither, clamp, FBA, FBMSK, the frame format.
+        v4u d32;
+        if (fbits == 16) {
+            d32 = ((old & 31u) << 3) | (((old >> 5) & 31u) << 11) | (((old >> 10) & 31u) << 19) | ((old & 0x8000u) << 16);
+        } else if (fbits == 24) {
+            d32 = (old & 0xFFFFFFu) | 0x80000000u;
+        } else {
+            d32 = old;
+        }
+        v4s orr = cr, og = cg, ob = cb;
+        if (s_.blend) {
+            const v4s dr = __builtin_convertvector(d32 & 0xFFu, v4s);
+            const v4s dg = __builtin_convertvector((d32 >> 8) & 0xFFu, v4s);
+            const v4s db = __builtin_convertvector((d32 >> 16) & 0xFFu, v4s);
+            const v4s da = __builtin_convertvector(d32 >> 24, v4s);
+            // Selectors: A/B/D take Cs (0), Cd (1) or 0; C takes As, Ad or FIX.
+            const v4s cc = s_.bc == 0 ? ca : (s_.bc == 1 ? da : splat(static_cast<s32>(s_.bfix)));
+            const v4s xr = (((pick3(s_.ba, cr, dr) - pick3(s_.bb, cr, dr)) * cc) >> 7) + pick3(s_.bd, cr, dr);
+            const v4s xg = (((pick3(s_.ba, cg, dg) - pick3(s_.bb, cg, dg)) * cc) >> 7) + pick3(s_.bd, cg, dg);
+            const v4s xb = (((pick3(s_.ba, cb, db) - pick3(s_.bb, cb, db)) * cc) >> 7) + pick3(s_.bd, cb, db);
+            const v4s on = s_.pabe ? ((ca & 0x80) != 0) : splat(-1);
+            orr = on ? xr : cr;
+            og = on ? xg : cg;
+            ob = on ? xb : cb;
+        }
+        if (s_.dthe && fbits == 16) {
+            const unsigned x = ux0 + g;
+            const v4s dv = {dv4[x & 3u], dv4[(x + 1) & 3u], dv4[(x + 2) & 3u], dv4[(x + 3) & 3u]};
+            orr += dv;
+            og += dv;
+            ob += dv;
+        }
+        if (s_.colclamp) {
+            const v4s c0 = splat(0), c255 = splat(255);
+            orr = vmin(vmax(orr, c0), c255);
+            og = vmin(vmax(og, c0), c255);
+            ob = vmin(vmax(ob, c0), c255);
+        } else {
+            orr &= 0xFF;
+            og &= 0xFF;
+            ob &= 0xFF;
+        }
+        const v4u a_out = (__builtin_convertvector(ca, v4u) & 0xFFu) | (s_.fba ? 0x80u : 0u);
+        const v4u n32 = __builtin_convertvector(orr, v4u) | (__builtin_convertvector(og, v4u) << 8) |
+                        (__builtin_convertvector(ob, v4u) << 16) | (a_out << 24);
+        const v4u mask = splatu(s_.fbmsk) | (__builtin_convertvector(rgbo, v4u) & 0xFF000000u);
+        const v4u m32 = (n32 & ~mask) | (d32 & mask);
+        const v4u w = fbits == 16 ? (((m32 >> 3) & 31u) | (((m32 >> 11) & 31u) << 5) | (((m32 >> 19) & 31u) << 10) |
+                                     ((m32 >> 31) << 15))
+                                  : m32;
+
+        // Writes, in pixel order.
+        for (unsigned k = 0; k < na; ++k) {
+            if (!live[k]) continue;
+            if (fbw[k]) m_.put(fs, fw[k], w[k]);
+            if (zw[k]) m_.put(zs, zwh[k], z[k]);
+            ++px;
+        }
+    }
+    stats_.pixels += px;
+}
+
 // ---- coverage -----------------------------------------------------------------------------
 
 struct V {
@@ -827,6 +1337,9 @@ void Drawer::sprite() {
     FloorStep su;
     if (s_.tme) su.init(static_cast<s128>((x0 * 16 - a.x) * (u1 - u0) * dsg), 16 * (u1 - u0) * dsg, dx * dsg);
     const bool fill = pipe_.fill_ok();
+    pipe_.begin(x0, x1, y0, y1);
+    const bool vec = pipe_.vec();
+    Span sp;
     const RowSel& rows = pipe_.rows();
     for (s64 y = y0; y <= y1; ++y) {
         if (!rows.owns(y)) {
@@ -834,20 +1347,32 @@ void Drawer::sprite() {
             continue;
         }
         if (pipe_.row_masked(y)) continue;
-        if (!s_.tme) {
-            if (fill) {
-                pipe_.fill_row(static_cast<s32>(y), static_cast<s32>(x0), static_cast<s32>(x1), fr);
-                continue;
-            }
-            for (s64 x = x0; x <= x1; ++x) pipe_.pixel(static_cast<s32>(x), static_cast<s32>(y), fr);
+        if (!s_.tme && fill) {
+            pipe_.fill_row(static_cast<s32>(y), static_cast<s32>(x0), static_cast<s32>(x1), fr);
             continue;
         }
-        fr.v = v0 + (y * 16 - a.y) * (v1 - v0) / dy;
+        if (s_.tme) fr.v = v0 + (y * 16 - a.y) * (v1 - v0) / dy;
         FloorStep u = su;
-        for (s64 x = x0; x <= x1; ++x, u.next()) {
-            fr.u = u0 + u.trunc();
-            pipe_.pixel(static_cast<s32>(x), static_cast<s32>(y), fr);
+        sp.y = static_cast<s32>(y);
+        sp.x0 = static_cast<s32>(x0);
+        sp.n = 0;
+        for (s64 x = x0; x <= x1; ++x) {
+            if (s_.tme) {
+                fr.u = u0 + u.trunc();
+                u.next();
+            }
+            if (vec) {
+                sp.add(fr);
+                if (sp.n == Span::kMax) {
+                    pipe_.span(sp);
+                    sp.n = 0;
+                    sp.x0 = static_cast<s32>(x + 1);
+                }
+            } else {
+                pipe_.pixel(static_cast<s32>(x), static_cast<s32>(y), fr);
+            }
         }
+        if (sp.n) pipe_.span(sp);
     }
 }
 
@@ -980,8 +1505,28 @@ void Drawer::triangle() {
     const bool zused = s_.zvalid;  // Z only reaches the depth test / Z write
     const unsigned ush = s_.tw + 8, vsh = s_.th + 8;
 
+    // Every row steps by the same quotient and remainder.
+    FloorStep sr, sg, sb, sa, sf, sz, su, sv;
+    sr.step(d_r, area);
+    sg.step(d_g, area);
+    sb.step(d_b, area);
+    sa.step(d_a, area);
+    sf.step(d_f, area);
+    sz.step(d_z, area);
+    su.step(d_s, area);
+    sv.step(d_t, area);
+
     Frag fr;
     if (!s_.iip) flat_colour(fr);
+    pipe_.begin(x0, x1, y0, y1);
+    const bool vec = pipe_.vec();
+    Span sp;
+    sp.stq = s_.tme && ti_.stq;
+    sp.ush = ush;
+    sp.vsh = vsh;
+    sp.dns = d_s;
+    sp.dnt = d_t;
+    sp.dnq = d_q;
     const RowSel& rows = pipe_.rows();
     for (s64 y = y0; y <= y1; ++y) {
         if (!rows.owns(y)) {
@@ -1008,15 +1553,14 @@ void Drawer::triangle() {
         if (empty || lo > hi) continue;
         for (unsigned i = 0; i < 3; ++i) w[i] += bx[i] * (lo - x0);
 
-        FloorStep sr, sg, sb, sa, sf, sz, su, sv;
         if (s_.iip) {
-            sr.init(dot(w, gr), d_r, area);
-            sg.init(dot(w, gg), d_g, area);
-            sb.init(dot(w, gb), d_b, area);
-            sa.init(dot(w, ga), d_a, area);
+            sr.start(dot(w, gr));
+            sg.start(dot(w, gg));
+            sb.start(dot(w, gb));
+            sa.start(dot(w, ga));
         }
-        if (s_.fge) sf.init(dot(w, gf), d_f, area);
-        if (zused) sz.init(dot(w, gz), d_z, area);
+        if (s_.fge) sf.start(dot(w, gf));
+        if (zused) sz.start(dot(w, gz));
         s64 ns = 0, nt = 0, nq = 0;
         if (s_.tme) {
             s128 as = 0, at = 0, aq = 0;
@@ -1028,8 +1572,8 @@ void Drawer::triangle() {
             if (!ti_.stq) {
                 // UV: non-negative weights and coordinates, the quotient never
                 // reaches div_sat's saturation.
-                su.init(as, d_s, area);
-                sv.init(at, d_t, area);
+                su.start(as);
+                sv.start(at);
             } else {
                 // |w_i| <= area < 2^36 and |s|,|t|,|q| < 2^24: fits 64 bits.
                 ns = static_cast<s64>(as);
@@ -1037,6 +1581,9 @@ void Drawer::triangle() {
                 nq = static_cast<s64>(aq);
             }
         }
+        sp.y = static_cast<s32>(y);
+        sp.x0 = static_cast<s32>(lo);
+        sp.n = 0;
         for (s64 x = lo; x <= hi; ++x) {
             if (s_.iip) {
                 fr.r = static_cast<u32>(sr.q);
@@ -1063,15 +1610,33 @@ void Drawer::triangle() {
                     su.next();
                     sv.next();
                 } else {
-                    fr.u = div_sat_shl(ns, ush, nq);
-                    fr.v = div_sat_shl(nt, vsh, nq);
+                    if (vec) {
+                        if (sp.n == 0) {
+                            sp.ns0 = ns;
+                            sp.nt0 = nt;
+                            sp.nq0 = nq;
+                        }
+                    } else {
+                        fr.u = div_sat_shl(ns, ush, nq);
+                        fr.v = div_sat_shl(nt, vsh, nq);
+                    }
                     ns += d_s;
                     nt += d_t;
                     nq += d_q;
                 }
             }
-            pipe_.pixel(static_cast<s32>(x), static_cast<s32>(y), fr);
+            if (vec) {
+                sp.add(fr);
+                if (sp.n == Span::kMax) {
+                    pipe_.span(sp);
+                    sp.n = 0;
+                    sp.x0 = static_cast<s32>(x + 1);
+                }
+            } else {
+                pipe_.pixel(static_cast<s32>(x), static_cast<s32>(y), fr);
+            }
         }
+        if (sp.n) pipe_.span(sp);
     }
 }
 
@@ -1144,6 +1709,9 @@ void Rasterizer::draw_rows(const Prim& p, const detail::State& st, s64 ofx, s64 
         default: break;
     }
 }
+
+void Rasterizer::set_span_path(bool on) { g_span_path.store(on, std::memory_order_relaxed); }
+bool Rasterizer::span_path() { return g_span_path.load(std::memory_order_relaxed); }
 
 bool Rasterizer::sprite_texels(const Prim& p, const detail::State& st, u32& u0, u32& u1, u32& v0, u32& v1) {
     if (p.type != prim_type::SPRITE || p.nverts < 2 || !st.tme) return false;

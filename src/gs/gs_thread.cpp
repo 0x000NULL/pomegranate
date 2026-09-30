@@ -547,6 +547,7 @@ void GsThread::front_main() {
             }
         }
         while (tail < head) {
+            const phase::Scope fw(phase::FrontWork, phase::g_front);
             exec(cmds_[tail % cmd_cap_]);
             ++tail;
             if (tail % kDoneEvery == 0 || tail == head) {
@@ -658,6 +659,7 @@ void GsThread::wait_done(u64 need) {
     min_done_ = min_done();
     if (need <= min_done_) return;
     ++diag_.waits;
+    const phase::Scope fl(phase::FrontWaitLanes, phase::g_front);
     drain_.wait([&] {
         for (const auto& w : lanes_)
             if (w->done.load() < need) return false;
@@ -768,6 +770,7 @@ void GsThread::exec_draw(const Cmd& c) {
     if (self_conflict) {
         // Drawn whole, in order, by the front.
         barrier();
+        const phase::Scope fs(phase::FrontSerial, phase::g_front);
         u32 clut[256];
         if (st.tme && st.tkind == detail::TexKind::Clut) detail::decode_clut(st, detail::clut_key(st), mem_, clut);
         front_xlog_.job = seq_;
@@ -837,7 +840,7 @@ void GsThread::exec_draw(const Cmd& c) {
     if (zacc) writes(zp, zid);
     wait_done(need);
 
-    j.clut = (st.tme && st.tkind == detail::TexKind::Clut) ? clut_slot(st) : clut_ring_.get();
+    j.clut =(st.tme && st.tkind == detail::TexKind::Clut) ? clut_slot(st) : clut_ring_.get();
     const u64 mine = seq_ + 1;
     publish(j);
     fp.each([&](u32 pg) {
@@ -867,6 +870,7 @@ void GsThread::worker_main(unsigned k) {
             const unsigned li = (at + i) % n;
             Lane& l = *lanes_[li];
             if (!open(l) || l.busy.exchange(true)) continue;
+            const phase::Scope wb(1, phase::g_worker[k % phase::kWorkerTags]);
             // Held: draw the next jobs of this lane's rows, in order.
             u64 next = l.done.load();
             const u64 pub = pub_.load();

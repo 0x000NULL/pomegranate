@@ -28,17 +28,26 @@ inline constexpr const char* kNames[Count] = {"other", "ee", "ee_idle", "iop", "
 
 inline std::atomic<u8> g_current{Other};
 
+/// The GS front thread's state (gs_thread.cpp), sampled the same way.
+enum : u8 { FrontIdle = 0, FrontWork, FrontSerial, FrontWaitLanes, FrontCount };
+inline constexpr const char* kFrontNames[FrontCount] = {"idle", "work", "serial_draw", "wait_lanes"};
+inline std::atomic<u8> g_front{FrontIdle};
+/// GS raster workers drawing (1) or not (0), by worker index.
+inline constexpr unsigned kWorkerTags = 32;
+inline std::atomic<u8> g_worker[kWorkerTags]{};
+
 /// Sets the tag for a scope and restores the previous one.
 class Scope {
 public:
-    explicit Scope(u8 p) : prev_(g_current.load(std::memory_order_relaxed)) {
-        g_current.store(p, std::memory_order_relaxed);
+    explicit Scope(u8 p, std::atomic<u8>& tag = g_current) : tag_(tag), prev_(tag.load(std::memory_order_relaxed)) {
+        tag_.store(p, std::memory_order_relaxed);
     }
-    ~Scope() { g_current.store(prev_, std::memory_order_relaxed); }
+    ~Scope() { tag_.store(prev_, std::memory_order_relaxed); }
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
 
 private:
+    std::atomic<u8>& tag_;
     u8 prev_;
 };
 

@@ -770,7 +770,7 @@ u32 rfloat(Rng& r, bool positive) {
 
 u64 r64(Rng& r) { return (u64{r.next()} << 32) | r.next(); }
 
-void random_regs(Rng& r, GsRegs& g) {
+void random_regs(Rng& r, GsRegs& g, bool far) {
     for (unsigned c = 0; c < 2; ++c) {
         const u32 off = c * 1u;  // _2 registers follow their _1 twin
         const u32 ofx = r.chance(80) ? 2048u * 16u - 16u * r.below(8) : r.below(0x10000);
@@ -782,7 +782,10 @@ void random_regs(Rng& r, GsRegs& g) {
         g.r[RG::SCISSOR_1 + off] = u64{sx0} | (u64{sx1 & 2047u} << 16) | (u64{sy0} << 32) | (u64{sy1 & 2047u} << 48);
         const u32 tpsm = r.pick(kTexPsm);
         const u32 tw = r.chance(90) ? r.below(8) : r.below(16), th = r.chance(90) ? r.below(8) : r.below(16);
-        const u64 tex0 = u64{r.below(1024)} | (u64{r.below(5)} << 14) | (u64{tpsm} << 20) | (u64{tw} << 26) |
+        // far: the texture well away from the frame and Z buffers (pages
+        // 256 and up), so most prims take the rasterizer's span path.
+        const u32 tbp = far && r.below(100) < 85 ? 0x2000u + r.below(0x1000) : r.below(1024);
+        const u64 tex0 = u64{tbp} | (u64{r.below(5)} << 14) | (u64{tpsm} << 20) | (u64{tw} << 26) |
                          (u64{th} << 30) | (u64{r.below(2)} << 34) | (u64{r.below(4)} << 35) |
                          (u64{r.below(2048)} << 37) | (u64{r.pick(kCpsm)} << 51) | (u64{r.below(2)} << 55) |
                          (u64{r.below(32)} << 56);
@@ -860,7 +863,7 @@ std::vector<u8> saved(GsMemory& m) {
     return s.data();
 }
 
-void run_seed(u64 seed, unsigned prims) {
+void run_seed(u64 seed, unsigned prims, bool far = false) {
     Rng r{seed};
     GsMemory ma, mb;
     for (u32 i = 0; i < GsMemory::kWords; ++i) ma.words()[i] = r.next();
@@ -871,11 +874,24 @@ void run_seed(u64 seed, unsigned prims) {
         ma.write(p, bp, 2, x, y, v);
         mb.write(p, bp, 2, x, y, v);
     }
+    if (far) {
+        // The far textures' pages (256 and up) in runs of four of one
+        // random layout class: a texture inside one run reads either no
+        // cross-format texel or only cross-format texels of one pair (the
+        // span path counts those in bulk), a larger one a mix.
+        for (u32 pg = 256; pg < 400; pg += 4) {
+            const u32 p = r.pick(kTexPsm), v = r.next();
+            for (u32 k = 0; k < 4; ++k) {
+                ma.write(p, (pg + k) * 32u, 1, 0, 0, v);
+                mb.write(p, (pg + k) * 32u, 1, 0, 0, v);
+            }
+        }
+    }
     GsRegs g;
     Rasterizer fast;
     RasterStats ref;
     for (unsigned n = 0; n < prims; ++n) {
-        if (n % 16 == 0) random_regs(r, g);
+        if (n % 16 == 0) random_regs(r, g, far);
         if (r.chance(10)) {
             const u64 tex0 = g.r[r.chance(50) ? RG::TEX0_1 : RG::TEX0_2] | (u64{1u + r.below(5)} << 61);
             const u64 texclut = r.next() & 0x3FFFFFu;
@@ -910,4 +926,14 @@ void run_seed(u64 seed, unsigned prims) {
 
 TEST_CASE("GS raster diff: fast paths match the M6 reference bit for bit") {
     for (u64 seed = 1; seed <= 6; ++seed) run_seed(seed * 0x9E3779B97F4A7C15ull, 1500);
+}
+
+TEST_CASE("GS raster diff: the span path (M9) and the per-pixel path match the M6 reference") {
+    // Textures mostly apart from the frame (the span path), some on it (the
+    // per-pixel path), with the span path on and then off.
+    for (const bool span : {true, false}) {
+        Rasterizer::set_span_path(span);
+        for (u64 seed = 11; seed <= 16; ++seed) run_seed(seed * 0x9E3779B97F4A7C15ull, 1500, true);
+    }
+    Rasterizer::set_span_path(true);
 }

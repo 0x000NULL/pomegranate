@@ -25,3 +25,4 @@
 # psdevwiki offline copy: third-party content, fetched by hand (docs/refs/psdevwiki/README.md)
 /docs/refs/psdevwiki/*
 !/docs/refs/psdevwiki/README.md
+__pycache__/

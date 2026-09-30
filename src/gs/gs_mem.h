@@ -189,6 +189,35 @@ public:
         }
         return get(s, w);
     }
+    /// M9: read_tex(s, w, log)'s bookkeeping alone, for the rasterizer's
+    /// span path that reads the texel words itself: `was` is
+    /// page_class(w.word >> 11) at the time of the read.
+    void note_tex(const Swz& s, u32 word, u8 was, CrossLog* log) {
+        if (was != 0 && was != s.cls) {
+            if (log)
+                note_cross_log(*log, word >> 11, was, s.cls, s.psm);
+            else
+                note_cross(word >> 11, was, s.cls, s.psm);
+        }
+    }
+    /// The layout class last written to each 8 KB page (kPages of them).
+    const u8* page_classes() const { return page_class_; }
+    /// M9: true when a read by class `cls` of a page of class `was` (both
+    /// nonzero, different) would only be counted: its (from, to) pair was
+    /// already noted where the read would go (`log`, or the counters here).
+    bool cross_noted(u8 was, u8 cls, const CrossLog* log) const {
+        const u64 bit = u64{1} << ((was - 1u) * 8u + (cls - 1u));
+        return ((log ? log->seen : cross_seen_) & bit) != 0;
+    }
+    /// `n` such reads at once: exactly what n note_tex() calls count then.
+    void count_cross(u64 n, CrossLog* log) {
+        if (log) {
+            log->reads += n;
+            log->seq += static_cast<u32>(n);
+        } else {
+            cross_reads_ += n;
+        }
+    }
     /// Applies `n` worker logs (and clears them). The first occurrences that
     /// are new are appended to `out` in drawing order when `out` is given
     /// (the caller logs them later with log_cross, from the emulation
