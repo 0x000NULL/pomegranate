@@ -64,7 +64,7 @@ struct Rig {
     Vu vu1{1, r1, m->micro1, m->data1, intc, &gif};
     unsigned ends[2]{};
 
-    explicit Rig(bool cache) {
+    explicit Rig(bool cache, bool fast = true) {
         gs.reset();
         gif.reset();
         intc.reset();
@@ -73,6 +73,8 @@ struct Rig {
         vu0.set_peer(&vu1);
         vu0.set_pair_cache(cache);
         vu1.set_pair_cache(cache);
+        vu0.set_fast_pairs(fast);
+        vu1.set_fast_pairs(fast);
         auto hook = [](void* self, unsigned n) { ++static_cast<Rig*>(self)->ends[n & 1]; };
         vu0.set_end_hook(this, hook);
         vu1.set_end_hook(this, hook);
@@ -149,9 +151,12 @@ void rewrite(Rng& r, Rig& a, Rig& b, unsigned n, u32 pcs) {
 
 void run_lockstep(u64 seed, unsigned n, unsigned slices) {
     Rng r{seed};
-    Rig a(true), b(false);
+    // a: the cache and the specialized pair handlers; b: neither (every
+    // pair decoded and run through the pre-M9 Generic body).
+    Rig a(true, true), b(false, false);
     REQUIRE(a.vu(n).pair_cache());
     REQUIRE(!b.vu(n).pair_cache());
+    REQUIRE(!b.vu(n).fast_pairs());
     const u32 pcs = a.vu(n).micro_size() / 8u;
     // Data memory and registers: small floats and addresses so loads,
     // stores and branches stay meaningful.
@@ -190,11 +195,11 @@ void run_lockstep(u64 seed, unsigned n, unsigned slices) {
 
 }  // namespace
 
-TEST_CASE("VU cache: random VU0 programs, rewritten between slices, match the uncached decoder") {
+TEST_CASE("VU cache: random VU0 programs, rewritten between slices, match the uncached generic decoder") {
     for (u64 seed = 1; seed <= 12; ++seed) run_lockstep(seed * 0x9E3779B97F4A7C15ull, 0, 400);
 }
 
-TEST_CASE("VU cache: random VU1 programs (EFU, XGKICK), rewritten between slices, match the uncached decoder") {
+TEST_CASE("VU cache: random VU1 programs (EFU, XGKICK), rewritten between slices, match the uncached generic decoder") {
     for (u64 seed = 1; seed <= 12; ++seed) run_lockstep(seed * 0xD1B54A32D192ED03ull, 1, 400);
 }
 
@@ -221,4 +226,14 @@ TEST_CASE("VU cache: a pair rewritten in place is decoded again") {
     g.vu1.start(0);
     g.vu1.run_to_idle();
     CHECK(g.r1.i == 0x12345678u);
+}
+
+#include "common/ps2float_avx512.h"
+
+TEST_CASE("VU cache: the SSE2 FMAC handlers (AVX-512 off) also match the uncached generic decoder") {
+    const bool was = ps2f::avx512::enabled();
+    ps2f::avx512::set_enabled(false);
+    for (u64 seed = 1; seed <= 6; ++seed) run_lockstep(seed * 0xBF58476D1CE4E5B9ull, 1, 400);
+    for (u64 seed = 1; seed <= 4; ++seed) run_lockstep(seed * 0x94D049BB133111EBull, 0, 400);
+    ps2f::avx512::set_enabled(was);
 }

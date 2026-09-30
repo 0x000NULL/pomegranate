@@ -100,6 +100,12 @@ struct UpperDecoded {
     u32 vf_read = 0;  ///< upper_regs(op).vf_read
 };
 UpperDecoded decode_upper(u32 op);
+/// M9: a specialized handler for the upper word (the FMAC ADD/SUB/MUL/MADD/
+/// MSUB forms with ft, bc, I or Q), the same effect as exec_upper; null for
+/// every other op. Picked once per decoded pair (AVX-512 when
+/// ps2f::avx512::enabled() at that time, else SSE2).
+using UpperFn = void (*)(Vu& vu, u32 op, UpperOut& out);
+UpperFn upper_fast_fn(const UpperDecoded& d);
 /// True if the lower word `op` has no effect at all (MOVE / MR32 to vf0 or
 /// with an empty dest, which is how assemblers encode the lower NOP): the
 /// core may skip exec_lower and commit_lower for it.

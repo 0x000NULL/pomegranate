@@ -2,7 +2,7 @@
 //
 //   ps2emu bench <image> [--frames N] [--warmup W] [--input F]
 //                        [--load-state S] [--save-state S] [--mc1 F] [--mc2 F]
-//                        [--jit] [--gs-threads N]
+//                        [--jit] [--gs-threads N] [--phases]
 //
 // Boots like `run`, optionally loads a state, runs W untimed warm-up frames,
 // then times N frames and reports emulated frames per second, % of real
@@ -16,12 +16,14 @@
 // the Phase 2 §2.7 gate. Host time is read here, in the frontend only; the Machine never sees
 // it (determinism rule, PS2EMU_PROMPT.md rule 6).
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "card_file.h"
@@ -29,6 +31,7 @@
 #include "commands.h"
 #include "common/input.h"
 #include "common/log.h"
+#include "common/phase.h"
 #include "disc/block_device.h"
 #include "machine/machine.h"
 
@@ -63,7 +66,7 @@ int fail(const char* what, const std::string& detail) {
 int cmd_bench(int argc, char** argv) {
     std::string image, input_path, load_state, save_state, mc[2];
     s64 frames = 600, warmup = 0;
-    bool jit = false;
+    bool jit = false, phases = false;
     unsigned gs_threads = 0;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
@@ -81,6 +84,8 @@ int cmd_bench(int argc, char** argv) {
             mc[a[4] - '1'] = argv[++i];
         } else if (a == "--jit") {
             jit = true;
+        } else if (a == "--phases") {
+            phases = true;
         } else if (a == "--gs-threads" && i + 1 < argc) {
             s64 n = 0;
             if (!parse_s64(argv[++i], n) || n > 64) return usage();
@@ -144,6 +149,18 @@ int cmd_bench(int argc, char** argv) {
     std::vector<double> frame_secs;
     frame_secs.reserve(static_cast<size_t>(frames));
     RunResult r;
+    // M9 (--phases): the emulation thread's phase (common/phase.h), sampled
+    // every millisecond by a host thread over the timed frames. Off by
+    // default: the timed numbers are taken without the extra thread.
+    std::atomic<bool> sampling{phases};
+    u64 phase_hits[phase::Count]{};
+    std::thread sampler([&] {
+        while (sampling.load(std::memory_order_relaxed)) {
+            const u8 ph = phase::g_current.load(std::memory_order_relaxed);
+            if (ph < phase::Count) ++phase_hits[ph];
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
     const auto t0 = std::chrono::steady_clock::now();
     auto tf = t0;
     for (s64 i = 0; i < frames; ++i) {
@@ -154,6 +171,8 @@ int cmd_bench(int argc, char** argv) {
         if (r.reason != StopReason::BudgetFrames) break;
     }
     const double secs = std::chrono::duration<double>(tf - t0).count();
+    sampling.store(false);
+    sampler.join();
     std::sort(frame_secs.begin(), frame_secs.end(), [](double x, double y) { return x > y; });
     const size_t slow_n = std::min(frame_secs.size(), std::max<size_t>(1, frame_secs.size() / 100));
     double slow_sum = 0;
@@ -181,6 +200,15 @@ int cmd_bench(int argc, char** argv) {
     std::printf("iop_mips: %.1f\n", per_s(m.iop_core().s.instructions - iop0));
     std::printf("vu1_mpairs: %.2f\n", per_s(m.vu(1).pairs() - vu0));
     std::printf("gs_mpixels: %.2f\n", per_s(m.raster().stats.pixels - px0));
+    u64 phase_total = 0;
+    for (u64 h : phase_hits) phase_total += h;
+    if (phase_total) {
+        std::printf("phases:");
+        for (unsigned i = 0; i < phase::Count; ++i)
+            std::printf(" %s %.1f%%", phase::kNames[i],
+                        100.0 * static_cast<double>(phase_hits[i]) / static_cast<double>(phase_total));
+        std::printf("\n");
+    }
     if (jit)
         std::printf("jit: compiled %" PRIu64 " (evictions %" PRIu64 ", stale %" PRIu64 ", arena resets %" PRIu64
                     ") dispatched %" PRIu64 " fallbacks %" PRIu64 "\n",

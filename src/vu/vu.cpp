@@ -84,11 +84,14 @@
 
 #include "common/counters.h"
 #include "common/log.h"
+#include "common/phase.h"
 #include "common/savestate.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
 #include "gs/gif.h"
+#include "vu/vu_alu.h"
 #include "vu/vu_ops.h"
+#include "vu/vu_ops_decode.h"
 
 namespace ps2::vu {
 
@@ -170,11 +173,28 @@ void commit_lower(Vu& vu, const LowerOut& lo) {
     }
 }
 
+/// The fast lower classes' operations (Vu::Decoded::op).
+namespace FastOp {
+enum : u8 {
+    IADD, ISUB, IADDI, IAND, IOR, IADDIU, ISUBIU,              // Lo::IAlu
+    LQ, LQI, LQD,                                              // Lo::LoadQ
+    SQ, SQI, SQD,                                              // Lo::StoreQ
+    MOVE, MR32, MFIR,                                          // Lo::MoveVf
+    B, BAL, JR, JALR, IBEQ, IBNE, IBLTZ, IBGTZ, IBLEZ, IBGEZ,  // Lo::Branch
+};
+}  // namespace FastOp
+
 }  // namespace
 
 Vu::Vu(unsigned n, VuRegs& regs, u8* micro, u8* data, ee::Intc& intc, gs::Gif* gif)
     : n_(n), r_(regs), micro_(micro), data_(data), intc_(intc), gif_(gif) {
     set_pair_cache(true);
+}
+
+void Vu::set_fast_pairs(bool on) {
+    fast_ = on;
+    if (cache_)
+        for (u32 i = 0; i < micro_size() / 8u; ++i) cache_[i].valid = false;
 }
 
 void Vu::set_pair_cache(bool on) {
@@ -184,7 +204,95 @@ void Vu::set_pair_cache(bool on) {
         cache_.reset();
 }
 
-void Vu::decode_pair(Decoded& d, u64 raw) {
+/// The handler for a lower class and whether the upper op is a NOP.
+template <Vu::Lo L>
+Vu::PairFn Vu::pick(bool unop) {
+    return unop ? &Vu::step_t<L, true> : &Vu::step_t<L, false>;
+}
+
+/// Picks the pair handler (vu.h Vu::Lo): the fast classes are the lower
+/// ops with no Q/P, flag, WAIT or XGKICK effect; encodings as exec_lower
+/// decodes them (vu_ops_decode.h). The I bit is always Generic.
+void Vu::classify_lower(Decoded& d, u32 w, bool fast) {
+    namespace lo = dec::lo;
+    d.it = static_cast<u8>(dec::it(w));
+    d.is = static_cast<u8>(dec::is(w));
+    d.id = static_cast<u8>(dec::id(w));
+    d.ft = static_cast<u8>(dec::ft(w));
+    d.fs = static_cast<u8>(dec::fs(w));
+    d.dest = static_cast<u8>(dec::dest(w));
+    d.op = 0;
+    d.imm = 0;
+    Lo c = Lo::Generic;
+    auto as = [&](Lo cls, u8 op, u32 imm) {
+        c = cls;
+        d.op = op;
+        d.imm = imm;
+    };
+    const u32 op7 = dec::op7(w);
+    if (d.ibit) {
+        c = Lo::Generic;
+    } else if (d.lower_nop) {
+        c = Lo::Nop;
+    } else if (op7 == lo::SPECIAL) {
+        const u32 o6 = dec::op6(w);
+        switch (o6) {
+            case lo::IADD: as(Lo::IAlu, FastOp::IADD, 0); break;
+            case lo::ISUB: as(Lo::IAlu, FastOp::ISUB, 0); break;
+            case lo::IADDI: as(Lo::IAlu, FastOp::IADDI, static_cast<u32>(dec::imm5(w))); break;
+            case lo::IAND: as(Lo::IAlu, FastOp::IAND, 0); break;
+            case lo::IOR: as(Lo::IAlu, FastOp::IOR, 0); break;
+            default:
+                if (o6 >= 0x3Cu) {
+                    switch (dec::op11(w)) {
+                        case lo::MOVE: as(Lo::MoveVf, FastOp::MOVE, 0); break;
+                        case lo::MR32: as(Lo::MoveVf, FastOp::MR32, 0); break;
+                        case lo::MFIR: as(Lo::MoveVf, FastOp::MFIR, 0); break;
+                        case lo::LQI: as(Lo::LoadQ, FastOp::LQI, 0); break;
+                        case lo::LQD: as(Lo::LoadQ, FastOp::LQD, 0); break;
+                        case lo::SQI: as(Lo::StoreQ, FastOp::SQI, 0); break;
+                        case lo::SQD: as(Lo::StoreQ, FastOp::SQD, 0); break;
+                        default: break;
+                    }
+                }
+                break;
+        }
+    } else {
+        const u32 imm11 = static_cast<u32>(dec::imm11(w));
+        switch (op7) {
+            case lo::LQ: as(Lo::LoadQ, FastOp::LQ, imm11); break;
+            case lo::SQ: as(Lo::StoreQ, FastOp::SQ, imm11); break;
+            case lo::IADDIU: as(Lo::IAlu, FastOp::IADDIU, dec::imm15(w)); break;
+            case lo::ISUBIU: as(Lo::IAlu, FastOp::ISUBIU, dec::imm15(w)); break;
+            case lo::B: as(Lo::Branch, FastOp::B, imm11); break;
+            case lo::BAL: as(Lo::Branch, FastOp::BAL, imm11); break;
+            case lo::JR: as(Lo::Branch, FastOp::JR, 0); break;
+            case lo::JALR: as(Lo::Branch, FastOp::JALR, 0); break;
+            case lo::IBEQ: as(Lo::Branch, FastOp::IBEQ, imm11); break;
+            case lo::IBNE: as(Lo::Branch, FastOp::IBNE, imm11); break;
+            case lo::IBLTZ: as(Lo::Branch, FastOp::IBLTZ, imm11); break;
+            case lo::IBGTZ: as(Lo::Branch, FastOp::IBGTZ, imm11); break;
+            case lo::IBLEZ: as(Lo::Branch, FastOp::IBLEZ, imm11); break;
+            case lo::IBGEZ: as(Lo::Branch, FastOp::IBGEZ, imm11); break;
+            default: break;
+        }
+    }
+    if (!fast) c = Lo::Generic;
+    d.upfn = fast ? upper_fast_fn(d.up) : nullptr;
+    d.lo = c;
+    const bool unop = d.up.nop;
+    switch (c) {
+        case Lo::Nop: d.fn = pick<Lo::Nop>(unop); break;
+        case Lo::IAlu: d.fn = pick<Lo::IAlu>(unop); break;
+        case Lo::LoadQ: d.fn = pick<Lo::LoadQ>(unop); break;
+        case Lo::StoreQ: d.fn = pick<Lo::StoreQ>(unop); break;
+        case Lo::MoveVf: d.fn = pick<Lo::MoveVf>(unop); break;
+        case Lo::Branch: d.fn = pick<Lo::Branch>(unop); break;
+        default: d.fn = pick<Lo::Generic>(unop); break;
+    }
+}
+
+void Vu::decode_pair(Decoded& d, u64 raw, bool fast) {
     const u32 lower = static_cast<u32>(raw), upper = static_cast<u32>(raw >> 32);
     d.raw = raw;
     d.valid = true;
@@ -194,6 +302,7 @@ void Vu::decode_pair(Decoded& d, u64 raw) {
     if (!d.ibit) reads |= lower_regs(lower).vf_read;
     d.vf_read = reads & ~1u;
     d.lower_nop = !d.ibit && lower_is_nop(lower);
+    classify_lower(d, lower, fast);
 }
 
 // --- run state -------------------------------------------------------------------
@@ -260,6 +369,7 @@ void Vu::write_fbrst(u32 bits) {
 }
 
 void Vu::run_to(Cycles t) {
+    const phase::Scope ph(phase::Vu);
     while (running_ && clock_ < t) {
         if (kick_stall_ && !resolve_kick_stall(t)) {
             clock_ = t;  // waiting for PATH1
@@ -281,6 +391,7 @@ bool Vu::resolve_kick_stall(Cycles limit) {
 }
 
 bool Vu::run_to_idle(u64 max_pairs) {
+    const phase::Scope ph(phase::Vu);
     u64 n = 0;
     while (running_) {
         if (n >= max_pairs) {
@@ -298,6 +409,7 @@ bool Vu::run_to_idle(u64 max_pairs) {
 }
 
 bool Vu::run_to_mbit(u64 max_pairs) {
+    const phase::Scope ph(phase::Vu);
     u64 n = 0;
     while (running_) {
         if (n >= max_pairs) {
@@ -359,11 +471,28 @@ void Vu::step() {
     const u64 raw = u64{lower} | (u64{upper} << 32);
     Decoded scratch;
     Decoded* d = cache_ ? &cache_[pc_] : &scratch;
-    if (!d->valid || d->raw != raw) decode_pair(*d, raw);
-    const bool ibit = d->ibit;
+    if (!d->valid || d->raw != raw) decode_pair(*d, raw, fast_);
+    d->fn(*this, *d);
+}
+
+template <Vu::Lo L, bool UNop>
+void Vu::step_t(Vu& vu, const Decoded& d) {
+    vu.step_body<L, UNop>(d);
+}
+
+// One pair. M9: specialized per lower class (vu.h Vu::Lo) and upper NOP.
+// Lo::Generic is the pre-M9 step() body (exec_lower into a LowerOut, the
+// FDIV/EFU/WAIT stall, commit_lower, XGKICK); the fast classes compute the
+// same result directly: the lower op reads the registers before the upper
+// op writes them and commits after it (a lower VF write wins), stores go
+// to memory at once, as exec_lower does.
+template <Vu::Lo L, bool UNop>
+void Vu::step_body(const Decoded& d) {
+    const u32 lower = static_cast<u32>(d.raw), upper = static_cast<u32>(d.raw >> 32);
+    const bool ibit = L == Lo::Generic && d.ibit;
 
     // FMAC read-after-write hazard: stall until every VF source is ready.
-    u32 reads = d->vf_read;
+    u32 reads = d.vf_read;
     Cycles at = clock_;
     while (reads) {
         const unsigned i = static_cast<unsigned>(std::countr_zero(reads));
@@ -371,48 +500,199 @@ void Vu::step() {
         reads &= reads - 1u;
     }
     clock_ = at;
-    bool flags_changed = land_pending(false);
+    bool flags_changed = (q_.active || p_.active) ? land_pending(false) : false;
 
     LowerOut lo{};
-    if (!ibit && !d->lower_nop) {
-        exec_lower(*this, lower, lo);
-        // FDIV / EFU unit busy and WAITQ / WAITP: the whole pair waits,
-        // then the lower word is evaluated again at the new clock.
-        Cycles wait = clock_;
-        bool force_p = false;
-        if ((lo.wait_q || lo.q_start) && q_.active) wait = std::max(wait, q_.ready);
-        if ((lo.wait_p || lo.p_start) && p_.active) {
-            wait = std::max(wait, p_.ready - 1);
-            force_p = true;
-        }
-        if (wait != clock_ || force_p) {
-            clock_ = wait;
-            flags_changed |= land_pending(force_p);
-            lo = LowerOut{};
+    // Fast classes: the lower result, computed before the upper op writes.
+    bool f_vi = false, f_vf = false, f_alu = false, f_branch = false;
+    unsigned f_vi_n = 0, f_vf_n = 0;
+    u16 f_vi_v = 0;
+    u128 f_vf_v{};
+    u32 f_target = 0;
+    auto set_vi = [&](unsigned n, u32 v) {
+        n &= 15u;
+        if (n == 0) return;
+        f_vi = true;
+        f_vi_n = n;
+        f_vi_v = static_cast<u16>(v & 0xFFFFu);
+    };
+    auto set_vf = [&](unsigned n, const u128& v) {
+        n &= 31u;
+        if (n == 0 || d.dest == 0) return;
+        f_vf = true;
+        f_vf_n = n;
+        f_vf_v = v;
+    };
+    auto vf_bits = [&](unsigned n) {
+        const Vec4 v = read_vf(r_, n);
+        u128 q;
+        for (unsigned c = 0; c < 4; ++c) q.w[c] = v.c[c].bits;
+        return q;
+    };
+    const u16* vi = r_.vi;
+    (void)set_vi;
+    (void)set_vf;
+    (void)vf_bits;
+    (void)vi;
+    if constexpr (L == Lo::Generic) {
+        if (!ibit) {
             exec_lower(*this, lower, lo);
+            // FDIV / EFU unit busy and WAITQ / WAITP: the whole pair waits,
+            // then the lower word is evaluated again at the new clock.
+            Cycles wait = clock_;
+            bool force_p = false;
+            if ((lo.wait_q || lo.q_start) && q_.active) wait = std::max(wait, q_.ready);
+            if ((lo.wait_p || lo.p_start) && p_.active) {
+                wait = std::max(wait, p_.ready - 1);
+                force_p = true;
+            }
+            if (wait != clock_ || force_p) {
+                clock_ = wait;
+                flags_changed |= land_pending(force_p);
+                lo = LowerOut{};
+                exec_lower(*this, lower, lo);
+            }
+        }
+    } else if constexpr (L == Lo::IAlu) {
+        const u32 s = vi[d.is], t = vi[d.it];
+        switch (d.op) {
+            case FastOp::IADD: set_vi(d.id, s + t); break;
+            case FastOp::ISUB: set_vi(d.id, s - t); break;
+            case FastOp::IADDI: set_vi(d.it, s + d.imm); break;
+            case FastOp::IAND: set_vi(d.id, s & t); break;
+            case FastOp::IOR: set_vi(d.id, s | t); break;
+            case FastOp::IADDIU: set_vi(d.it, s + d.imm); break;
+            default: set_vi(d.it, s - d.imm); break;  // ISUBIU
+        }
+        f_alu = f_vi;
+    } else if constexpr (L == Lo::LoadQ) {
+        switch (d.op) {
+            case FastOp::LQ: set_vf(d.ft, load_q((vi[d.is] + d.imm) & 0xFFFFu)); break;
+            case FastOp::LQI:
+                set_vf(d.ft, load_q(vi[d.is]));
+                set_vi(d.is, vi[d.is] + 1u);
+                break;
+            default: {  // LQD
+                const u32 a = (vi[d.is] - 1u) & 0xFFFFu;
+                set_vf(d.ft, load_q(a));
+                set_vi(d.is, a);
+                break;
+            }
+        }
+    } else if constexpr (L == Lo::StoreQ) {
+        switch (d.op) {
+            case FastOp::SQ: store_q((vi[d.it] + d.imm) & 0xFFFFu, vf_bits(d.fs), d.dest); break;
+            case FastOp::SQI:
+                store_q(vi[d.it], vf_bits(d.fs), d.dest);
+                set_vi(d.it, vi[d.it] + 1u);
+                break;
+            default: {  // SQD
+                const u32 a = (vi[d.it] - 1u) & 0xFFFFu;
+                store_q(a, vf_bits(d.fs), d.dest);
+                set_vi(d.it, a);
+                break;
+            }
+        }
+    } else if constexpr (L == Lo::MoveVf) {
+        switch (d.op) {
+            case FastOp::MOVE: set_vf(d.ft, vf_bits(d.fs)); break;
+            case FastOp::MR32: {
+                const u128 a = vf_bits(d.fs);
+                u128 q;
+                q.w[0] = a.w[1];
+                q.w[1] = a.w[2];
+                q.w[2] = a.w[3];
+                q.w[3] = a.w[0];
+                set_vf(d.ft, q);
+                break;
+            }
+            default: {  // MFIR
+                const u32 v = static_cast<u32>(static_cast<s32>(static_cast<s16>(vi[d.is])));
+                u128 q;
+                for (unsigned c = 0; c < 4; ++c) q.w[c] = v;
+                set_vf(d.ft, q);
+                break;
+            }
+        }
+    } else if constexpr (L == Lo::Branch) {
+        const u32 rel = pc_ + 1u + d.imm;
+        switch (d.op) {
+            case FastOp::B:
+                f_branch = true;
+                f_target = rel;
+                break;
+            case FastOp::BAL:
+                f_branch = true;
+                f_target = rel;
+                set_vi(d.it, pc_ + 2u);
+                break;
+            case FastOp::JR:
+                f_branch = true;
+                f_target = vi[d.is];
+                break;
+            case FastOp::JALR:
+                f_branch = true;
+                f_target = vi[d.is];
+                set_vi(d.it, pc_ + 2u);
+                break;
+            default: {
+                const s16 a = static_cast<s16>(branch_vi(d.is)), b = static_cast<s16>(branch_vi(d.it));
+                bool take;
+                switch (d.op) {
+                    case FastOp::IBEQ: take = a == b; break;
+                    case FastOp::IBNE: take = a != b; break;
+                    case FastOp::IBLTZ: take = a < 0; break;
+                    case FastOp::IBGTZ: take = a > 0; break;
+                    case FastOp::IBLEZ: take = a <= 0; break;
+                    default: take = a >= 0; break;  // IBGEZ
+                }
+                if (take) {
+                    f_branch = true;
+                    f_target = rel;
+                }
+                break;
+            }
         }
     }
 
-    UpperOut uo{};
-    exec_upper(*this, upper, d->up, uo);
-    if (uo.vf_written > 0 && uo.vf_written < 32) vf_ready_[uo.vf_written] = clock_ + kFmacLatency;
-    flags_changed |= uo.flags_written || uo.clip_written;
+    if constexpr (!UNop) {
+        UpperOut uo{};
+        if (d.upfn)
+            d.upfn(*this, upper, uo);
+        else
+            exec_upper(*this, upper, d.up, uo);
+        if (uo.vf_written > 0 && uo.vf_written < 32) vf_ready_[uo.vf_written] = clock_ + kFmacLatency;
+        flags_changed |= uo.flags_written || uo.clip_written;
+    }
 
-    if (ibit) {
-        r_.i = lower;
-        ialu_valid_ = false;
-    } else if (d->lower_nop) {
-        ialu_valid_ = false;  // what committing an empty LowerOut does
+    if constexpr (L == Lo::Generic) {
+        if (ibit) {
+            r_.i = lower;
+            ialu_valid_ = false;
+        } else {
+            // Remember an integer calculation write for the next pair's branch.
+            ialu_valid_ = lo.int_alu && lo.vi_write && (lo.vi & 15u) != 0;
+            if (ialu_valid_) {
+                ialu_vi_ = static_cast<u8>(lo.vi & 15u);
+                ialu_old_ = r_.vi[ialu_vi_];
+                ialu_next_ = clock_ + 1;
+            }
+            commit_lower(*this, lo);
+            flags_changed |= lo.status_write || lo.clip_write;
+        }
     } else {
-        // Remember an integer calculation write for the next pair's branch.
-        ialu_valid_ = lo.int_alu && lo.vi_write && (lo.vi & 15u) != 0;
-        if (ialu_valid_) {
-            ialu_vi_ = static_cast<u8>(lo.vi & 15u);
-            ialu_old_ = r_.vi[ialu_vi_];
+        ialu_valid_ = f_alu;
+        if (f_alu) {
+            ialu_vi_ = static_cast<u8>(f_vi_n);
+            ialu_old_ = r_.vi[f_vi_n];
             ialu_next_ = clock_ + 1;
         }
-        commit_lower(*this, lo);
-        flags_changed |= lo.status_write || lo.clip_write;
+        if (f_vf) {
+            for (unsigned c = 0; c < 4; ++c)
+                if (d.dest & (8u >> c)) r_.vf[f_vf_n].w[c] = f_vf_v.w[c];
+            vf_ready_[f_vf_n] = clock_ + kFmacLatency;
+        }
+        if (f_vi) r_.vi[f_vi_n] = f_vi_v;
     }
     if (flags_changed) push_flags(clock_ + kFlagLatency);
 
@@ -423,9 +703,10 @@ void Vu::step() {
         next = branch_target_;
         branch_pending_ = false;
     }
-    if (!ibit && lo.branch) {
+    const bool br = L == Lo::Generic ? (!ibit && lo.branch) : f_branch;
+    if (br) {
         branch_pending_ = true;
-        branch_target_ = lo.target & pc_mask();
+        branch_target_ = (L == Lo::Generic ? lo.target : f_target) & pc_mask();
     }
     if (!in_end_slot) {
         u32 bits = 0;
@@ -448,16 +729,18 @@ void Vu::step() {
     ++pairs_;
     ++clock_;
 
-    if (!ibit && lo.xgkick) {
-        if (!gif_) {
-            VU_COUNT("XGKICK on VU0");
-        } else {
-            if (kick_.active) xgkick_continue(clock_);
-            if (kick_.active) {
-                kick_stall_ = true;
-                kick_stall_qaddr_ = lo.xgkick_qaddr;
+    if constexpr (L == Lo::Generic) {
+        if (!ibit && lo.xgkick) {
+            if (!gif_) {
+                VU_COUNT("XGKICK on VU0");
             } else {
-                xgkick_start(lo.xgkick_qaddr, clock_);  // clock_: the cycle after the XGKICK pair
+                if (kick_.active) xgkick_continue(clock_);
+                if (kick_.active) {
+                    kick_stall_ = true;
+                    kick_stall_qaddr_ = lo.xgkick_qaddr;
+                } else {
+                    xgkick_start(lo.xgkick_qaddr, clock_);  // clock_: the cycle after the XGKICK pair
+                }
             }
         }
     }

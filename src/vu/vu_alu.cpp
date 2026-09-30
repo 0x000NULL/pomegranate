@@ -1,6 +1,8 @@
 #include "vu/vu_alu.h"
 
 #include "common/log.h"
+#include "common/ps2float_avx512.h"
+#include "common/ps2float_simd.h"
 
 namespace ps2::vu {
 
@@ -44,31 +46,6 @@ static_assert(mac_bits_x(Flag::Z) == mac::z_bit(0) && mac_bits_x(Flag::S) == mac
 static_assert(u32{Flag::Z} == stat::Z && u32{Flag::S} == stat::S && u32{Flag::U} == stat::U &&
               u32{Flag::O} == stat::O);
 
-/// Applies a per-lane ps2f op to the selected lanes, writes fd and the flags
-/// (the same effect as write_vf + update_mac_status, with the MAC and status
-/// bits gathered in the lane loop).
-template <class Op>
-inline void fmac_apply(VuRegs& r, unsigned fd, unsigned dest, Op op) {
-    u32 out[4] = {0, 0, 0, 0};
-    u32 mac = 0;
-    u32 cur = 0;
-    for (unsigned c = 0; c < 4; ++c) {
-        if (!dest_has(dest, c)) continue;
-        const Result res = op(c);
-        out[c] = res.v.bits;
-        const u32 f = res.flags & 0xFu;
-        cur |= f;
-        mac |= mac_bits_x(f) >> c;
-    }
-    if (fd != 0) {
-        u128& dst = (fd == kAcc) ? r.acc : r.vf[fd & 31u];
-        for (unsigned c = 0; c < 4; ++c)
-            if (dest_has(dest, c)) dst.w[c] = out[c];
-    }
-    r.mac = mac;
-    r.status = (r.status & ~(stat::Z | stat::S | stat::U | stat::O)) | cur | (cur << 6);
-}
-
 /// FDIV status update: current I/D (bits 4..5) replaced, sticky IS/DS
 /// (bits 10..11) OR'd. Q takes the value.
 void fdiv_commit(VuRegs& r, const Result& res) {
@@ -108,26 +85,41 @@ Result frsqrt(ps2float a, ps2float b) {
 
 // --- FMAC ----------------------------------------------------------------------
 
+// M9 (DECISIONS #86): ADD/SUB/MUL/MADD/MSUB compute all four lanes at once,
+// on the host float unit where ps2f::avx512 is enabled (exact truncating
+// AVX-512 with integer fix-ups), else with the exact SSE2 integer kernels
+// (common/ps2float_simd.h); both equal the scalar ps2f ops lane for lane.
+// fmac_store4 keeps the dest lanes and gathers the flags as the pre-M9 per-lane
+// fmac_apply did (frozen in tests/unit/ps2float_simd_test.cpp).
+
+inline __m128i load4(const Vec4& v) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(v.c)); }
+inline __m128i load_acc(const VuRegs& r) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(r.acc.w)); }
+
 void fmac_add(VuRegs& r, unsigned fd, const Vec4& a, const Vec4& b, unsigned dest) {
-    fmac_apply(r, fd, dest, [&](unsigned c) { return ps2f::add(a.c[c], b.c[c]); });
+    const __m128i x = load4(a), y = load4(b);
+    fmac_store4(r, fd, dest, ps2f::avx512::enabled() ? ps2f::avx512::add4(x, y) : ps2f::simd::add4(x, y));
 }
 
 void fmac_sub(VuRegs& r, unsigned fd, const Vec4& a, const Vec4& b, unsigned dest) {
-    fmac_apply(r, fd, dest, [&](unsigned c) { return ps2f::sub(a.c[c], b.c[c]); });
+    const __m128i x = load4(a), y = load4(b);
+    fmac_store4(r, fd, dest, ps2f::avx512::enabled() ? ps2f::avx512::sub4(x, y) : ps2f::simd::sub4(x, y));
 }
 
 void fmac_mul(VuRegs& r, unsigned fd, const Vec4& a, const Vec4& b, unsigned dest) {
-    fmac_apply(r, fd, dest, [&](unsigned c) { return ps2f::mul(a.c[c], b.c[c]); });
+    const __m128i x = load4(a), y = load4(b);
+    fmac_store4(r, fd, dest, ps2f::avx512::enabled() ? ps2f::avx512::mul4(x, y) : ps2f::simd::mul4(x, y));
 }
 
 void fmac_madd(VuRegs& r, unsigned fd, const Vec4& a, const Vec4& b, unsigned dest) {
-    const Vec4 acc = read_acc(r);
-    fmac_apply(r, fd, dest, [&](unsigned c) { return fmadd(acc.c[c], a.c[c], b.c[c]); });
+    const __m128i c = load_acc(r), x = load4(a), y = load4(b);
+    fmac_store4(r, fd, dest,
+                ps2f::avx512::enabled() ? ps2f::avx512::madd4(c, x, y) : ps2f::simd::madd4(c, x, y));
 }
 
 void fmac_msub(VuRegs& r, unsigned fd, const Vec4& a, const Vec4& b, unsigned dest) {
-    const Vec4 acc = read_acc(r);
-    fmac_apply(r, fd, dest, [&](unsigned c) { return fmsub(acc.c[c], a.c[c], b.c[c]); });
+    const __m128i c = load_acc(r), x = load4(a), y = load4(b);
+    fmac_store4(r, fd, dest,
+                ps2f::avx512::enabled() ? ps2f::avx512::msub4(c, x, y) : ps2f::simd::msub4(c, x, y));
 }
 
 void fmac_max(VuRegs& r, unsigned fd, const Vec4& a, const Vec4& b, unsigned dest) {

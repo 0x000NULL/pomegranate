@@ -246,6 +246,10 @@ public:
     /// the unit behaves identically; off decodes every pair at every step.
     void set_pair_cache(bool on);
     bool pair_cache() const { return cache_ != nullptr; }
+    /// M9: use the specialized pair handlers (the default) or run every
+    /// pair through the Generic one, the pre-M9 step() body (lockstep tests).
+    void set_fast_pairs(bool on);
+    bool fast_pairs() const { return fast_; }
 
     // --- statistics ----------------------------------------------------------------
     u64 pairs() const { return pairs_; }
@@ -278,6 +282,12 @@ private:
     void seed_flags();
 
     /// One decoded pair (see "Pair decode cache" above).
+    /// M9: the lower word's class for the specialized pair handlers
+    /// (step_t). The fast classes have no Q/P, flag, WAIT or XGKICK effect;
+    /// everything else (and the I bit) is Generic, the exec_lower path.
+    enum class Lo : u8 { Nop, Generic, IAlu, LoadQ, StoreQ, MoveVf, Branch };
+    struct Decoded;
+    using PairFn = void (*)(Vu&, const Decoded&);
     struct Decoded {
         u64 raw = 0;  ///< lower | upper << 32, as in micro memory
         bool valid = false;
@@ -285,8 +295,25 @@ private:
         bool lower_nop = false;  ///< lower_is_nop (never with the I bit)
         u32 vf_read = 0;         ///< VF registers the pair reads (vf0 cleared)
         UpperDecoded up{};
+        PairFn fn = nullptr;     ///< step_t for (lo, up.nop)
+        UpperFn upfn = nullptr;  ///< upper_fast_fn(up), null: exec_upper
+        Lo lo = Lo::Generic;
+        u8 op = 0;               ///< the fast class's operation (vu.cpp FastOp)
+        u8 it = 0, is = 0, id = 0, ft = 0, fs = 0, dest = 0;
+        u32 imm = 0;             ///< imm11 / imm15 / imm5 as the op needs it (sign-extended)
     };
-    static void decode_pair(Decoded& d, u64 raw);
+    static void decode_pair(Decoded& d, u64 raw, bool fast);
+    static void classify_lower(Decoded& d, u32 lower, bool fast);
+    template <Lo L>
+    static PairFn pick(bool unop);
+
+public:
+    template <Lo L, bool UNop>
+    static void step_t(Vu& vu, const Decoded& d);
+
+private:
+    template <Lo L, bool UNop>
+    void step_body(const Decoded& d);
 
     unsigned n_;
     VuRegs& r_;
@@ -298,6 +325,7 @@ private:
     void* end_self_ = nullptr;
     void (*end_fn_)(void*, unsigned) = nullptr;
     std::unique_ptr<Decoded[]> cache_;  ///< micro_size() / 8 entries, or null (off)
+    bool fast_ = true;                  ///< specialized pair handlers (set_fast_pairs)
 
 public:
     // Pipeline and run state (lane V may add fields; all of it is serialized).

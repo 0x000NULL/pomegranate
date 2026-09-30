@@ -1,5 +1,7 @@
 #include "machine/machine.h"
 
+#include "common/phase.h"
+
 #include <algorithm>
 #include <cinttypes>
 #include <cstring>
@@ -532,12 +534,19 @@ RunResult Machine::run(const RunBudget& budget) {
             // events. Events may wake the kernel (alarm) or assert an INTC
             // line; a deliverable interrupt un-parks the core and the next
             // run_to delivers it to the idle context.
+            const phase::Scope ph(phase::EeIdle);
             idle_cycles_ += target - core_.s.cycles;
             core_.s.cycles = target;
             run_iop_to(target);
             vu_host_.sync(target);
-            spu2_.run_to(target);
-            sched_.advance_to(target);
+            {
+                const phase::Scope ps(phase::Spu2);
+                spu2_.run_to(target);
+            }
+            {
+                const phase::Scope pe(phase::Events);
+                sched_.advance_to(target);
+            }
             if (core_.s.idle && core_.interrupt_deliverable()) core_.s.idle = false;
             if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
             if (core_.s.halted) return finish(core_.s.stop == ee::StopReason::ExitPort ? StopReason::GuestExit : StopReason::Fatal);
@@ -546,7 +555,11 @@ RunResult Machine::run(const RunBudget& budget) {
             if (cfg_.stop_on_unimpl && g_counters.any_unimpl()) return finish(StopReason::Unimpl);
             continue;
         }
-        const ee::StopReason sr = core_.run_to(target);
+        ee::StopReason sr;
+        {
+            const phase::Scope ph(phase::Ee);
+            sr = core_.run_to(target);
+        }
         if (cfg_.pc_histograms && !core_.s.idle) {
             ee_hist_.add(core_.s.pc);
             ee_ra_hist_.add(static_cast<u32>(core_.s.gpr[31].d[0]));
@@ -554,8 +567,14 @@ RunResult Machine::run(const RunBudget& budget) {
         run_iop_to(core_.s.cycles);
         if (cfg_.pc_histograms && !iop_core_.s.idle) iop_hist_.add(iop_core_.s.pc);
         vu_host_.sync(core_.s.cycles);
-        spu2_.run_to(core_.s.cycles);
-        sched_.advance_to(core_.s.cycles);
+        {
+            const phase::Scope ps(phase::Spu2);
+            spu2_.run_to(core_.s.cycles);
+        }
+        {
+            const phase::Scope pe(phase::Events);
+            sched_.advance_to(core_.s.cycles);
+        }
         if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
         if (iop_core_.s.halted) {
             if (iop_core_.s.stop == iop::StopReason::ExitPort) {
@@ -591,6 +610,7 @@ RunResult Machine::run(const RunBudget& budget) {
 }
 
 void Machine::run_iop_to(Cycles t) {
+    const phase::Scope ph(phase::Iop);
     while (iop_core_.s.cycles < t) {
         if (iop_core_.s.halted) return;
         if (iop_core_.s.idle) {

@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "common/log.h"
+#include "common/phase.h"
 #include "ee/ee_regs.h"
 
 namespace ps2::gs {
@@ -378,7 +379,10 @@ void GsThread::maybe_publish() {
 GsThread::Cmd& GsThread::push(u8 kind) {
     if (head_ - cmd_done_.load(std::memory_order_acquire) >= cmd_cap_) {
         publish_cmds();
-        space_wait_.wait([&] { return head_ - cmd_done_.load() < cmd_cap_; });
+        {
+            const phase::Scope ph(phase::GsWait);
+            space_wait_.wait([&] { return head_ - cmd_done_.load() < cmd_cap_; });
+        }
     }
     Cmd& c = cmds_[head_ % cmd_cap_];
     ++head_;
@@ -459,7 +463,10 @@ void GsThread::image(const GsMemory::Trx& before, const GsMemory::Trx& after, st
     const u64 start = contiguous ? bhead_ : bhead_ + (byte_cap_ - at);
     if (start + n - bytes_done_.load(std::memory_order_acquire) > byte_cap_) {
         publish_cmds();
-        space_wait_.wait([&] { return start + n - bytes_done_.load() <= byte_cap_; });
+        {
+            const phase::Scope ph(phase::GsWait);
+            space_wait_.wait([&] { return start + n - bytes_done_.load() <= byte_cap_; });
+        }
     }
     std::memcpy(bytes_.get() + start % byte_cap_, bytes.data(), n);
     // (Appending needs the bytes to follow the command's in the ring itself, not across its end.)
@@ -497,7 +504,10 @@ void GsThread::sync() {
     std::vector<GsMemory::CrossNote> notes;
     {
         std::unique_lock<std::mutex> lk(done_mu_);
-        done_cv_.wait(lk, [&] { return sync_done_ >= t; });
+        {
+            const phase::Scope ph(phase::GsWait);
+            done_cv_.wait(lk, [&] { return sync_done_ >= t; });
+        }
         notes.swap(notes_);
     }
     for (const GsMemory::CrossNote& n : notes) GsMemory::log_cross(n);
@@ -516,7 +526,10 @@ bool GsThread::take_capture(Frame& out, u64& index) {
 void GsThread::wait_capture() {
     if (captures_in_flight() == 0) return;
     std::unique_lock<std::mutex> lk(done_mu_);
-    done_cv_.wait(lk, [&] { return !caps_.empty(); });
+    {
+        const phase::Scope ph(phase::GsWait);
+        done_cv_.wait(lk, [&] { return !caps_.empty(); });
+    }
 }
 
 // --- front thread -------------------------------------------------------------------------

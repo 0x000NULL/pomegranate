@@ -46,6 +46,7 @@
 //     +-MAX with the sign of a alone (rsqrt(+0, -0) = +MAX), b < 0 sets I.
 #pragma once
 #include "common/ps2float.h"
+#include "common/ps2float_simd.h"
 #include "common/types.h"
 #include "vu/vu_regs.h"
 
@@ -128,6 +129,36 @@ ps2f::Result fsqrt(ps2float x);
 ps2f::Result frsqrt(ps2float a, ps2float b);
 
 // --- FMAC ------------------------------------------------------------------------
+
+/// M9: writes a four-lane FMAC result (common/ps2float_simd.h R4) to fd
+/// (0: none, kAcc, vfN) in the dest lanes and sets MAC and status from the
+/// dest lanes' flags, exactly as the pre-M9 per-lane loop did.
+/// Bit c of rev4[m] = bit 3 - c of m: lane order (x = lane 0) <-> dest /
+/// MAC order (x = the high bit of each nibble).
+inline constexpr u8 kRev4[16] = {0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE, 0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF};
+
+inline void fmac_store4(VuRegs& r, unsigned fd, unsigned dest, const ps2f::simd::R4& res) {
+    const u32 lanes = kRev4[dest & 15u];  // bit c = lane c written
+    auto flag_lanes = [&](u32 flag) {
+        const __m128i m = _mm_cmpeq_epi32(_mm_and_si128(res.f, _mm_set1_epi32(static_cast<int>(flag))),
+                                          _mm_set1_epi32(static_cast<int>(flag)));
+        return static_cast<u32>(_mm_movemask_ps(_mm_castsi128_ps(m))) & lanes;
+    };
+    const u32 mz = flag_lanes(ps2f::Flag::Z), ms = flag_lanes(ps2f::Flag::S), mu = flag_lanes(ps2f::Flag::U), mo = flag_lanes(ps2f::Flag::O);
+    const u32 mac = u32{kRev4[mz]} | (u32{kRev4[ms]} << 4) | (u32{kRev4[mu]} << 8) | (u32{kRev4[mo]} << 12);
+    const u32 cur = (mz ? u32{stat::Z} : 0u) | (ms ? u32{stat::S} : 0u) | (mu ? u32{stat::U} : 0u) |
+                    (mo ? u32{stat::O} : 0u);
+    if (fd != 0) {
+        u128& dst = (fd == kAcc) ? r.acc : r.vf[fd & 31u];
+        const __m128i bit = _mm_set_epi32(8, 4, 2, 1);
+        const __m128i keep = _mm_cmpeq_epi32(_mm_and_si128(_mm_set1_epi32(static_cast<int>(lanes)), bit), bit);
+        const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst.w));
+        const __m128i v = _mm_or_si128(_mm_and_si128(keep, res.v), _mm_andnot_si128(keep, old));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst.w), v);
+    }
+    r.mac = mac;
+    r.status = (r.status & ~(stat::Z | stat::S | stat::U | stat::O)) | cur | (cur << 6);
+}
 
 void fmac_add(VuRegs& r, unsigned fd, const Vec4& a, const Vec4& b, unsigned dest);
 void fmac_sub(VuRegs& r, unsigned fd, const Vec4& a, const Vec4& b, unsigned dest);

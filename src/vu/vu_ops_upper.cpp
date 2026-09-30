@@ -20,6 +20,8 @@
 #include "vu/vu_alu.h"
 #include "vu/vu_ops.h"
 #include "vu/vu_ops_decode.h"
+#include "common/ps2float_avx512.h"
+#include "common/ps2float_avx512_inl.h"
 
 namespace ps2::vu {
 
@@ -226,6 +228,126 @@ void exec_upper(Vu& vu, u32 w, const UpperDecoded& d, UpperOut& out) {
         out.acc_written = lanes != 0;
     } else if (dst != 0 && lanes != 0) {
         out.vf_written = static_cast<int>(dst);
+    }
+}
+
+// --- M9: specialized FMAC handlers (upper_fast_fn) --------------------------------------
+//
+// ADD/SUB/MUL/MADD/MSUB with ft, bc, I or Q, plain or ACC form: exec_upper's
+// effect with the operands in SSE registers and the four-lane kernels
+// inlined. The AVX-512 build of each handler inlines the host-float kernels
+// (common/ps2float_avx512_inl.h), the other the SSE2 integer ones; both are
+// lane for lane the scalar ps2f results (DECISIONS #86).
+
+namespace {
+
+enum class FK : u8 { Add, Sub, Mul, Madd, Msub };
+
+inline __m128i vf_reg(const VuRegs& r, unsigned n) {
+    if (n == 0) return _mm_set_epi32(static_cast<int>(kVf0W), 0, 0, 0);
+    return _mm_loadu_si128(reinterpret_cast<const __m128i*>(r.vf[n & 31u].w));
+}
+
+template <Src S>
+inline __m128i operand_b(Vu& vu, const VuRegs& r, u32 w, __m128i ft) {
+    if constexpr (S == Src::Ft) {
+        return ft;
+    } else if constexpr (S == Src::Bc) {
+        switch (dec::bc(w)) {
+            case 0: return _mm_shuffle_epi32(ft, 0x00);
+            case 1: return _mm_shuffle_epi32(ft, 0x55);
+            case 2: return _mm_shuffle_epi32(ft, 0xAA);
+            default: return _mm_shuffle_epi32(ft, 0xFF);
+        }
+    } else if constexpr (S == Src::I) {
+        return _mm_set1_epi32(static_cast<int>(r.i));
+    } else {
+        return _mm_set1_epi32(static_cast<int>(vu.q_visible()));
+    }
+}
+
+struct KSse {
+    template <FK K>
+    static ps2f::simd::R4 run(__m128i acc, __m128i a, __m128i b) {
+        namespace k = ps2f::simd;
+        if constexpr (K == FK::Add) return k::add4(a, b);
+        else if constexpr (K == FK::Sub) return k::sub4(a, b);
+        else if constexpr (K == FK::Mul) return k::mul4(a, b);
+        else if constexpr (K == FK::Madd) return k::madd4(acc, a, b);
+        else return k::msub4(acc, a, b);
+    }
+};
+
+struct KAvx {
+    template <FK K>
+    __attribute__((target("avx512f"))) static ps2f::simd::R4 run(__m128i acc, __m128i a, __m128i b) {
+        namespace k = ps2f::avx512::inl;
+        if constexpr (K == FK::Add) return k::add4(a, b);
+        else if constexpr (K == FK::Sub) return k::sub4(a, b);
+        else if constexpr (K == FK::Mul) return k::mul4(a, b);
+        else if constexpr (K == FK::Madd) return k::madd4(acc, a, b);
+        else return k::msub4(acc, a, b);
+    }
+};
+
+template <FK K, Src S, bool A, class Kern>
+__attribute__((always_inline)) inline void fmac_body(Vu& vu, u32 w, UpperOut& out) {
+    VuRegs& r = vu.regs();
+    const unsigned dest = dec::dest(w);
+    const __m128i fs = vf_reg(r, dec::fs(w));
+    const __m128i b = operand_b<S>(vu, r, w, vf_reg(r, dec::ft(w)));
+    __m128i acc = _mm_setzero_si128();
+    if constexpr (K == FK::Madd || K == FK::Msub) acc = _mm_loadu_si128(reinterpret_cast<const __m128i*>(r.acc.w));
+    const unsigned dst = A ? kAcc : dec::fd(w);
+    fmac_store4(r, dst, dest, Kern::template run<K>(acc, fs, b));
+    out.flags_written = true;
+    if (dst == kAcc)
+        out.acc_written = dest != 0;
+    else if (dst != 0 && dest != 0)
+        out.vf_written = static_cast<int>(dst);
+}
+
+template <FK K, Src S, bool A>
+void fmac_sse(Vu& vu, u32 w, UpperOut& out) {
+    fmac_body<K, S, A, KSse>(vu, w, out);
+}
+
+template <FK K, Src S, bool A>
+__attribute__((target("avx512f"))) void fmac_avx(Vu& vu, u32 w, UpperOut& out) {
+    fmac_body<K, S, A, KAvx>(vu, w, out);
+}
+
+template <FK K, Src S>
+UpperFn pick_fmac(bool acc, bool avx) {
+    if (avx) return acc ? &fmac_avx<K, S, true> : &fmac_avx<K, S, false>;
+    return acc ? &fmac_sse<K, S, true> : &fmac_sse<K, S, false>;
+}
+
+template <FK K>
+UpperFn pick_src(Src s, bool acc, bool avx) {
+    switch (s) {
+        case Src::Ft: return pick_fmac<K, Src::Ft>(acc, avx);
+        case Src::Bc: return pick_fmac<K, Src::Bc>(acc, avx);
+        case Src::I: return pick_fmac<K, Src::I>(acc, avx);
+        case Src::Q: return pick_fmac<K, Src::Q>(acc, avx);
+        default: return nullptr;
+    }
+}
+
+}  // namespace
+
+UpperFn upper_fast_fn(const UpperDecoded& d) {
+    if (d.nop) return nullptr;
+    const Kind k = static_cast<Kind>(d.kind);
+    const Src s = static_cast<Src>(d.src);
+    const bool avx = ps2f::avx512::enabled();
+    switch (k) {
+        case Kind::Add: return pick_src<FK::Add>(s, d.acc, avx);
+        case Kind::Sub: return pick_src<FK::Sub>(s, d.acc, avx);
+        case Kind::Mul: return pick_src<FK::Mul>(s, d.acc, avx);
+        case Kind::Madd: return pick_src<FK::Madd>(s, d.acc, avx);
+        case Kind::Msub: return pick_src<FK::Msub>(s, d.acc, avx);
+        default: return nullptr;
     }
 }
 
