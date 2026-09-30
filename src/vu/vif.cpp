@@ -230,6 +230,12 @@ bool is_stalled(u32 stat, u32 err) {
 
 Vif::Vif(unsigned n, EeMemory& mem, ee::Intc& intc, gs::Gif* gif) : n_(n), mem_(mem), intc_(intc), gif_(gif) {}
 
+namespace {
+bool g_unpack_runs = true;
+}  // namespace
+
+void Vif::set_unpack_runs(bool on) { g_unpack_runs = on; }
+
 void Vif::reset() {
     stat_ = err_ = mark_ = cycle_ = mode_ = num_ = mask_ = code_ = 0;
     itops_ = itop_ = base_ = ofst_ = tops_ = top_ = 0;
@@ -382,7 +388,52 @@ void Vif::unpack_write(const u32* d, bool fill) {
 }
 
 bool Vif::unpack_drain() {
+    const u32 vb = unpack_vec_bytes(cmd_ & 0x7Fu);
+    const u32 used = unpack_vectors(up_buf_, up_nbytes_);
+    // One shift per vector, as the buffer always moved (its stale tail
+    // bytes are saved state).
+    for (u32 k = 0; k < used; k += vb) {
+        up_nbytes_ -= vb;
+        std::memmove(up_buf_, up_buf_ + vb, up_nbytes_);
+    }
+    return up_left_ == 0;
+}
+
+void Vif::unpack_rest(const u8* src, u32 nw, u32 used, u32 vb) {
+    // Word by word from empty, greedy consumption leaves 4j mod vb bytes
+    // after word j until `used` is reached: a cycle of vb / gcd(4, vb)
+    // words whose appends cover every byte they will ever touch (below
+    // the cycle's peak) and never those above it. So replaying the last
+    // two cycles from the live bytes reproduces every byte the word-by-
+    // word path leaves, the bytes above the peak are this buffer's own;
+    // when consumption stopped before the last word, replay everything.
+    const u32 period = vb / (vb % 4u == 0 ? 4u : (vb % 2u == 0 ? 2u : 1u));
+    auto consumed_at = [&](u32 j) { return std::min(vb * ((4u * j) / vb), used); };
+    const bool early = nw > 0 && used < vb * ((4u * (nw - 1u)) / vb);
+    const u32 w = early ? nw : std::min(nw, 2u * period + 2u);
+    const u32 j0 = nw - w;
+    u32 c = consumed_at(j0);
+    u32 nb = 4u * j0 - c;
+    std::memcpy(up_buf_, src + c, nb);
+    for (u32 j = j0; j < nw; ++j) {
+        if (nb + 4u > sizeof up_buf_) {  // the word-by-word path's guard
+            g_counters.bump(Cat::unmapped, V::base(n_) + V::NUM, "vif: UNPACK buffer overrun");
+            nb = 0;
+        }
+        std::memcpy(up_buf_ + nb, src + 4u * j, 4);
+        nb += 4;
+        while (nb >= vb && c + vb <= used) {
+            nb -= vb;
+            std::memmove(up_buf_, up_buf_ + vb, nb);
+            c += vb;
+        }
+    }
+    up_nbytes_ = nb;
+}
+
+u32 Vif::unpack_vectors(const u8* b, u32 nbytes) {
     const u32 c = cmd_ & 0x7Fu;
+    u32 used = 0;
     const u32 cl = cycle_cl(cycle_), wl = cycle_wl(cycle_);
     const bool filling = cycle_filling(cycle_);
     const u32 vb = unpack_vec_bytes(c);
@@ -392,8 +443,7 @@ bool Vif::unpack_drain() {
         const bool fill = filling && up_cyc_ >= cl;
         u32 d[4]{};
         if (!fill) {
-            if (up_nbytes_ < vb) return false;
-            const u8* b = up_buf_;
+            if (nbytes - used < vb) return used;
             if (vl == 3u) {
                 const u32 v = b[0] | (u32{b[1]} << 8);
                 d[0] = (v & 0x1Fu) << 3;
@@ -425,8 +475,8 @@ bool Vif::unpack_drain() {
                     default: std::memcpy(d, comp, sizeof d); break;
                 }
             }
-            up_nbytes_ -= vb;
-            std::memmove(up_buf_, up_buf_ + vb, up_nbytes_);
+            used += vb;
+            b += vb;
         }
         unpack_write(d, fill);
         --up_left_;
@@ -437,7 +487,7 @@ bool Vif::unpack_drain() {
             if (cl > wl) up_addr_ += cl - wl;  // skipping write
         }
     }
-    return true;
+    return used;
 }
 
 // --- decoder ----------------------------------------------------------------------------
@@ -511,6 +561,27 @@ size_t Vif::decode(std::span<const u128> qw) {
                     break;
                 }
                 stat_ &= ~V::stat::VGW;
+                continue;
+            }
+            if (is_unpack(c) && up_nbytes_ == 0 && words_left_ != 0 && g_unpack_runs) {
+                // M9: nothing buffered: the vectors straight from the input
+                // words at hand, only the bytes of a vector they cut off (or
+                // the end padding) buffered, exactly what the word-by-word
+                // path below leaves there.
+                const u32 wp = wpos();
+                const u64 avail = (qw.size() - i) * 4u - wp;
+                const u32 nw = static_cast<u32>(std::min<u64>(words_left_, avail));
+                const u8* src = reinterpret_cast<const u8*>(&qw[i].w[wp]);
+                const u32 used = unpack_vectors(src, nw * 4u);
+                unpack_rest(src, nw, used, unpack_vec_bytes(c));
+                words_left_ -= nw;
+                const u32 adv = wp + nw;
+                i += adv / 4u;
+                set_wpos(adv % 4u);
+                if (words_left_ == 0) {
+                    if (up_left_ != 0) g_counters.bump(Cat::unmapped, V::base(n_) + V::NUM, "vif: UNPACK data short");
+                    complete();
+                }
                 continue;
             }
             const u32 w = q.w[wpos()];

@@ -413,10 +413,21 @@ bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled)
             }
         }
         size_t n = 0;  // quadwords at MADR that are mapped
-        if (e.discard)
+        // M9: one host run when the first and last quadword map want - 1
+        // quadwords apart (RAM and scratchpad map linearly; a mirror or
+        // scratchpad wrap, or an unmapped gap, breaks the distance).
+        const u8* run = nullptr;
+        if (e.discard) {
             n = want;  // M8: nothing is read or written
-        else
-            while (n < want && mem_qw(ch, c.madr + static_cast<u32>(n) * 16u)) ++n;
+        } else {
+            const u8* p0 = mem_qw(ch, c.madr);
+            if (p0 && mem_qw(ch, c.madr + static_cast<u32>(want - 1u) * 16u) == p0 + (want - 1u) * 16u) {
+                run = p0;
+                n = want;
+            } else {
+                while (n < want && mem_qw(ch, c.madr + static_cast<u32>(n) * 16u)) ++n;
+            }
+        }
         if (n == 0) {
             src_fail(ch, c.madr, "MADR");
             return false;
@@ -433,8 +444,11 @@ bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled)
             for (size_t i = 0; i < acc; ++i)
                 std::memcpy(mem_qw(ch, c.madr + static_cast<u32>(i) * 16u), &buf[i], 16);
         } else {
-            for (size_t i = 0; i < n; ++i)
-                std::memcpy(&buf[i], mem_qw(ch, c.madr + static_cast<u32>(i) * 16u), 16);
+            if (run)
+                std::memcpy(buf, run, n * 16u);
+            else
+                for (size_t i = 0; i < n; ++i)
+                    std::memcpy(&buf[i], mem_qw(ch, c.madr + static_cast<u32>(i) * 16u), 16);
             if (ch == dmac::CH_TO_SPR) {
                 for (size_t i = 0; i < n; ++i) std::memcpy(spr_qw(ee_, c.sadr + static_cast<u32>(i) * 16u), &buf[i], 16);
             } else {

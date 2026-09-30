@@ -87,6 +87,10 @@ public:
     Vif(unsigned n, EeMemory& mem, ee::Intc& intc, gs::Gif* gif);
 
     void reset();
+    /// M9: UNPACK data straight from the input words when nothing is
+    /// buffered (the default), or word by word (tests compare the two).
+    /// Not thread safe against decoding.
+    static void set_unpack_runs(bool on);
 
     // --- M5 wiring (construction time, not saved; null = M4 behaviour) --------------
     /// The VU this VIF feeds (MPG/UNPACK memories, MSCAL start, FLUSHE wait,
@@ -167,6 +171,13 @@ private:
     void update_vps();
     void unpack_begin(u32 code);
     bool unpack_drain();  ///< writes what it can; true = every vector written
+    /// The vectors of the UNPACK in progress from the `n` input bytes at `b`
+    /// (and the fill cycles), as many as they hold; returns the bytes used.
+    u32 unpack_vectors(const u8* b, u32 n);
+    /// up_buf_ / up_nbytes_ exactly as feeding the `nw` words at `src` one
+    /// at a time from an empty buffer leaves them, `used` bytes of which
+    /// became vectors (the stale bytes past up_nbytes_ are saved state).
+    void unpack_rest(const u8* src, u32 nw, u32 used, u32 vb);
     void unpack_write(const u32* d, bool fill);
     void start_vu(u32 c, u32 imm);
     u8* data_mem();

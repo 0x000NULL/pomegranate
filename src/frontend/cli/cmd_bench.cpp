@@ -34,6 +34,7 @@
 #include "common/phase.h"
 #include "disc/block_device.h"
 #include "machine/machine.h"
+#include "pc_sample.h"
 #include "vu/jit/vu_jit.h"
 
 using namespace ps2;
@@ -68,6 +69,7 @@ int cmd_bench(int argc, char** argv) {
     std::string image, input_path, load_state, save_state, mc[2];
     s64 frames = 600, warmup = 0;
     bool jit = false, phases = false, vu_jit = true;
+    std::string pc_sample;  // M9: --pc-sample FILE (Linux, pc_sample.h)
     unsigned gs_threads = 0;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
@@ -89,6 +91,8 @@ int cmd_bench(int argc, char** argv) {
             vu_jit = false;
         } else if (a == "--phases") {
             phases = true;
+        } else if (a == "--pc-sample" && i + 1 < argc) {
+            pc_sample = argv[++i];
         } else if (a == "--gs-threads" && i + 1 < argc) {
             s64 n = 0;
             if (!parse_s64(argv[++i], n) || n > 64) return usage();
@@ -171,6 +175,8 @@ int cmd_bench(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
+    if (!pc_sample.empty() && !cli::pc_sample_start())
+        std::fprintf(stderr, "ps2emu: --pc-sample is not supported on this host\n");
     const auto t0 = std::chrono::steady_clock::now();
     auto tf = t0;
     for (s64 i = 0; i < frames; ++i) {
@@ -183,6 +189,8 @@ int cmd_bench(int argc, char** argv) {
     const double secs = std::chrono::duration<double>(tf - t0).count();
     sampling.store(false);
     sampler.join();
+    if (!pc_sample.empty())
+        std::printf("pc_sample: %u samples -> %s\n", cli::pc_sample_stop(pc_sample.c_str()), pc_sample.c_str());
     std::sort(frame_secs.begin(), frame_secs.end(), [](double x, double y) { return x > y; });
     const size_t slow_n = std::min(frame_secs.size(), std::max<size_t>(1, frame_secs.size() / 100));
     double slow_sum = 0;

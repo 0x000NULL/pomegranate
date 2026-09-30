@@ -1203,3 +1203,98 @@ TEST_CASE("VIF: a transfer behind MSCAL fills the FIFO, stalls with STR set when
     CHECK((f.r1(VR::STAT) & VR::stat::FQC_MASK) == 0u);
     CHECK(f.vu1.run_to_idle());
 }
+
+namespace {
+
+struct URng {
+    u64 s;
+    u32 next() {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        return static_cast<u32>(s >> 33);
+    }
+    u32 below(u32 n) { return next() % n; }
+};
+
+/// A random VIF1 stream of UNPACKs in every format with STCYCL / STMOD /
+/// STMASK / STROW / STCOL between them, masks, FLG, USN, NUM 0.
+std::vector<u32> random_unpacks(URng& r) {
+    std::vector<u32> s;
+    u32 cl = 1, wl = 1;  // STCYCL (vif.cpp unpack_words mirrors this)
+    for (unsigned k = 0; k < 40; ++k) {
+        switch (r.below(6)) {
+            case 0:
+                cl = r.below(5);
+                wl = r.below(5);
+                s.push_back(vc(VR::cmd::STCYCL, 0, (wl << 8) | cl));
+                break;
+            case 1: s.push_back(vc(VR::cmd::STMOD, 0, r.below(4))); break;
+            case 2:
+                s.push_back(vc(VR::cmd::STMASK));
+                s.push_back(r.below(3) ? 0u : r.next());
+                break;
+            case 3:
+                s.push_back(vc(r.below(2) ? VR::cmd::STROW : VR::cmd::STCOL));
+                for (unsigned i = 0; i < 4; ++i) s.push_back(r.next());
+                break;
+            default: {
+                static constexpr u32 kFmt[] = {0x0, 0x1, 0x2, 0x4, 0x5, 0x6, 0x8, 0x9, 0xA, 0xC, 0xD, 0xE, 0xF};
+                const u32 fmt = kFmt[r.below(sizeof kFmt / sizeof kFmt[0])];
+                const bool mask = r.below(3) == 0;
+                const u32 num = r.below(8) == 0 ? 0u : 1u + r.below(40);
+                const u32 imm = r.below(0x400) | (r.below(2) ? 0x4000u : 0u) | (r.below(2) ? 0x8000u : 0u);
+                const u32 code = 0x60u | fmt | (mask ? 0x10u : 0u);
+                s.push_back((code << 24) | ((num & 0xFFu) << 16) | imm);
+                // Exactly the data words it reads (the vectors that read input,
+                // back to back, rounded up to words).
+                const u32 vecs = num ? num : 256u;
+                const u32 w = wl ? wl : 256u;
+                const u32 n_in = (cl != 0 && cl < w) ? cl * (vecs / w) + std::min(vecs % w, cl) : vecs;
+                const u32 vb = fmt == 0xF ? 2u : ((fmt >> 2) + 1u) * (4u >> (fmt & 3u));
+                const u32 words = (n_in * vb + 3u) / 4u;
+                for (u32 i = 0; i < words; ++i) s.push_back(r.next());
+                break;
+            }
+        }
+    }
+    s.push_back(vc(VR::cmd::MARK, 0, 0x77));
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("VIF: UNPACK runs from the input words match the word-by-word path (random streams, random push splits)") {
+    for (u64 seed = 1; seed <= 60; ++seed) {
+        URng r{seed * 0x9E3779B97F4A7C15ull};
+        const std::vector<u128> q = pack(random_unpacks(r));
+        std::vector<size_t> cuts;
+        for (size_t i = 0; i < q.size();) {
+            const size_t n = std::min<size_t>(q.size() - i, 1u + r.below(r.below(2) ? 3u : 40u));
+            cuts.push_back(n);
+            i += n;
+        }
+        std::vector<u8> state[2];
+        std::vector<u8> data[2];
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            vu::Vif::set_unpack_runs(pass == 0);
+            Fix f;
+            size_t at = 0;
+            for (size_t n : cuts) {
+                // The VIF takes every quadword (no stalls in this stream); what it does not
+                // decode at once waits in its FIFO.
+                const size_t took = f.vif1.push(std::span<const u128>(q.data() + at, n));
+                CHECK(took == n);
+                at += n;
+            }
+            CHECK(f.r1(VR::MARK) == 0x77u);
+            MemoryStream ms;
+            f.vif1.serialize(ms);
+            state[pass] = ms.data();
+            data[pass].assign(f.mem.vu1_data, f.mem.vu1_data + EeMemory::kVu1DataSize);
+        }
+        vu::Vif::set_unpack_runs(true);
+        INFO("seed " << seed);
+        CHECK(state[0] == state[1]);
+        CHECK(data[0] == data[1]);
+    }
+    g_counters.clear();
+}
