@@ -17,6 +17,7 @@ static int usage() {
         "  ps2emu bench <image>    [--frames N] [--warmup W] [--input F] [--load-state S] [--save-state S]\n"
         "                          [--mc1 F] [--mc2 F]\n"
         "  ps2emu mc create <file> [--force] | mc ls|check <file> | mc get <file> <path> <out>\n"
+        "  ps2emu ui-render <screen> [--size WxH] [--scale S] --out F.png\n"
 #ifdef PS2EMU_HAVE_SDL
         "  ps2emu play <image>     [--input F] [--record-input F] [--frames N] [--scale N]\n"
         "                          [--mute] [--wav F] [--boot-elf FILE] [--quiet] [--mc1 F] [--mc2 F]\n"
@@ -37,6 +38,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(cmd, "regress")) return cmd_regress(rest, rest_argv);
     if (!std::strcmp(cmd, "bench")) return cmd_bench(rest, rest_argv);
     if (!std::strcmp(cmd, "mc")) return cmd_mc(rest, rest_argv);
+    if (!std::strcmp(cmd, "ui-render")) return cmd_ui_render(rest, rest_argv);
 #ifdef PS2EMU_HAVE_SDL
     if (!std::strcmp(cmd, "play")) return cmd_play(rest, rest_argv);
 #endif

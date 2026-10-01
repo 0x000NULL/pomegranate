@@ -5,10 +5,12 @@
 add_library(doctest INTERFACE)
 target_include_directories(doctest SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/doctest)
 
-# stb_image_write (public domain / MIT) - single header, one implementation TU
-add_library(stb STATIC stb/stb_image_write_impl.c)
+# stb (public domain / MIT) - single headers, one implementation TU each:
+# image_write (PNG out), truetype and image (PNG in) for the GUI (DECISIONS
+# #94). No FMA contraction, so the GUI's goldens do not depend on the host.
+add_library(stb STATIC stb/stb_image_write_impl.c stb/stb_truetype_impl.c stb/stb_image_impl.c)
 target_include_directories(stb SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/stb)
-target_compile_options(stb PRIVATE -w)
+target_compile_options(stb PRIVATE -w -ffp-contract=off)
 
 # libchdr (BSD-3) with vendored lzma (PD), miniz (MIT), zstd (BSD), dr_flac (PD/MIT).
 # Built as its shipped unity TU; upstream CMake files are not used (they need

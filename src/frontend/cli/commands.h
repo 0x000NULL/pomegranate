@@ -10,6 +10,8 @@ int cmd_regress(int argc, char** argv);
 int cmd_bench(int argc, char** argv);
 /// Memory card image tools (M8): create / ls / check / get.
 int cmd_mc(int argc, char** argv);
+/// One GUI screen with sample models as a PNG (M11, src/ui).
+int cmd_ui_render(int argc, char** argv);
 #ifdef PS2EMU_HAVE_SDL
 /// SDL2 window (src/frontend/sdl/play.cpp); PS2EMU_SDL=ON builds only.
 int cmd_play(int argc, char** argv);

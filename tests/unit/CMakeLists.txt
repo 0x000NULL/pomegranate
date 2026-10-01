@@ -1,7 +1,7 @@
 file(GLOB PS2EMU_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
 add_executable(ps2emu_tests ${PS2EMU_TEST_SOURCES})
 target_include_directories(ps2emu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(ps2emu_tests PRIVATE ps2emu_core doctest)
+target_link_libraries(ps2emu_tests PRIVATE ps2emu_core ps2emu_ui doctest)
 ps2emu_strict(ps2emu_tests)
 
 # Fast doctests (everything except the ELF-level runs).

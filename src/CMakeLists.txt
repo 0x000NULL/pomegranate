@@ -23,4 +23,5 @@ file(GLOB_RECURSE PS2EMU_CORE_SOURCES CONFIGURE_DEPENDS
 )
 target_sources(ps2emu_core PRIVATE ${PS2EMU_CORE_SOURCES})
 
+add_subdirectory(ui)
 add_subdirectory(frontend/cli)
