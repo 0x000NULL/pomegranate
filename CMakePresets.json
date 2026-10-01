@@ -19,7 +19,7 @@
     },
     {
       "name": "check",
-      "displayName": "Check (clang -O1 ASan/UBSan, asserts on)",
+      "displayName": "Check (clang -O1 ASan/UBSan, asserts on; with the SDL2 window for gui_smoke)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/check",
       "cacheVariables": {
@@ -32,7 +32,8 @@
         "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
         "CMAKE_C_COMPILER_LAUNCHER": "ccache",
-        "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"
+        "CMAKE_CXX_COMPILER_LAUNCHER": "ccache",
+        "PS2EMU_SDL": "ON"
       }
     },
     {
@@ -49,6 +50,22 @@
         "CMAKE_EXE_LINKER_FLAGS": "-pg",
         "CMAKE_C_COMPILER_LAUNCHER": "ccache",
         "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"
+      }
+    },
+    {
+      "name": "gui",
+      "displayName": "Linux window (gcc -O3, SDL2; M11)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/gui",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_C_COMPILER_LAUNCHER": "ccache",
+        "CMAKE_CXX_COMPILER_LAUNCHER": "ccache",
+        "PS2EMU_SDL": "ON"
       }
     },
     {
@@ -72,6 +89,7 @@
     { "name": "release", "configurePreset": "release" },
     { "name": "check", "configurePreset": "check" },
     { "name": "profile", "configurePreset": "profile" },
+    { "name": "gui", "configurePreset": "gui" },
     { "name": "win", "configurePreset": "win" }
   ]
 }

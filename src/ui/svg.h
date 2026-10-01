@@ -40,3 +40,8 @@ bool svg_path(std::string_view d, float scale, float ox, float oy, Path& out);
 void draw_svg(Canvas& c, const Svg& svg, float x, float y, float scale);
 
 }  // namespace ps2::ui
+
+namespace ps2::ui {
+/// One of the embedded drawings (ui/assets.h) by file name, parsed once.
+const Svg& embedded_svg(std::string_view name);
+}  // namespace ps2::ui

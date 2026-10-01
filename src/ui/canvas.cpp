@@ -300,6 +300,17 @@ void Canvas::clear(Color c) {
     std::fill(px_.begin(), px_.end(), u32(c.r) | u32(c.g) << 8 | u32(c.b) << 16 | u32(c.a) << 24);
 }
 
+void Canvas::clear_rect(Rect r, Color c) {
+    const Rect cl = clip();
+    const int x0 = std::max({0, int(std::floor(r.x)), int(std::floor(cl.x))});
+    const int y0 = std::max({0, int(std::floor(r.y)), int(std::floor(cl.y))});
+    const int x1 = std::min({w_, int(std::ceil(r.r())), int(std::ceil(cl.r()))});
+    const int y1 = std::min({h_, int(std::ceil(r.b())), int(std::ceil(cl.b()))});
+    const u32 v = u32(c.r) | u32(c.g) << 8 | u32(c.b) << 16 | u32(c.a) << 24;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) px_[size_t(y) * size_t(w_) + size_t(x)] = v;
+}
+
 void Canvas::blend(int x, int y, Color c, float cov) {
     const float sa = cov * float(c.a) * (1.0f / 255);
     if (sa <= 1.0f / 512) return;

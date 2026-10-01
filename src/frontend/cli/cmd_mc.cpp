@@ -1,10 +1,12 @@
-// `ps2emu mc <create|ls|check|get> ...`: memory card image tools (M8), and the
-// frontends' card-file helper (card_file.h).
+// `ps2emu mc <create|ls|check|get|rm|cp> ...`: memory card image tools (M8,
+// M11), and the frontends' card-file helper (card_file.h).
 //
 //   ps2emu mc create <file> [--force]   write a freshly formatted 8 MB card
 //   ps2emu mc ls <file>                 list every directory and file
 //   ps2emu mc check <file>              superblock + ECC of every programmed page
 //   ps2emu mc get <file> <path> <out>   copy one file off the card
+//   ps2emu mc rm <file> <save>          delete a save folder (iop/memcard_write.h)
+//   ps2emu mc cp <from> <to> <save>     copy a save folder to another card
 //
 // The image is the raw card: 16,384 pages x (512 + 16) bytes = 8,650,752
 // bytes, page p at p * 528 (iop/memcard.h) - the layout mymc and other card
@@ -21,6 +23,7 @@
 #include "cli_util.h"
 #include "commands.h"
 #include "iop/memcard.h"
+#include "iop/memcard_write.h"
 #include "machine/machine.h"
 
 using namespace ps2;
@@ -93,7 +96,9 @@ int usage() {
         "usage: ps2emu mc create <file> [--force]\n"
         "       ps2emu mc ls <file>\n"
         "       ps2emu mc check <file>\n"
-        "       ps2emu mc get <file> <path> <out>\n",
+        "       ps2emu mc get <file> <path> <out>\n"
+        "       ps2emu mc rm <file> <save>\n"
+        "       ps2emu mc cp <from> <to> <save>\n",
         stderr);
     return 2;
 }
@@ -173,25 +178,42 @@ int cmd_check(int argc, char** argv) {
     if (argc != 1) return usage();
     std::vector<u8> img;
     if (!load(argv[0], img)) return 7;
-    mc::CardFs fs(img);
-    unsigned programmed = 0, corrected = 0, bad = 0;
-    for (u32 p = 0; p < mc::kPages; ++p) {
-        u8* page = img.data() + size_t(p) * mc::kPageRaw;
-        // mcman McReadPage: a spare ending in the erased value is an erased page.
-        if (page[mc::kPageRaw - 1] == 0xFF) continue;
-        ++programmed;
-        for (u32 k = 0; k < 4; ++k) {
-            const int r = mc::chunk_correct(page + 128 * k, page + mc::kPageData + 3 * k);
-            if (r == -1 || r == -2) ++corrected;
-            if (r == -3) {
-                ++bad;
-                std::printf("page %u chunk %u: uncorrectable ECC error\n", p, k);
-            }
-        }
+    const mc::CheckResult r = mc::check_image(img);
+    for (u32 p : r.bad_pages) std::printf("page %u: uncorrectable ECC error\n", p);
+    std::printf("%s: superblock %s, %u programmed pages, %u correctable and %u uncorrectable ECC errors, %u KB free\n",
+                argv[0], r.superblock ? "ok" : "MISSING", r.programmed, r.corrected, r.uncorrectable,
+                mc::free_clusters(mc::CardFs(img)));
+    return r.superblock && r.uncorrectable == 0 ? 0 : 1;
+}
+
+int cmd_rm(int argc, char** argv) {
+    if (argc != 2) return usage();
+    std::vector<u8> img;
+    if (!load(argv[0], img)) return 7;
+    mc::CardWriter w(img);
+    std::string err;
+    if (!w.delete_save(argv[1], &err)) {
+        std::fprintf(stderr, "ps2emu mc: %s\n", err.c_str());
+        return 1;
     }
-    std::printf("%s: superblock %s, %u programmed pages, %u correctable and %u uncorrectable ECC errors\n", argv[0],
-                fs.ok() ? "ok" : "MISSING", programmed, corrected, bad);
-    return fs.ok() && bad == 0 ? 0 : 1;
+    if (!cli::write_whole_file(argv[0], img.data(), img.size())) return 7;
+    std::printf("%s: deleted %s\n", argv[0], argv[1]);
+    return 0;
+}
+
+int cmd_cp(int argc, char** argv) {
+    if (argc != 3) return usage();
+    std::vector<u8> from, to;
+    if (!load(argv[0], from) || !load(argv[1], to)) return 7;
+    mc::CardWriter w(to);
+    std::string err;
+    if (!w.copy_save(from, argv[2], &err)) {
+        std::fprintf(stderr, "ps2emu mc: %s\n", err.c_str());
+        return 1;
+    }
+    if (!cli::write_whole_file(argv[1], to.data(), to.size())) return 7;
+    std::printf("%s: copied %s from %s\n", argv[1], argv[2], argv[0]);
+    return 0;
 }
 
 int cmd_get(int argc, char** argv) {
@@ -222,5 +244,7 @@ int cmd_mc(int argc, char** argv) {
     if (sub == "ls") return cmd_ls(argc - 1, argv + 1);
     if (sub == "check") return cmd_check(argc - 1, argv + 1);
     if (sub == "get") return cmd_get(argc - 1, argv + 1);
+    if (sub == "rm") return cmd_rm(argc - 1, argv + 1);
+    if (sub == "cp") return cmd_cp(argc - 1, argv + 1);
     return usage();
 }

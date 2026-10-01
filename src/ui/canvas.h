@@ -117,6 +117,9 @@ public:
     Rect clip() const;
 
     void clear(Color c);
+    /// Sets every pixel of `r` (whole pixels, clipped) to `c` without
+    /// blending - e.g. a transparent hole for a texture drawn underneath.
+    void clear_rect(Rect r, Color c);
     void fill(const Path& p, Color c);
     /// Strokes every contour as SVG does by default: miter joins with a
     /// miter limit of 4 (bevel beyond it); ends use `cap` (closed contours

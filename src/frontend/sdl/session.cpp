@@ -1,0 +1,126 @@
+#include "session.h"
+
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <filesystem>
+#include <thread>
+
+#include "cli_util.h"
+#include "common/log.h"
+#include "disc/block_device.h"
+
+namespace ps2::sdl {
+
+namespace {
+constexpr u32 kBytesPerAudioFrame = 4;  // s16 L + s16 R
+}
+
+void SdlAudio::push(const s16* lr, u32 frames) {
+    if (tee) tee->push(lr, frames);
+    if (dev && !silent) {
+        if (volume >= 100) {
+            SDL_QueueAudio(dev, lr, frames * kBytesPerAudioFrame);
+        } else {
+            // The Settings volume: a gain on the host's copy only, saturating.
+            scaled_.resize(size_t(frames) * 2);
+            for (size_t i = 0; i < scaled_.size(); ++i)
+                scaled_[i] = s16(std::clamp(int(lr[i]) * volume / 100, -32768, 32767));
+            SDL_QueueAudio(dev, scaled_.data(), frames * kBytesPerAudioFrame);
+        }
+    }
+    pushed += frames;
+}
+
+Session::~Session() {
+    // The Machine first: it holds pointers to the cards, pads and audio sink.
+    if (m_) m_->set_audio_sink(nullptr);
+    m_.reset();
+    wav_.close();
+}
+
+bool Session::start(const SessionConfig& cfg, SDL_AudioDeviceID audio_dev, std::string* err) {
+    cfg_ = cfg;
+    if (!cfg.input.empty()) {
+        std::vector<u8> text;
+        if (!cli::read_whole_file(cfg.input, text)) {
+            *err = "cannot read input script " + cfg.input;
+            return false;
+        }
+        if (!script_.parse(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()), err))
+            return false;
+        scripted_ = true;
+    }
+    cli::Boot boot;
+    if (!cfg.image.empty() && !cli::boot_from_image(cfg.image, cfg.boot_elf.empty(), boot, err)) return false;
+    if (!cfg.boot_elf.empty()) {
+        if (!cli::read_whole_file(cfg.boot_elf, boot.elf)) {
+            *err = "cannot read " + cfg.boot_elf;
+            return false;
+        }
+        if (boot.boot2.empty()) boot.boot2 = cfg.boot_elf;
+    }
+    MachineConfig mc;
+    mc.region = cli::is_pal(boot.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
+    mc.libc_fio_hook = false;
+    // M7: full speed needs the JIT and the threaded GS; both are
+    // bit-identical to the plain interpreter / single-threaded GS.
+    mc.jit = cfg.jit;
+    mc.vu_jit = cfg.vu_jit;
+    if (cfg.gs_threads < 0)
+        mc.gs_threads = std::clamp(std::thread::hardware_concurrency() / 2u, 1u, 6u);
+    else
+        mc.gs_threads = static_cast<unsigned>(cfg.gs_threads);
+    m_ = std::make_unique<Machine>(mc);
+    if (!cfg.image.empty()) {
+        std::unique_ptr<disc::BlockDevice> dev = disc::open_image(cfg.image, err);
+        if (!dev || !m_->attach_disc(std::move(dev), err)) return false;
+    }
+    for (unsigned slot = 0; slot < 2; ++slot)
+        if (!cfg.mc[slot].empty() && !cli::attach_card(*m_, slot, cfg.mc[slot], cards_[slot], cfg.quiet, err))
+            return false;
+    if (!m_->load_elf(boot.elf, boot.boot2, err)) return false;
+    pal_ = mc.region == ee::Region::Pal;
+    boot_id_ = boot.boot_id;
+    stem_ = cfg.image.empty() ? std::filesystem::path(cfg.boot_elf).stem().string()
+                              : std::filesystem::path(cfg.image).stem().string();
+    if (!cfg.quiet)
+        std::fprintf(stderr, "ps2emu: boot %s (%s, %s, entry %08x)\n", boot.boot2.c_str(),
+                     boot.boot_id.empty() ? "?" : boot.boot_id.c_str(), pal_ ? "PAL" : "NTSC", m_->elf_entry());
+    m_->set_input(&live_);
+    if (!cfg.wav.empty()) {
+        if (!wav_.open(cfg.wav)) {
+            *err = "cannot write " + cfg.wav;
+            return false;
+        }
+        audio_.tee = &wav_;
+    }
+    audio_.dev = audio_dev;
+    m_->set_audio_sink(&audio_);
+    return true;
+}
+
+RunResult Session::step(const input::PadState& host_pad) {
+    // The Machine samples the pads at the next VblankStart, for frame
+    // frames() + 1 (machine.cpp vblank_start_hook).
+    const u64 next = m_->frames() + 1;
+    for (unsigned p = 0; p < input::kPorts; ++p) {
+        if (scripted_)
+            live_.set(p, script_.at(next, p), next);
+        else if (p == 0)
+            live_.set(p, host_pad, next);
+    }
+    RunBudget budget;
+    budget.frames = 1;
+    budget.sync_gs = false;  // the GS thread draws on into the next frame (M9); present lags <= kCaptureLag
+    last_ = m_->run(budget);
+    std::fflush(g_log.sink());
+    if (last_.reason != StopReason::BudgetFrames) {
+        halted_ = true;
+        std::fprintf(stderr, "ps2emu: stopped (%s, exit code %d) at frame %" PRIu64 "\n",
+                     stop_reason_name(last_.reason), last_.exit_code, last_.frames);
+    }
+    return last_;
+}
+
+}  // namespace ps2::sdl

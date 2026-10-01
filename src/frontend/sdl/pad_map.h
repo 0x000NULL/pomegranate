@@ -1,9 +1,10 @@
-// Host keyboard / SDL GameController -> input::PadState for `ps2emu play`.
+// Host keyboard / SDL GameController -> input::PadState for the window.
 // Polled once per emulated frame; the result goes through input::LiveInput,
 // so a live session records to (and replays from) the common/input.h script
 // grammar.
 //
-// Keyboard (physical positions, i.e. SDL scancodes, US QWERTY names):
+// Keyboard: the Settings key map (ui/settings.h KeyMap, SDL scancode names;
+// rebindable in 04 Settings, saved in ps2emu.toml). The defaults:
 //
 //   Arrows            d-pad            X   cross      C   circle
 //   Enter             start            Z   square     S   triangle
@@ -11,9 +12,10 @@
 //   V                 L3               A   L2         D   R2
 //   B                 R3
 //   I / J / K / L     left stick up / left / down / right (full deflection)
-//   Numpad 8/4/2/6    right stick up / left / down / right (5 = down too)
+//   Numpad 8/4/2/6    right stick up / left / down / right
 //
-// GameController (SDL standard mapping, first controller found):
+// GameController (SDL standard mapping plus SDL_GameControllerDB, first
+// controller found):
 //   A cross, B circle, X square, Y triangle, LB L1, RB R1, LT L2, RT R2
 //   (trigger past half travel), Back select, Start start, stick clicks
 //   L3/R3, d-pad, both sticks (small dead zone). Keyboard and controller
@@ -21,11 +23,20 @@
 #pragma once
 #include <SDL.h>
 
+#include <array>
+
 #include "common/input.h"
+#include "ui/settings.h"
 
 namespace ps2::sdl {
 
+/// The key map resolved to scancodes (once per change, not per frame).
+struct ResolvedKeys {
+    std::array<SDL_Scancode, ui::kControls> sc{};
+    static ResolvedKeys from(const ui::KeyMap& m);
+};
+
 /// Current host state as a pad on port 0 (null `pad` = keyboard only).
-input::PadState poll_pad(const Uint8* keys, SDL_GameController* pad);
+input::PadState poll_pad(const Uint8* keys, SDL_GameController* pad, const ResolvedKeys& map);
 
 }  // namespace ps2::sdl

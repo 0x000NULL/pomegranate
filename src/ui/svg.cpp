@@ -309,3 +309,20 @@ void draw_svg(Canvas& c, const Svg& svg, float x, float y, float scale) {
 }
 
 }  // namespace ps2::ui
+
+#include <map>
+
+#include "ui/assets.h"
+
+namespace ps2::ui {
+
+const Svg& embedded_svg(std::string_view name) {
+    static std::map<std::string, Svg, std::less<>> cache;
+    auto it = cache.find(name);
+    if (it != cache.end()) return it->second;
+    const Blob b = asset(name);
+    Svg s = b.data ? parse_svg(std::string_view(reinterpret_cast<const char*>(b.data), b.size)) : Svg{};
+    return cache.emplace(std::string(name), std::move(s)).first->second;
+}
+
+}  // namespace ps2::ui

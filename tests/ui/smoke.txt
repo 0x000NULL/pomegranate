@@ -1,0 +1,64 @@
+# gui_smoke (tests/unit/CMakeLists.txt): `ps2emu play --boot-elf ee_hello.elf`
+# with the dummy SDL drivers. One command per main-loop iteration
+# (src/frontend/sdl/app.cpp UiScript). ee_hello exits at once, so after the
+# first frame the game is stopped and Paused offers Load, Reset and Quit.
+# Quick save before the first frame runs (slot 0, beside the exe in states/;
+# commands run before that iteration's frame).
+key F5
+wait 3
+expect paused
+# Load state -> slot 0 -> it loads, runs, stops again.
+key Return
+key Return
+wait 3
+expect paused
+# The full Save states screen; delete slot 0 (Del, then Del to confirm).
+key Tab
+wait 2
+expect states
+key Delete
+key Delete
+wait 2
+key Escape
+wait 2
+expect paused
+# Reset (confirmed): the game boots again and stops again.
+key Down
+key Return
+key Return
+wait 3
+expect paused
+# Quit (confirmed) goes to the Library (an empty folder).
+key Down
+key Down
+key Return
+key Return
+wait 3
+expect library
+text kingdom
+key Backspace
+key Escape
+wait 2
+expect library
+# Settings: change the shape (saved to ps2emu.toml at once), put every
+# setting back with F9 F9, return.
+key F2
+wait 2
+expect settings
+key Down
+key Right
+key F9
+key F9
+key Escape
+wait 2
+expect library
+# Memory cards from the Library: Check card 1 (it may not exist yet), back.
+key Tab
+wait 2
+expect cards
+key F5
+key Down
+key Escape
+wait 2
+expect library
+key Escape

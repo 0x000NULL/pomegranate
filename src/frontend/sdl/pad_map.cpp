@@ -4,20 +4,6 @@ namespace ps2::sdl {
 
 namespace {
 
-struct KeyButton {
-    SDL_Scancode key;
-    const char* button;  ///< common/input.h script name
-};
-
-constexpr KeyButton kKeys[] = {
-    {SDL_SCANCODE_UP, "up"},         {SDL_SCANCODE_DOWN, "down"},     {SDL_SCANCODE_LEFT, "left"},
-    {SDL_SCANCODE_RIGHT, "right"},   {SDL_SCANCODE_X, "cross"},       {SDL_SCANCODE_C, "circle"},
-    {SDL_SCANCODE_Z, "square"},      {SDL_SCANCODE_S, "triangle"},    {SDL_SCANCODE_RETURN, "start"},
-    {SDL_SCANCODE_KP_ENTER, "start"}, {SDL_SCANCODE_BACKSPACE, "select"}, {SDL_SCANCODE_Q, "l1"},
-    {SDL_SCANCODE_W, "r1"},          {SDL_SCANCODE_A, "l2"},          {SDL_SCANCODE_D, "r2"},
-    {SDL_SCANCODE_V, "l3"},          {SDL_SCANCODE_B, "r3"},
-};
-
 struct PadButton {
     SDL_GameControllerButton b;
     const char* button;
@@ -47,10 +33,11 @@ void press(input::PadState& st, const char* name) {
     st.buttons = static_cast<u16>(st.buttons & ~input::InputScript::button_bit(name));
 }
 
+bool down(const Uint8* keys, SDL_Scancode s) { return s != SDL_SCANCODE_UNKNOWN && keys[s] != 0; }
+
 /// Keyboard stick: -1/0/+1 per axis -> 0x00 / 0x80 / 0xFF.
-u8 key_axis(const Uint8* keys, SDL_Scancode neg, SDL_Scancode pos, SDL_Scancode pos2 = SDL_SCANCODE_UNKNOWN) {
-    const bool n = keys[neg] != 0;
-    const bool p = keys[pos] != 0 || (pos2 != SDL_SCANCODE_UNKNOWN && keys[pos2] != 0);
+u8 key_axis(const Uint8* keys, SDL_Scancode neg, SDL_Scancode pos) {
+    const bool n = down(keys, neg), p = down(keys, pos);
     if (n == p) return 0x80;
     return n ? 0x00 : 0xFF;
 }
@@ -66,14 +53,23 @@ bool pad_axis(SDL_GameController* pad, SDL_GameControllerAxis a, u8& out) {
 
 }  // namespace
 
-input::PadState poll_pad(const Uint8* keys, SDL_GameController* pad) {
+ResolvedKeys ResolvedKeys::from(const ui::KeyMap& m) {
+    ResolvedKeys r;
+    for (size_t i = 0; i < ui::kControls; ++i) r.sc[i] = SDL_GetScancodeFromName(m.keys[i].c_str());
+    return r;
+}
+
+input::PadState poll_pad(const Uint8* keys, SDL_GameController* pad, const ResolvedKeys& map) {
+    using ui::Control;
     input::PadState st;
-    for (const KeyButton& k : kKeys)
-        if (keys[k.key]) press(st, k.button);
-    st.lx = key_axis(keys, SDL_SCANCODE_J, SDL_SCANCODE_L);
-    st.ly = key_axis(keys, SDL_SCANCODE_I, SDL_SCANCODE_K);
-    st.rx = key_axis(keys, SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_6);
-    st.ry = key_axis(keys, SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_5);
+    auto sc = [&](Control c) { return map.sc[size_t(c)]; };
+    // Buttons: every control before the sticks is a button named by its id.
+    for (size_t i = 0; i < size_t(Control::LUp); ++i)
+        if (down(keys, map.sc[i])) press(st, ui::control_info(Control(i)).id);
+    st.lx = key_axis(keys, sc(Control::LLeft), sc(Control::LRight));
+    st.ly = key_axis(keys, sc(Control::LUp), sc(Control::LDown));
+    st.rx = key_axis(keys, sc(Control::RLeft), sc(Control::RRight));
+    st.ry = key_axis(keys, sc(Control::RUp), sc(Control::RDown));
     if (pad) {
         for (const PadButton& b : kPadButtons)
             if (SDL_GameControllerGetButton(pad, b.b)) press(st, b.button);

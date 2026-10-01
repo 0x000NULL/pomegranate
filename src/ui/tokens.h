@@ -98,7 +98,7 @@ namespace panelc {
 inline constexpr float kBorderInk = 2, kBorderCream = 3, kBorderShade = 2;
 inline constexpr Rect kMenu{24, 24, 216, 288};
 inline constexpr float kItemPitch = 34.5f;
-inline constexpr Rect kSlots{256, 24, 360, 260};
+inline constexpr Rect kSlotsRect{256, 24, 360, 260};
 inline constexpr int kSlotCols = 5, kSlotRows = 2;
 inline constexpr float kThumbW = 63, kThumbH = 47, kSelectedOutline = 2.25f;
 inline constexpr Rect kBar{24, 408, 592, 48};

@@ -3,6 +3,7 @@
 # cmake/ninja/ctest/ps2emu directly. Works with GNU make and mingw32-make.
 #
 #   make check    build release + check presets, run unit tests under ASan/UBSan
+#                 (check also builds the SDL window and runs gui_smoke, M11)
 #   make build    release build only
 #   make info     ps2emu info over roms/ -> runs/recon/, refresh roms/MANIFEST.md
 #   make run ID=<serial> [FRAMES=1800] [RUNFLAGS=...]
@@ -18,13 +19,14 @@
 #   make image    (re)build the ps2emu-build docker image
 #   make win      Windows ps2emu.exe (mingw-w64 + SDL2 window) in the `win`
 #                 container -> runs/win/ (exe + SDL2.dll + libwinpthread-1.dll)
+#   make gui      the Linux window (SDL2, `gui` preset) -> build/gui/ps2emu (M11)
 
-.PHONY: all configure build check test info run run1 run2 regress sweep ledger bench mips image clean shell win
+.PHONY: all configure build check test info run run1 run2 regress sweep ledger bench mips image clean shell win gui
 
 ifeq ($(PS2EMU_IN_CONTAINER),)
 # ---------------------------------------------------------------- host side
 COMPOSE := docker compose
-all build configure check test info run1 run2 regress sweep ledger bench clean:
+all build configure check test info run1 run2 regress sweep ledger bench clean gui:
 	$(COMPOSE) run --rm build make $@
 run:
 	$(COMPOSE) run --rm build make run ID="$(ID)" FRAMES="$(FRAMES)" RUNFLAGS="$(RUNFLAGS)"
@@ -109,6 +111,11 @@ SWEEP_JOBS ?= 4
 sweep: build
 	python3 tools/sweep/sweep.py --ps2emu $(PS2EMU) --roms roms --out runs/sweep --frames $(SWEEP_FRAMES) --jobs $(SWEEP_JOBS) --dump-every 300
 	python3 tools/sweep/compat.py
+
+# M11: the Linux SDL window (the check preset builds it too, for gui_smoke).
+gui:
+	cmake --preset gui -B $(BUILD_DIR)/gui
+	ninja -C $(BUILD_DIR)/gui ps2emu
 
 clean:
 	rm -rf $(REL) $(CHK)

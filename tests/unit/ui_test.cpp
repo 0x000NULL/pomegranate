@@ -561,7 +561,7 @@ TEST_CASE("ui tokens: tokens.h matches docs/gui/tokens.json") {
     };
     rect(pn["menu"]["rect"], kMenu);
     CHECK(n(pn["menu"]["itemPitch"]) == kItemPitch);
-    rect(pn["slots"]["rect"], kSlots);
+    rect(pn["slots"]["rect"], kSlotsRect);
     CHECK(n(pn["slots"]["columns"]) == float(kSlotCols));
     CHECK(n(pn["slots"]["rows"]) == float(kSlotRows));
     CHECK(n(pn["slots"]["thumb"][0]) == kThumbW);
@@ -581,7 +581,8 @@ TEST_CASE("ui screens: every sample screen matches its golden") {
     const Size sizes[] = {{1280, 800, 1, ""}, {960, 640, 1, "_960"}};
     for (std::string_view name : sample_screens()) {
         for (const Size& sz : sizes) {
-            if (name == "system" && sz.w != 1280) continue;  // a fixed-size sheet
+            // 960x640 for each screen's main sample only; 00 System is a fixed-size sheet.
+            if (sz.w != 1280 && (name == "system" || name.find('_') != std::string_view::npos)) continue;
             const std::string stem = std::string(name) + sz.tag;
             INFO(stem);
             Canvas c;
