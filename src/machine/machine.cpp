@@ -523,7 +523,9 @@ unsigned Machine::PcHist::top(unsigned k, u32* pcs, u64* counts) const {
 RunResult Machine::run(const RunBudget& budget) {
     RunResult r;
     auto finish = [&](StopReason why) {
-        gs_sync();  // GS memory, raster stats and last_frame() are final on return
+        // GS memory, raster stats and last_frame() are final on return, unless
+        // a budget stop says the caller runs on (RunBudget::sync_gs = false).
+        if (budget.sync_gs || (why != StopReason::BudgetFrames && why != StopReason::BudgetCycles)) gs_sync();
         last_stop_ = why;
         r.reason = why;
         r.cycles = core_.s.cycles;

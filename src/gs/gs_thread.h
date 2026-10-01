@@ -70,6 +70,7 @@
 #include <thread>
 #include <vector>
 
+#include "common/phase.h"
 #include "common/types.h"
 #include "gs/gs_crtc.h"
 #include "gs/gs_mem.h"
@@ -116,7 +117,8 @@ public:
     /// page classes, cross-format counters and raster.stats are final and
     /// the GS threads are idle until the next command. Prints the deferred
     /// gs log lines.
-    void sync();
+    /// `wait_tag` is the bench phase tag (common/phase.h) shown while waiting.
+    void sync(u8 wait_tag = phase::GsWaitSync);
 
     /// The oldest finished capture, if any.
     bool take_capture(Frame& out, u64& index);

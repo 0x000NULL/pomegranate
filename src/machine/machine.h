@@ -99,6 +99,10 @@ struct RunBudget {
     /// Negative = unlimited.
     s64 cycles = -1;
     s64 frames = -1;
+    /// Wait for the GS thread on return (GS memory, raster stats and
+    /// last_frame() final). false lets the GS thread keep drawing while the
+    /// caller runs the next frame; the accessors and serialize still sync.
+    bool sync_gs = true;
 };
 
 /// Why Machine::run returned.

@@ -2,7 +2,7 @@
 //
 //   ps2emu bench <image> [--frames N] [--warmup W] [--input F]
 //                        [--load-state S] [--save-state S] [--mc1 F] [--mc2 F]
-//                        [--jit] [--gs-threads N] [--phases] [--vu-sync-stats]
+//                        [--jit] [--gs-threads N] [--phases] [--vu-sync-stats] [--frame-sync]
 //
 // Boots like `run`, optionally loads a state, runs W untimed warm-up frames,
 // then times N frames and reports emulated frames per second, % of real
@@ -13,8 +13,12 @@
 // this way). M9: the timed frames run one at a time, as `play` runs them, so
 // each frame's wall time is known; "low1" is the 1%-low, the fps of the mean
 // of the slowest 1% of frame times (at least one frame), the second number of
-// the Phase 2 §2.7 gate. Host time is read here, in the frontend only; the Machine never sees
-// it (determinism rule, PS2EMU_PROMPT.md rule 6).
+// the Phase 2 §2.7 gate. Like `play`, a run() call does not wait for the GS
+// thread on return (RunBudget::sync_gs), so the GS draws one frame while the
+// emulation thread runs the next; the timed span ends after the last frame
+// is drawn. --frame-sync restores the wait. Host time is read here, in the
+// frontend only; the Machine never sees it (determinism rule,
+// PS2EMU_PROMPT.md rule 6).
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -46,7 +50,8 @@ int usage() {
     std::fputs(
         "usage: ps2emu bench <image> [--frames N] [--warmup W] [--input F] [--load-state S]\n"
         "                    [--save-state S] [--mc1 F] [--mc2 F] [--jit] [--no-vu-jit]\n"
-        "                    [--gs-threads N] [--phases] [--pc-sample F] [--vu-sync-stats]\n",
+        "                    [--gs-threads N] [--phases] [--pc-sample F] [--vu-sync-stats]\n"
+        "                    [--frame-sync]\n",
         stderr);
     return 2;
 }
@@ -151,7 +156,7 @@ struct SliceStats {
 int cmd_bench(int argc, char** argv) {
     std::string image, input_path, load_state, save_state, mc[2];
     s64 frames = 600, warmup = 0;
-    bool jit = false, phases = false, vu_jit = true, sync_stats = false;
+    bool jit = false, phases = false, vu_jit = true, sync_stats = false, frame_sync = false;
     std::string pc_sample;  // M9: --pc-sample FILE (Linux, pc_sample.h)
     unsigned gs_threads = 0;
     for (int i = 0; i < argc; ++i) {
@@ -176,6 +181,8 @@ int cmd_bench(int argc, char** argv) {
             phases = true;
         } else if (a == "--vu-sync-stats") {
             sync_stats = true;
+        } else if (a == "--frame-sync") {
+            frame_sync = true;
         } else if (a == "--pc-sample" && i + 1 < argc) {
             pc_sample = argv[++i];
         } else if (a == "--gs-threads" && i + 1 < argc) {
@@ -240,6 +247,7 @@ int cmd_bench(int argc, char** argv) {
               ja0 = jt.arena_resets;
     RunBudget b;
     b.frames = 1;
+    b.sync_gs = frame_sync;
     std::vector<double> frame_secs;
     frame_secs.reserve(static_cast<size_t>(frames));
     RunResult r;
@@ -276,6 +284,10 @@ int cmd_bench(int argc, char** argv) {
         frame_secs.push_back(std::chrono::duration<double>(tn - tf).count());
         tf = tn;
         if (r.reason != StopReason::BudgetFrames) break;
+    }
+    if (!frame_sync) {
+        (void)m.raster();  // the last frames drawn: inside the timed span
+        tf = std::chrono::steady_clock::now();
     }
     const double secs = std::chrono::duration<double>(tf - t0).count();
     m.set_slice_hook(nullptr, nullptr);

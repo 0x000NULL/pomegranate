@@ -406,6 +406,7 @@ int cmd_play(int argc, char** argv) {
             }
             RunBudget budget;
             budget.frames = 1;
+            budget.sync_gs = false;  // the GS thread draws on into the next frame (M9); present lags <= kCaptureLag
             r = m.run(budget);
             ++ran;
             ++speed_frames;

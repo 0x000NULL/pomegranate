@@ -20,11 +20,16 @@ enum : u8 {
     Vu,         ///< VU0/VU1 catching up (VuHost::sync)
     Spu2,       ///< SPU2 samples
     Events,     ///< scheduler events (vblank, timers, DMAC/VIF/GIF steps)
-    GsWait,     ///< the emulation thread waiting for the GS thread
+    GsWait,     ///< the emulation thread waiting for GS command-ring space (gs_wait_ring)
+    GsWaitBytes,  ///< ... for GS byte-ring space (image transfers)
+    GsWaitSync,   ///< ... in GsThread::sync (run() return, serialize, accessors)
+    GsWaitCapture,  ///< ... for a capture (more than kCaptureLag frames in flight)
+    GsWaitDownload,  ///< ... in GsThread::sync for a GS -> host download (Gs::image_read)
     Count
 };
 
-inline constexpr const char* kNames[Count] = {"other", "ee", "ee_idle", "iop", "vu", "spu2", "events", "gs_wait"};
+inline constexpr const char* kNames[Count] = {"other", "ee", "ee_idle", "iop", "vu", "spu2", "events", "gs_wait_ring",
+                                              "gs_wait_bytes", "gs_wait_sync", "gs_wait_cap", "gs_wait_download"};
 
 inline std::atomic<u8> g_current{Other};
 

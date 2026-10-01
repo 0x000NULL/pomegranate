@@ -464,7 +464,7 @@ void GsThread::image(const GsMemory::Trx& before, const GsMemory::Trx& after, st
     if (start + n - bytes_done_.load(std::memory_order_acquire) > byte_cap_) {
         publish_cmds();
         {
-            const phase::Scope ph(phase::GsWait);
+            const phase::Scope ph(phase::GsWaitBytes);
             space_wait_.wait([&] { return start + n - bytes_done_.load() <= byte_cap_; });
         }
     }
@@ -496,7 +496,7 @@ void GsThread::capture(const GsPriv& priv, bool odd_field, u64 index) {
     publish_cmds();
 }
 
-void GsThread::sync() {
+void GsThread::sync(u8 wait_tag) {
     const u64 t = ++sync_issued_;
     Cmd& c = push(kSync);
     c.a = t;
@@ -505,7 +505,7 @@ void GsThread::sync() {
     {
         std::unique_lock<std::mutex> lk(done_mu_);
         {
-            const phase::Scope ph(phase::GsWait);
+            const phase::Scope ph(wait_tag);
             done_cv_.wait(lk, [&] { return sync_done_ >= t; });
         }
         notes.swap(notes_);
@@ -527,7 +527,7 @@ void GsThread::wait_capture() {
     if (captures_in_flight() == 0) return;
     std::unique_lock<std::mutex> lk(done_mu_);
     {
-        const phase::Scope ph(phase::GsWait);
+        const phase::Scope ph(phase::GsWaitCapture);
         done_cv_.wait(lk, [&] { return !caps_.empty(); });
     }
 }

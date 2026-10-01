@@ -407,6 +407,76 @@ TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8")
     }
 }
 
+TEST_CASE("EE elf: GS golden programs run in short calls without the GS sync on return match the synced runs") {
+    // RunBudget::sync_gs = false (bench / play, M9): the GS thread keeps
+    // drawing across run() calls; the state, the frames and the counters
+    // must not notice. Every variant runs the same 1M-cycle calls, so only
+    // the sync differs.
+    using ps2::test::find_repo_file;
+    const auto list = find_repo_file("tests/golden/ENABLED");
+    const auto bin = find_repo_file("tests/mips/bin");
+    if (list.empty() || bin.empty()) {
+        MESSAGE("tests/golden/ENABLED or tests/mips/bin not found; skipping");
+        return;
+    }
+    std::string text;
+    REQUIRE(ps2::test::read_file_text(list, text));
+    for (const ps2::test::EnabledRow& row : ps2::test::parse_enabled_list(text)) {
+        if (row.xfail) continue;
+        std::vector<u8> bytes;
+        REQUIRE(ps2::test::read_file_bytes(bin / row.name, bytes));
+        struct Result {
+            u32 crc = 0;
+            u64 frame = 0, nonblack = 0, hash = 0, pixels = 0;
+            std::vector<u64> frames;  // (index << 32 | crc) of every capture, from the frame sink
+            bool in_order = true;     // last_frame_index() never went back between calls
+        };
+        auto run = [&](unsigned threads, bool sync) {
+            MachineConfig cfg;
+            cfg.libc_fio_hook = false;
+            cfg.gs_threads = threads;
+            Machine m(cfg);
+            std::string err;
+            REQUIRE_MESSAGE(m.load_elf(bytes, row.name, &err), err);
+            Result res;
+            m.set_frame_sink(&res.frames, [](void* self, const gs::Frame& f, u64 index) {
+                static_cast<std::vector<u64>*>(self)->push_back(index << 32 | f.crc());
+            });
+            u64 seen = 0;
+            for (unsigned i = 0; i < 400; ++i) {
+                RunBudget b;
+                b.cycles = 1'000'000;
+                b.sync_gs = sync;
+                const RunResult r = m.run(b);
+                if (m.last_frame_index() < seen) res.in_order = false;
+                seen = m.last_frame_index();
+                if (r.reason != StopReason::BudgetCycles) break;
+            }
+            res.hash = m.state_hash();  // syncs: every capture is in
+            res.crc = m.last_frame().crc();
+            res.frame = m.last_frame_index();
+            res.nonblack = m.frames_nonblack();
+            res.pixels = m.raster().stats.pixels;
+            m.set_frame_sink(nullptr, nullptr);
+            g_counters.clear();
+            return res;
+        };
+        const Result ref = run(0, true);
+        CHECK(!ref.frames.empty());
+        for (const bool sync : {true, false}) {
+            INFO(row.name << " sync_gs " << sync);
+            const Result got = run(4, sync);
+            CHECK(got.crc == ref.crc);
+            CHECK(got.frame == ref.frame);
+            CHECK(got.nonblack == ref.nonblack);
+            CHECK(got.hash == ref.hash);
+            CHECK(got.pixels == ref.pixels);
+            CHECK(got.frames == ref.frames);  // unsynced they may arrive later, never different
+            CHECK(got.in_order);
+        }
+    }
+}
+
 TEST_CASE("GS thread: a local->host download (TRXDIR 1) reads what every earlier draw wrote, for N = 0, 1, 4") {
     Rig rig({0, 1, 4});
     rig.reg(RG::FRAME_1, u64{1} << 16);  // FBP 0, FBW 1 (64 pixels), CT32

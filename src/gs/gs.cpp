@@ -7,6 +7,7 @@
 
 #include "common/counters.h"
 #include "common/log.h"
+#include "common/phase.h"
 #include "common/savestate.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
@@ -289,7 +290,7 @@ size_t Gs::image_write(std::span<const u8> bytes) {
 
 size_t Gs::image_read(std::span<u8> out) {
     if (!download_active()) return 0;
-    if (async_) async_->sync();  // the download reads memory: every earlier command first
+    if (async_) async_->sync(phase::GsWaitDownload);  // the download reads memory: every earlier command first
     return mem_.trx_read(trx_, out);
 }
 
