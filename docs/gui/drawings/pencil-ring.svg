@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="214" height="168" viewBox="0 0 214 168">
+  <!-- Save states: the grease-pencil selection ring around the selected 152x114 film frame.
+       Place it so the frame's centre sits at about (107,84); it overshoots the frame and stays
+       open at the top left. Paper spot colour, 3.5 px. -->
+  <path d="M64 9C120 -2 196 14 207 64c10 48 -30 92 -98 97C46 166 6 138 4 92 2 52 30 20 82 8"
+        fill="none" stroke="#C8322A" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

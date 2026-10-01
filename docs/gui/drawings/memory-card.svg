@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="130" viewBox="0 0 104 130" fill="none" stroke="#1A1A1A" stroke-width="1.5">
+  <!-- Memory cards (05): one card. The label area (14,40 74x66) holds the slot number in
+       Display 20 and "8 MB" in Data 9, drawn by the app, not baked in. No logos. -->
+  <path d="M8 2h80l14 14v104a8 8 0 0 1 -8 8H8a6 6 0 0 1 -6 -6V8a6 6 0 0 1 6 -6z" fill="#F4EFE3"/>
+  <path d="M14 2v18h70V2"/>
+  <path d="M20 6v10M28 6v10M36 6v10M44 6v10M52 6v10M60 6v10M68 6v10M76 6v10"/>
+  <rect x="14" y="40" width="74" height="66" rx="2" fill="#E7E0CF"/>
+</svg>
