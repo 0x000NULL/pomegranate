@@ -3,6 +3,8 @@
 #include <cerrno>
 #include <cstring>
 
+#include "common/file64.h"
+
 namespace ps2::disc {
 
 namespace {
@@ -24,8 +26,7 @@ IsoImage::~IsoImage() {
 
 bool IsoImage::read_sector(u32 lba, u8* out2048) {
     if (lba >= sector_count_) return false;
-    const long offset = static_cast<long>(static_cast<u64>(lba) * 2048u);
-    if (std::fseek(file_, offset, SEEK_SET) != 0) return false;
+    if (seek64(file_, s64(u64(lba) * 2048u), SEEK_SET) != 0) return false;
     return std::fread(out2048, 1, 2048, file_) == 2048;
 }
 
@@ -35,12 +36,12 @@ std::unique_ptr<BlockDevice> open_iso(const std::string& path, std::string* err)
         set_err(err, "open_iso: cannot open '" + path + "': " + std::strerror(errno));
         return nullptr;
     }
-    if (std::fseek(f, 0, SEEK_END) != 0) {
+    if (seek64(f, 0, SEEK_END) != 0) {
         set_err(err, "open_iso: seek failed on '" + path + "'");
         std::fclose(f);
         return nullptr;
     }
-    const long size = std::ftell(f);
+    const s64 size = tell64(f);
     if (size < 0) {
         set_err(err, "open_iso: tell failed on '" + path + "'");
         std::fclose(f);

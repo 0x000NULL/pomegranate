@@ -182,7 +182,7 @@ void draw_cards(Painter& p, const ScreenFrame& f, const CardsModel& m, const Car
         hints(p, tx0, ay + 48, {{{pad ? Btn::pad(PadGlyph::Cross) : Btn::key("Del")}, "Delete"},
                                 {{pad ? Btn::pad(PadGlyph::Circle) : Btn::key("Esc")}, "Keep"}});
     } else if (!c.rows.empty() && !m.read_only) {
-        char copy[24];
+        char copy[40];
         std::snprintf(copy, sizeof copy, "Copy to card %d", (s.card ^ 1) + 1);
         if (m.cards[s.card ^ 1].present)
             button(p, {tx0, ay, 160, tok::comp::kButtonH}, ButtonKind::Secondary, copy, pad ? "" : "C");

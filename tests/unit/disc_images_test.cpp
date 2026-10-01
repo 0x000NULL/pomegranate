@@ -8,6 +8,7 @@
 #include <fstream>
 #include <vector>
 
+#include "common/file64.h"
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
 #include "disc/system_cnf.h"
@@ -164,3 +165,38 @@ TEST_CASE("CHD probe: roms/Viewtiful Joe.chd (skipped if absent)") {
     }
 }
 #endif  // PS2EMU_HAVE_CHD
+
+TEST_CASE("open_image reads sectors past 2 GB and 4 GB of a large .iso (64-bit offsets)") {
+    // A sparse 4.5 GB image: the test ISO at the start, a marked sector near
+    // the end. std::fseek's `long` offset is 32 bits on Windows; the readers
+    // use common/file64.h.
+    std::vector<u8> iso_bytes = build_test_iso();
+    auto path = std::filesystem::temp_directory_path() / "ps2emu_test_big.iso";
+    REQUIRE(write_file(path, iso_bytes));
+    const u64 size = 4608ull << 20;  // 4.5 GiB
+    const u32 far_lba = u32(size / 2048) - 1, mid_lba = u32((3ull << 30) / 2048);
+    {
+        std::FILE* f = std::fopen(path.string().c_str(), "r+b");
+        REQUIRE(f != nullptr);
+        u8 mark[2048];
+        for (u32 lba : {mid_lba, far_lba}) {
+            for (size_t i = 0; i < sizeof mark; ++i) mark[i] = u8(lba + i);
+            REQUIRE(seek64(f, s64(u64(lba) * 2048), SEEK_SET) == 0);
+            REQUIRE(std::fwrite(mark, 1, sizeof mark, f) == sizeof mark);
+        }
+        std::fclose(f);
+    }
+    std::string err;
+    auto dev = open_image(path.string(), &err);
+    REQUIRE(dev != nullptr);
+    CHECK(dev->raw_size() == size);
+    CHECK(dev->sector_count() == far_lba + 1);
+    u8 got[2048];
+    for (u32 lba : {mid_lba, far_lba}) {
+        REQUIRE(dev->read_sector(lba, got));
+        CHECK(got[0] == u8(lba));
+        CHECK(got[2047] == u8(lba + 2047));
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}

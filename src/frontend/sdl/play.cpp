@@ -36,6 +36,10 @@
 #include "commands.h"
 #include "common/log.h"
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 using namespace ps2;
 
 namespace {
@@ -112,4 +116,15 @@ int parse_and_run(int argc, char** argv, bool want_game) {
 }  // namespace
 
 int cmd_play(int argc, char** argv) { return parse_and_run(argc, argv, true); }
-int cmd_gui(int argc, char** argv) { return parse_and_run(argc, argv, false); }
+
+int cmd_gui(int argc, char** argv) {
+#if defined(_WIN32)
+    // The exe is a console program (every CLI command keeps its stdout). Opened
+    // from Explorer, Windows gives it a console of its own: let that one go,
+    // so the Library is the only window. From a terminal the console is
+    // shared and stays.
+    DWORD procs[2];
+    if (GetConsoleProcessList(procs, 2) == 1) FreeConsole();
+#endif
+    return parse_and_run(argc, argv, false);
+}

@@ -8,6 +8,8 @@
 #include <optional>
 #include <sstream>
 
+#include "common/file64.h"
+
 namespace ps2::disc {
 
 namespace {
@@ -165,7 +167,7 @@ bool BinCueImage::read_sector(u32 lba, u8* out2048) {
     if (lba >= sector_count_) return false;
     u8 frame[kFrameBytes];
     const u64 offset = data_offset_ + static_cast<u64>(lba) * frame_size_;
-    if (std::fseek(file_, static_cast<long>(offset), SEEK_SET) != 0) return false;
+    if (seek64(file_, s64(offset), SEEK_SET) != 0) return false;
     if (std::fread(frame, 1, frame_size_, file_) != frame_size_) return false;
     return frame_to_user(track_type_, frame, frame_size_, out2048);
 }
@@ -174,7 +176,7 @@ bool BinCueImage::read_raw_frame(u32 lba, u8* out2352) {
     if (frame_size_ != kFrameBytes) return false;  // MODE1/2048 track: no raw framing to give
     if (lba >= sector_count_) return false;
     const u64 offset = data_offset_ + static_cast<u64>(lba) * frame_size_;
-    if (std::fseek(file_, static_cast<long>(offset), SEEK_SET) != 0) return false;
+    if (seek64(file_, s64(offset), SEEK_SET) != 0) return false;
     return std::fread(out2352, 1, kFrameBytes, file_) == kFrameBytes;
 }
 
@@ -205,12 +207,12 @@ std::unique_ptr<BlockDevice> open_bincue(const std::string& path, std::string* e
         set_err(err, "open_bincue: cannot open bin '" + bin_path + "': " + std::strerror(errno));
         return nullptr;
     }
-    if (std::fseek(f, 0, SEEK_END) != 0) {
+    if (seek64(f, 0, SEEK_END) != 0) {
         set_err(err, "open_bincue: seek failed on '" + bin_path + "'");
         std::fclose(f);
         return nullptr;
     }
-    const long size = std::ftell(f);
+    const s64 size = tell64(f);
     if (size < 0) {
         set_err(err, "open_bincue: tell failed on '" + bin_path + "'");
         std::fclose(f);

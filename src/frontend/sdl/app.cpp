@@ -53,6 +53,17 @@ namespace {
 enum ExitCode : int { kOk = 0, kFatal = 3, kScriptFailed = 4, kHostError = 7 };
 
 constexpr u32 kBytesPerAudioFrame = 4;
+constexpr u16 kDeviceSamples = 512;  // the device's own buffer: 10.7 ms at 48 kHz
+
+/// The Settings delay (40 / 80 / 120 ms) is the whole way from the SPU2 to
+/// the speaker: the device buffer, one emulated frame of samples arriving at
+/// once, and what may wait in SDL's queue. The queue gets what is left, at
+/// least 16 ms so a slow frame does not empty it (M11's target: <= 80 ms).
+u32 queue_ms(int delay_ms, bool pal) {
+    const int device = int(kDeviceSamples * 1000 / kAudioRate);
+    const int frame = pal ? 20 : 17;
+    return u32(std::max(16, delay_ms - device - frame));
+}
 constexpr u64 kCoverAfterFrames = 1800;  // SCREENS.md: a quit capture becomes the cover after this much play
 constexpr Uint32 kToastMs = 2000;
 
@@ -436,7 +447,7 @@ bool App::init() {
         want.freq = int(kAudioRate);
         want.format = AUDIO_S16SYS;
         want.channels = 2;
-        want.samples = 1024;
+        want.samples = kDeviceSamples;
         audio_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
         if (!audio_)
             std::fprintf(stderr, "ps2emu: no audio device (%s); pacing by the timer\n", SDL_GetError());
@@ -1342,13 +1353,13 @@ void App::pace() {
     // time emulator runs flat out (the deadline is re-based, never bursts).
     const u64 freq = SDL_GetPerformanceFrequency();
     const u64 period = s_->pal() ? freq / 50u : freq * 1001u / 60000u;
-    const u32 high_water = kAudioRate * kBytesPerAudioFrame * u32(settings_.delay_ms) / 1000u;
+    const u32 high_water = kAudioRate * kBytesPerAudioFrame * queue_ms(settings_.delay_ms, s_->pal()) / 1000u;
     const bool audio_paced = audio_ && s_->take_audio() > 0;
-    if (scripted_) {
-        // gui_smoke: no pacing.
-    } else if (audio_paced) {
+    if (audio_paced) {
         while (SDL_GetQueuedAudioSize(audio_) > high_water) SDL_Delay(1);
         deadline_ = SDL_GetPerformanceCounter();
+    } else if (scripted_) {
+        // --ui-script (gui_smoke runs muted): no timer pacing.
     } else {
         deadline_ += period;
         const u64 now = SDL_GetPerformanceCounter();
@@ -1384,6 +1395,8 @@ void App::open_bench() {
     bench_paused_ = bench_step_ = false;
     bench_drawn_ = 0;
     bench_jit0_ = s_->machine().core().jit.blocks_compiled;
+    refresh_slots();
+    build_menus();  // the title, as Paused shows it
     // The emulation thread's phase and the GS threads' states (common/phase.h),
     // every millisecond, only while Bench is open.
     for (auto& a : sampler_.phase) a = 0;
@@ -1468,7 +1481,8 @@ void App::build_bench() {
     bench_.counters = {{"unimplemented ops", unimpl},
                        {"STUB lines", g_counters.ranked(Cat::stub).size()},
                        {"IMPORT-MISSING", g_counters.ranked(Cat::iop_import).size()},
-                       {"JIT blocks this frame", bench_jit_frame_}};
+                       {"JIT blocks this frame", bench_jit_frame_},
+                       {"audio queued (ms)", audio_ ? u64(SDL_GetQueuedAudioSize(audio_)) * 1000u / (kAudioRate * kBytesPerAudioFrame) : 0}};
     bench_.paused = bench_paused_;
 }
 
