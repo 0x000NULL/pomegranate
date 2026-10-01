@@ -57,6 +57,7 @@
 // VU0 data memory is host-mapped at 0x11004000 (4 KB): VLQI/VSQI/VLQD/
 // VSQD/VILWR/VISWR go through the EE bus at 0x11004000 + ((vi * 16) & 0xFFF).
 #include "common/ps2float.h"
+#include "common/sync_probe.h"
 #include "ee/ee_interp.h"
 #include "vu/vu_alu.h"
 
@@ -125,6 +126,7 @@ Wait wait_kind(u32 w) {
 void vu_sync(EeCore& c, Wait k) {
     Cop2Host* h = c.cop2;
     if (!h || !h->vu0_busy()) return;
+    probe::touch(probe::Touch::Cop2Vu0);
     h->sync(c.s.cycles);
     if (!h->vu0_busy()) return;
     if (k == Wait::End)
@@ -158,6 +160,7 @@ void exec_bc2(EeCore& c, u32 w) {
     const u32 cond = mips::rt(w) & 3u;
     const bool want_true = (cond & 1u) != 0;
     const bool likely = (cond & 2u) != 0;
+    probe::touch(probe::Touch::Cop2Vu1);
     if (c.cop2) c.cop2->sync(c.s.cycles);
     const bool vu0_busy = c.cop2 != nullptr && c.cop2->vu0_busy();
     if (vu0_busy == want_true)
@@ -264,6 +267,7 @@ void exec_special1(EeCore& c, u32 w) {
             // Bring the (possibly idle, so unsynced) VUs to the EE clock
             // first, so the program starts "now".
             if (c.cop2) {
+                probe::touch(probe::Touch::Cop2Vu1);
                 c.cop2->sync(c.s.cycles);
                 c.cop2->vu0_start((w >> 6) & 0x7FFFu);
             }
@@ -272,6 +276,7 @@ void exec_special1(EeCore& c, u32 w) {
             break;
         case s1::VCALLMSR:
             if (c.cop2) {
+                probe::touch(probe::Touch::Cop2Vu1);
                 c.cop2->sync(c.s.cycles);
                 c.cop2->vu0_start(r.cmsar0 & 0xFFFFu);
             }
@@ -400,6 +405,7 @@ void exec_move(EeCore& c, u32 w) {
         }
         case k::CFC2:
             if (fs == vu::ctrl::VPU_STAT && c.cop2) {
+                probe::touch(probe::Touch::Cop2Vu1);
                 c.cop2->sync(c.s.cycles);
                 set_gpr32(c, rt, c.cop2->vpu_stat());
             } else {
@@ -413,6 +419,7 @@ void exec_move(EeCore& c, u32 w) {
             const u32 v = gpr32(c, rt);
             ctrl_write(r, fs, v);
             if (c.cop2) {
+                probe::touch(probe::Touch::Cop2Vu1);
                 c.cop2->sync(c.s.cycles);
                 if (fs == vu::ctrl::FBRST) c.cop2->write_fbrst(v);
                 if (fs == vu::ctrl::CMSAR1) c.cop2->vu1_start(v & 0xFFFFu);

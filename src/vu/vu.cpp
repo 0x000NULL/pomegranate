@@ -86,6 +86,7 @@
 #include "common/log.h"
 #include "common/phase.h"
 #include "common/savestate.h"
+#include "common/sync_probe.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
 #include "gs/gif.h"
@@ -363,6 +364,7 @@ void Vu::push_flags(Cycles ready) {
 
 void Vu::start(u32 pc_dwords) {
     if (running_) VU_COUNT("start while running (restarted)");
+    if (n_ == 1 && probe::g_sync.on) ++probe::g_sync.vu1_starts;
     running_ = true;
     pc_ = next_pc_ = pc_dwords & pc_mask();
     branch_pending_ = end_pending_ = false;
@@ -401,7 +403,11 @@ void Vu::run_to(Cycles t) {
     }
     // An idle unit's transfer keeps moving up to t; a running one's is up to
     // date with its clock (step()).
-    if (kick_.active) xgkick_continue(running_ ? clock_ : std::max(clock_, t));
+    if (kick_.active) {
+        const bool was_running = running_;
+        xgkick_continue(running_ ? clock_ : std::max(clock_, t));
+        if (n_ == 1 && probe::g_sync.on && !was_running && running_) ++probe::g_sync.epilogue_restart;
+    }
     if (!running_ && clock_ < t) clock_ = t;
 }
 
@@ -924,6 +930,7 @@ Cycles Vu::xgkick_continue(Cycles now) {
         // The program ended before its transfer: a VIF1 MSCALF/FLUSH/FLUSHA
         // waiting on PATH1 may go on now.
         end_fn_(end_self_, n_);
+        if (n_ == 1 && probe::g_sync.on && running_) ++probe::g_sync.idle_restart;
     }
     return end;
 }
@@ -937,6 +944,7 @@ u128 Vu::load_q(u32 qaddr) const {
     if (n_ == 0 && peer_) {
         const u32 q = qaddr & kWinMask;
         if (q >= kWinBase && q < kWinEnd) {
+            probe::touch(probe::Touch::Vu0Window);
             const VuRegs& p = peer_->regs();
             if (q < kWinVi) return p.vf[q - kWinBase];
             if (q < kWinCtrl) {
@@ -970,6 +978,7 @@ void Vu::store_q(u32 qaddr, const u128& v, unsigned dest) {
     if (n_ == 0 && peer_) {
         const u32 q = qaddr & kWinMask;
         if (q >= kWinBase && q < kWinEnd) {
+            probe::touch(probe::Touch::Vu0Window);
             VuRegs& p = peer_->regs();
             if (q < kWinVi) {
                 const u32 vf = q - kWinBase;

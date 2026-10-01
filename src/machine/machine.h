@@ -32,6 +32,7 @@
 #include "common/types.h"
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
+#include "machine/domain_gate.h"
 #include "ee/ee_core.h"
 #include "ee/ee_debug_exit.h"
 #include "ee/ee_dmac.h"
@@ -87,6 +88,11 @@ struct MachineConfig {
     /// thread; N >= 1 = a GS front thread plus N raster workers splitting
     /// each primitive into screen bands. Bit-identical for every N (ledger).
     unsigned gs_threads = 0;
+    /// M9 wave 6 (stage 0): count the EE side's touches of the VU1 domain
+    /// (common/sync_probe.h) through gates in front of VIF1, the GIF, the GS
+    /// privileged registers and VU1 memory (machine/domain_gate.h). The
+    /// gates only count; emulation is unchanged. `bench --vu-sync-stats`.
+    bool vu_sync_probe = false;
 };
 
 struct RunBudget {
@@ -247,6 +253,18 @@ public:
         frame_sink_self_ = self;
         frame_sink_ = fn;
     }
+    /// M9 wave 6 (stage 0): host-side timing hook called at fixed points of
+    /// every scheduler slice, so `bench --vu-sync-stats` can time the EE,
+    /// IOP, VU, SPU2 and event shares slice by slice. `idle` is true for a
+    /// slice the EE skipped; `kind` is the event kind at the slice's
+    /// deadline (EventKind::Count = the kMaxSlice cap or the budget). Not
+    /// saved; the machine never reads anything back from it.
+    enum class SliceMark : u8 { Start, Ee, Iop, Vu, Spu2, Events };
+    using SliceHook = void (*)(void* self, SliceMark mark, bool idle, EventKind kind);
+    void set_slice_hook(void* self, SliceHook fn) {
+        slice_self_ = self;
+        slice_hook_ = fn;
+    }
 
     /// Diagnostic PC histogram (M6 sweep triage): the EE / IOP pc sampled at
     /// every slice end while the core is not parked. Not saved, not part of
@@ -385,6 +403,19 @@ private:
     s64 first_nonblack_ = -1;
     void* frame_sink_self_ = nullptr;
     FrameSink frame_sink_ = nullptr;
+    void* slice_self_ = nullptr;
+    SliceHook slice_hook_ = nullptr;
+    // M9 wave 6 (stage 0): the probe gates, installed only with
+    // cfg_.vu_sync_probe.
+    static void gate_touch(void* self, probe::Touch kind);
+    static bool vu1_busy_probe(void* self);
+    GateIo gif_gate_{gif_, "gif", probe::Touch::GifReg, &Machine::gate_touch, this};
+    GateIo gif_fifo_gate_{gif_, "gif", probe::Touch::GifFifo, &Machine::gate_touch, this};
+    GateIo vif1_gate_{vif1_, "vif1", probe::Touch::Vif1Reg, &Machine::gate_touch, this};
+    GateIo vif1_fifo_gate_{vif1_, "vif1", probe::Touch::Vif1Fifo, &Machine::gate_touch, this};
+    GateMmio gs_gate_{gs_, "gs.priv", probe::Touch::GsPriv, &Machine::gate_touch, this};
+    GateVuMem vu1_micro_gate_{ee_mem_.vu1_micro, EeMemory::kVu1MicroSize, &Machine::gate_touch, this};
+    GateVuMem vu1_data_gate_{ee_mem_.vu1_data, EeMemory::kVu1DataSize, &Machine::gate_touch, this};
     const input::InputSource* input_ = nullptr;
     PcHist ee_hist_;
     PcHist iop_hist_;

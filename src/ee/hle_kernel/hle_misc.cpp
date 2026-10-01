@@ -17,6 +17,7 @@
 #include "common/bus.h"
 #include "common/counters.h"
 #include "common/log.h"
+#include "common/sync_probe.h"
 #include "common/savestate.h"
 #include "ee/ee_cop0.h"
 #include "ee/ee_core.h"
@@ -267,6 +268,7 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
             // (TODO(verify): ps2sdk declares the u64 result, not its meaning).
             const u64 old = gs_imr_;
             gs_imr_ = arg64(core, 0);
+            probe::touch(probe::Touch::Hle);
             if (gs_) gs_->put_imr(gs_imr_);
             LOG(ee_kernel, "GsPutIMR(%016llx) (was %016llx)", static_cast<unsigned long long>(gs_imr_),
                 static_cast<unsigned long long>(old));

@@ -113,12 +113,17 @@ Machine::Machine(const MachineConfig& cfg)
     kernel_.attach(core_, intc_, ee_bus_, sio_, timers_, dmac_, sif_hw_);
     // M4: graphics wiring.
     kernel_.set_gs(&gs_);
-    hub_.set_route(0x30, 0x30, &gif_);
+    const bool probe = cfg_.vu_sync_probe;
+    hub_.set_route(0x30, 0x30, probe ? static_cast<ee::IoDevice*>(&gif_gate_) : &gif_);
     hub_.set_route(0x38, 0x3B, &vif0_);
-    hub_.set_route(0x3C, 0x3F, &vif1_);
+    hub_.set_route(0x3C, 0x3F, probe ? static_cast<ee::IoDevice*>(&vif1_gate_) : &vif1_);
     hub_.set_route(0x40, 0x40, &vif0_);
-    hub_.set_route(0x50, 0x50, &vif1_);
-    hub_.set_route(0x60, 0x60, &gif_);
+    hub_.set_route(0x50, 0x50, probe ? static_cast<ee::IoDevice*>(&vif1_fifo_gate_) : &vif1_);
+    hub_.set_route(0x60, 0x60, probe ? static_cast<ee::IoDevice*>(&gif_fifo_gate_) : &gif_);
+    if (probe) {
+        probe::g_sync.vu1_busy = &Machine::vu1_busy_probe;
+        probe::g_sync.vu1_self = this;
+    }
     dmac_.attach_sink(ee::dmac::CH_VIF0, &vif0_);
     dmac_.attach_sink(ee::dmac::CH_VIF1, &vif1_);
     dmac_.attach_sink(ee::dmac::CH_GIF, &gif_.path3_sink());
@@ -266,8 +271,25 @@ void Machine::install_maps() {
     ee_bus_.install_fixed_map(ee_mem_, iop_mem_);
     iop_bus_.install_fixed_map(iop_mem_, ee_mem_.bios);
     hub_.attach(ee_bus_);
-    gs_.attach(ee_bus_);
+    if (cfg_.vu_sync_probe) {
+        // The same ranges Gs::attach and the fixed map install, behind the
+        // counting gates.
+        for (const u32 seg : {0u, 0x80000000u, 0xA0000000u}) {
+            ee_bus_.map_mmio(0x12000000u | seg, 0x2000u, &gs_gate_);
+            ee_bus_.map_mmio(0x11008000u | seg, EeMemory::kVu1MicroSize, &vu1_micro_gate_);
+            ee_bus_.map_mmio(0x1100C000u | seg, EeMemory::kVu1DataSize, &vu1_data_gate_);
+        }
+    } else {
+        gs_.attach(ee_bus_);
+    }
     iop_hub_.attach(iop_bus_);
+}
+
+void Machine::gate_touch(void*, probe::Touch kind) { probe::touch(kind); }
+
+bool Machine::vu1_busy_probe(void* self) {
+    const vu::Vu& v = static_cast<Machine*>(self)->vu1_;
+    return v.busy() || v.xgkick_pending();
 }
 
 void Machine::reset() {
@@ -529,6 +551,14 @@ RunResult Machine::run(const RunBudget& budget) {
         if (core_.s.cycles >= limit) return finish(StopReason::BudgetCycles);
 
         const Cycles target = std::min(sched_.next_deadline(), limit);
+        // M9 wave 6 (stage 0): bench's per-slice timing marks (host side).
+        const bool idle_slice = core_.s.idle;
+        const EventKind dkind =
+            !slice_hook_ || target < sched_.next_deadline() ? EventKind::Count : sched_.next_kind();
+        const auto mark = [&](SliceMark m) {
+            if (slice_hook_) slice_hook_(slice_self_, m, idle_slice, dkind);
+        };
+        mark(SliceMark::Start);
         if (core_.s.idle) {
             // Nothing runnable on the EE: skip its share of the slice without
             // fetching, run the IOP over the same span, then fire the due
@@ -538,16 +568,21 @@ RunResult Machine::run(const RunBudget& budget) {
             const phase::Scope ph(phase::EeIdle);
             idle_cycles_ += target - core_.s.cycles;
             core_.s.cycles = target;
+            mark(SliceMark::Ee);
             run_iop_to(target);
+            mark(SliceMark::Iop);
             vu_host_.sync(target);
+            mark(SliceMark::Vu);
             {
                 const phase::Scope ps(phase::Spu2);
                 spu2_.run_to(target);
             }
+            mark(SliceMark::Spu2);
             {
                 const phase::Scope pe(phase::Events);
                 sched_.advance_to(target);
             }
+            mark(SliceMark::Events);
             if (core_.s.idle && core_.interrupt_deliverable()) core_.s.idle = false;
             if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
             if (core_.s.halted) return finish(core_.s.stop == ee::StopReason::ExitPort ? StopReason::GuestExit : StopReason::Fatal);
@@ -565,17 +600,22 @@ RunResult Machine::run(const RunBudget& budget) {
             ee_hist_.add(core_.s.pc);
             ee_ra_hist_.add(static_cast<u32>(core_.s.gpr[31].d[0]));
         }
+        mark(SliceMark::Ee);
         run_iop_to(core_.s.cycles);
         if (cfg_.pc_histograms && !iop_core_.s.idle) iop_hist_.add(iop_core_.s.pc);
+        mark(SliceMark::Iop);
         vu_host_.sync(core_.s.cycles);
+        mark(SliceMark::Vu);
         {
             const phase::Scope ps(phase::Spu2);
             spu2_.run_to(core_.s.cycles);
         }
+        mark(SliceMark::Spu2);
         {
             const phase::Scope pe(phase::Events);
             sched_.advance_to(core_.s.cycles);
         }
+        mark(SliceMark::Events);
         if (iop_core_.s.idle && iop_core_.interrupt_deliverable()) iop_core_.s.idle = false;
         if (iop_core_.s.halted) {
             if (iop_core_.s.stop == iop::StopReason::ExitPort) {

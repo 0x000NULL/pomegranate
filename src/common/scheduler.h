@@ -131,6 +131,12 @@ public:
     Cycles now() const { return now_; }
     /// min(earliest live event's `at`, now() + kMaxSlice).
     Cycles next_deadline() const;
+    /// The kind of the event that sets next_deadline(), or EventKind::Count
+    /// when it is the kMaxSlice cap. Diagnostics only (bench).
+    EventKind next_kind() const {
+        if (heap_size_ == 0 || evs_[heap_[0]].at >= now_ + kMaxSlice) return EventKind::Count;
+        return evs_[heap_[0]].kind;
+    }
 
     /// Sets now() to `t`, then dispatches every live event with `at <= t`,
     /// in (at, sequence) order. A callback may itself schedule new events;

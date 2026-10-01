@@ -18,6 +18,7 @@
 #include "common/bus.h"
 #include "common/counters.h"
 #include "common/log.h"
+#include "common/sync_probe.h"
 #include "common/savestate.h"
 #include "ee/ee_core.h"
 #include "ee/ee_dmac.h"
@@ -237,6 +238,7 @@ void HleKernel::kernel_vsync_bookkeeping() {
     // write 1 and the CSR into whatever reuses that stack: Going Commando's
     // stream reader got a saved s6 of 1 and died at 00351438 (lane R).
     bus_->write<u32>(vsync_flag_ptr_, 1);
+    if (vsync_csr_ptr_ != 0) probe::touch(probe::Touch::Hle);
     if (vsync_csr_ptr_ != 0) bus_->write<u64>(vsync_csr_ptr_, gs_ ? gs_->csr() : 0);
     vsync_flag_ptr_ = vsync_csr_ptr_ = 0;
 }

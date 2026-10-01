@@ -15,6 +15,7 @@
 
 #include "common/counters.h"
 #include "common/log.h"
+#include "common/sync_probe.h"
 #include "common/memory.h"
 #include "common/savestate.h"
 #include "ee/ee_regs.h"
@@ -374,6 +375,7 @@ void EeDmac::src_start(unsigned ch) {
         c.sadr);
     // M8 (lane X): the first step runs at the STR write itself (ee_dmac.h
     // "Start"), not at the end of the EE's scheduler slice.
+    if (ch == dmac::CH_VIF1 || ch == dmac::CH_GIF) probe::touch(probe::Touch::DmaStart);
     src_step(ch, sched_->now());
 }
 

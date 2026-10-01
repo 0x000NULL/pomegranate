@@ -2,7 +2,7 @@
 //
 //   ps2emu bench <image> [--frames N] [--warmup W] [--input F]
 //                        [--load-state S] [--save-state S] [--mc1 F] [--mc2 F]
-//                        [--jit] [--gs-threads N] [--phases]
+//                        [--jit] [--gs-threads N] [--phases] [--vu-sync-stats]
 //
 // Boots like `run`, optionally loads a state, runs W untimed warm-up frames,
 // then times N frames and reports emulated frames per second, % of real
@@ -32,6 +32,7 @@
 #include "common/input.h"
 #include "common/log.h"
 #include "common/phase.h"
+#include "common/sync_probe.h"
 #include "disc/block_device.h"
 #include "machine/machine.h"
 #include "pc_sample.h"
@@ -45,7 +46,7 @@ int usage() {
     std::fputs(
         "usage: ps2emu bench <image> [--frames N] [--warmup W] [--input F] [--load-state S]\n"
         "                    [--save-state S] [--mc1 F] [--mc2 F] [--jit] [--no-vu-jit]\n"
-        "                    [--gs-threads N]\n",
+        "                    [--gs-threads N] [--phases] [--pc-sample F] [--vu-sync-stats]\n",
         stderr);
     return 2;
 }
@@ -63,12 +64,94 @@ int fail(const char* what, const std::string& detail) {
     return 7;
 }
 
+// M9 wave 6 (--vu-sync-stats): host time of each part of every scheduler
+// slice (Machine::set_slice_hook), and how much of it a VU1 host thread could
+// overlap. "trail" is the design where VU1 trails the EE inside the slice:
+// its time overlaps the EE + IOP + SPU2 time of the same slice, except in a
+// slice where the EE touched the VU1 domain while VU1 was busy (counted as no
+// overlap at all). "iop" overlaps VU1 with the IOP and SPU2 only.
+constexpr const char* kEventNames[] = {"vblank_start", "vblank_end", "hblank", "ee_timer0", "ee_timer1", "ee_timer2",
+                                       "ee_timer3", "iop_timer0", "iop_timer1", "iop_timer2", "iop_timer3",
+                                       "iop_timer4", "iop_timer5", "dma_step", "dma_complete", "iop_dma_step",
+                                       "spu2_sample", "ipu_step", "cdvd", "sif_poll", "alarm", "iop_kernel", "test",
+                                       "cap"};
+static_assert(sizeof(kEventNames) / sizeof(kEventNames[0]) == static_cast<size_t>(EventKind::Count) + 1);
+
+struct SliceStats {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point at[6];
+    u64 slices = 0, idle = 0, busy_slices = 0, busy_mark = 0;
+    u64 kinds[static_cast<size_t>(EventKind::Count) + 1]{};
+    double part[5]{};  // ee, iop, vu, spu2, events (seconds)
+    double save_trail = 0, save_iop = 0;
+
+    static u64 busy_total() {
+        u64 n = 0;
+        for (u64 v : probe::g_sync.touch_busy) n += v;
+        return n;
+    }
+    static void hook(void* self, Machine::SliceMark mark, bool idle, EventKind kind) {
+        SliceStats& s = *static_cast<SliceStats*>(self);
+        const unsigned i = static_cast<unsigned>(mark);
+        s.at[i] = Clock::now();
+        if (mark == Machine::SliceMark::Start) {
+            ++s.slices;
+            if (idle) ++s.idle;
+            ++s.kinds[static_cast<size_t>(kind)];
+            s.busy_mark = busy_total();
+            return;
+        }
+        if (mark != Machine::SliceMark::Events) return;
+        double d[5];
+        for (unsigned k = 0; k < 5; ++k) {
+            d[k] = std::chrono::duration<double>(s.at[k + 1] - s.at[k]).count();
+            s.part[k] += d[k];
+        }
+        const double others = d[0] + d[1] + d[3];
+        if (busy_total() != s.busy_mark)
+            ++s.busy_slices;
+        else
+            s.save_trail += std::min(d[2], others);
+        s.save_iop += std::min(d[2], d[1] + d[3]);
+    }
+
+    void print(u64 frames, double secs) const {
+        const double nf = frames ? static_cast<double>(frames) : 1.0;
+        const double ns = slices ? static_cast<double>(slices) : 1.0;
+        std::printf("vu_sync: slices/frame %.0f (ee idle %.1f%%) deadline:", static_cast<double>(slices) / nf,
+                    100.0 * static_cast<double>(idle) / ns);
+        for (size_t k = 0; k <= static_cast<size_t>(EventKind::Count); ++k)
+            if (kinds[k] * 200 >= slices) std::printf(" %s %.1f%%", kEventNames[k], 100.0 * static_cast<double>(kinds[k]) / ns);
+        std::printf("\nvu_sync: touches/frame (while VU1 busy):");
+        for (size_t k = 0; k < static_cast<size_t>(probe::Touch::Count); ++k)
+            if (probe::g_sync.touch[k])
+                std::printf(" %s %.1f (%.1f)", probe::kTouchNames[k], static_cast<double>(probe::g_sync.touch[k]) / nf,
+                            static_cast<double>(probe::g_sync.touch_busy[k]) / nf);
+        std::printf("\nvu_sync: slices with a busy touch %.1f%%, vu1 programs/frame %.1f, idle restarts %" PRIu64
+                    ", epilogue restarts %" PRIu64 "\n",
+                    100.0 * static_cast<double>(busy_slices) / ns, static_cast<double>(probe::g_sync.vu1_starts) / nf,
+                    probe::g_sync.idle_restart, probe::g_sync.epilogue_restart);
+        const double ms = 1e3 / nf;
+        double in_slices = 0;
+        for (double p : part) in_slices += p;
+        std::printf("vu_sync: ms/frame total %.2f, in slices %.2f: ee %.2f iop %.2f vu %.2f spu2 %.2f events %.2f\n",
+                    secs * ms, in_slices * ms, part[0] * ms, part[1] * ms, part[2] * ms, part[3] * ms, part[4] * ms);
+        // Projected speedup with a handoff cost per slice.
+        for (const double c_us : {0.3, 1.0}) {
+            const double hand = static_cast<double>(slices) * c_us * 1e-6;
+            std::printf("vu_sync: projected at %.1f us/slice: trail %.2fx (overlap %.2f ms/frame), iop %.2fx (%.2f)\n",
+                        c_us, secs / (secs - save_trail + hand), save_trail * ms, secs / (secs - save_iop + hand),
+                        save_iop * ms);
+        }
+    }
+};
+
 }  // namespace
 
 int cmd_bench(int argc, char** argv) {
     std::string image, input_path, load_state, save_state, mc[2];
     s64 frames = 600, warmup = 0;
-    bool jit = false, phases = false, vu_jit = true;
+    bool jit = false, phases = false, vu_jit = true, sync_stats = false;
     std::string pc_sample;  // M9: --pc-sample FILE (Linux, pc_sample.h)
     unsigned gs_threads = 0;
     for (int i = 0; i < argc; ++i) {
@@ -91,6 +174,8 @@ int cmd_bench(int argc, char** argv) {
             vu_jit = false;
         } else if (a == "--phases") {
             phases = true;
+        } else if (a == "--vu-sync-stats") {
+            sync_stats = true;
         } else if (a == "--pc-sample" && i + 1 < argc) {
             pc_sample = argv[++i];
         } else if (a == "--gs-threads" && i + 1 < argc) {
@@ -124,6 +209,7 @@ int cmd_bench(int argc, char** argv) {
     cfg.jit = jit;
     cfg.vu_jit = vu_jit;
     cfg.gs_threads = gs_threads;
+    cfg.vu_sync_probe = sync_stats;
     Machine m(cfg);
     std::unique_ptr<disc::BlockDevice> dev = disc::open_image(image, &err);
     if (!dev || !m.attach_disc(std::move(dev), &err)) return fail(image.c_str(), err);
@@ -177,6 +263,11 @@ int cmd_bench(int argc, char** argv) {
     });
     if (!pc_sample.empty() && !cli::pc_sample_start())
         std::fprintf(stderr, "ps2emu: --pc-sample is not supported on this host\n");
+    SliceStats slice_stats;
+    if (sync_stats) {
+        probe::g_sync.on = true;
+        m.set_slice_hook(&slice_stats, &SliceStats::hook);
+    }
     const auto t0 = std::chrono::steady_clock::now();
     auto tf = t0;
     for (s64 i = 0; i < frames; ++i) {
@@ -187,6 +278,8 @@ int cmd_bench(int argc, char** argv) {
         if (r.reason != StopReason::BudgetFrames) break;
     }
     const double secs = std::chrono::duration<double>(tf - t0).count();
+    m.set_slice_hook(nullptr, nullptr);
+    probe::g_sync.on = false;
     sampling.store(false);
     sampler.join();
     if (!pc_sample.empty())
@@ -250,6 +343,7 @@ int cmd_bench(int argc, char** argv) {
         std::printf("gs_thread: jobs %" PRIu64 " serial %" PRIu64 " barriers %" PRIu64 " waits %" PRIu64 "\n",
                     gd.jobs - gd0.jobs, gd.serial - gd0.serial, gd.barriers - gd0.barriers, gd.waits - gd0.waits);
     }
+    if (sync_stats) slice_stats.print(df, secs);
     std::printf("state_hash: %016" PRIx64 "\n", m.state_hash());
     std::printf("last_frame: %" PRIu64 " crc %08x\n", m.last_frame_index(), m.last_frame().crc());
     return 0;
