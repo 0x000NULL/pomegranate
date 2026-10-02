@@ -586,7 +586,7 @@ void GsThread::exec(const Cmd& c) {
         }
         case kClut: {
             PageSet src;
-            if (clut_src_pages(c.a, c.b, src)) clear_for(&src, nullptr);
+            if (clut_src_pages(c.a, c.b, src)) clear_for(&src, nullptr, WaitClut);
             mem_.clut_maybe_load(c.a, c.b);
             return;
         }
@@ -600,7 +600,7 @@ void GsThread::exec(const Cmd& c) {
                               f::trxpos_ssay(c.b), h);
                 add_rect_wrap(dst, GsMemory::swz(dp, dbp, f::bitblt_dbw(c.a)), dbp, f::trxpos_dsax(c.b), w,
                               f::trxpos_dsay(c.b), h);
-                clear_for(&src, &dst);
+                clear_for(&src, &dst, WaitCopy);
             }
             mem_.copy_local(c.a, c.b, c.c);
             return;
@@ -610,7 +610,7 @@ void GsThread::exec(const Cmd& c) {
             if (t.active && t.dir == 0 && psm::valid(t.psm)) {
                 PageSet dst;
                 add_rect_wrap(dst, GsMemory::swz(t.psm, t.bp, t.bw), t.bp, t.x0, t.w, t.y0, t.h);
-                clear_for(nullptr, &dst);
+                clear_for(nullptr, &dst, WaitImage);
             }
             mem_.trx_write(t, std::span<const u8>(bytes_.get() + c.a % byte_cap_, c.len));
             bytes_done_.store(c.a + c.len);
@@ -622,7 +622,7 @@ void GsThread::exec(const Cmd& c) {
             const GsPriv priv = c.get<GsPriv>();
             PageSet src;
             capture_pages(priv, src);
-            clear_for(&src, nullptr);
+            clear_for(&src, nullptr, WaitCapture);
             Capture cap;
             crtc_.readback(priv, mem_, c.flag, cap.frame);
             cap.index = c.a;
@@ -654,11 +654,13 @@ u64 GsThread::min_done() const {
     return m;
 }
 
-void GsThread::wait_done(u64 need) {
+void GsThread::wait_done(u64 need, WaitWhy why) {
     if (need <= min_done_) return;
     min_done_ = min_done();
     if (need <= min_done_) return;
     ++diag_.waits;
+    ++diag_.wait_why[why];
+    phase::g_front_why.store(why, std::memory_order_relaxed);
     const phase::Scope fl(phase::FrontWaitLanes, phase::g_front);
     drain_.wait([&] {
         for (const auto& w : lanes_)
@@ -668,7 +670,7 @@ void GsThread::wait_done(u64 need) {
     min_done_ = min_done();
 }
 
-void GsThread::clear_for(const PageSet* pages_read, const PageSet* pages_written) {
+void GsThread::clear_for(const PageSet* pages_read, const PageSet* pages_written, WaitWhy why) {
     const Deps& d = *deps_;
     u64 need = 0;
     if (pages_read) pages_read->each([&](u32 p) { need = d.wseq[p] > need ? d.wseq[p] : need; });
@@ -677,12 +679,12 @@ void GsThread::clear_for(const PageSet* pages_read, const PageSet* pages_written
             if (d.wseq[p] > need) need = d.wseq[p];
             if (d.rseq[p] > need) need = d.rseq[p];
         });
-    wait_done(need);
+    wait_done(need, why);
 }
 
-void GsThread::barrier() {
+void GsThread::barrier(WaitWhy why) {
     ++diag_.barriers;
-    wait_done(seq_);
+    wait_done(seq_, why);
     GsMemory::CrossLog* logs[kMaxLanes];
     unsigned n = 0;
     for (const auto& w : lanes_) {
@@ -707,7 +709,7 @@ const u32* GsThread::clut_slot(const detail::State& st) {
         return clut_ring_.get() + clut_cur_ * 256u;
     }
     const unsigned slot = (clut_cur_ + 1u) % kClutSlots;
-    wait_done(clut_use_[slot]);
+    wait_done(clut_use_[slot], WaitClutSlot);
     u32* dst = clut_ring_.get() + slot * 256u;
     detail::decode_clut(st, k, mem_, dst);
     clut_cur_ = slot;
@@ -720,7 +722,7 @@ const u32* GsThread::clut_slot(const detail::State& st) {
 }
 
 void GsThread::publish(Job& j) {
-    if (seq_ >= kRing) wait_done(seq_ - kRing + 1);  // the job that last used this slot is done
+    if (seq_ >= kRing) wait_done(seq_ - kRing + 1, WaitRing);  // the job that last used this slot is done
     j.seq = seq_;
     ring_[seq_ % kRing] = j;
     ++seq_;
@@ -764,12 +766,21 @@ void GsThread::exec_draw(const Cmd& c) {
     const u32 fpr0 = y0 >> st.fsw.ph_log, fpr1 = y1 >> st.fsw.ph_log;
     const u32 zpr0 = y0 >> st.zsw.ph_log, zpr1 = y1 >> st.zsw.ph_log;
 
-    const bool self_conflict = !rows_disjoint(st.fsw, x1, fpr0, fpr1) ||
-                               (zacc && !rows_disjoint(st.zsw, x1, zpr0, zpr1)) || fp.meets(zp) ||
-                               (tex && (tp.meets(fp) || tp.meets(zp)));
-    if (self_conflict) {
+    SerialWhy serial = SerialWhyCount;
+    if (!rows_disjoint(st.fsw, x1, fpr0, fpr1))
+        serial = SerialFrameRows;
+    else if (zacc && !rows_disjoint(st.zsw, x1, zpr0, zpr1))
+        serial = SerialZRows;
+    else if (fp.meets(zp))
+        serial = SerialFrameZ;
+    else if (tex && tp.meets(fp))
+        serial = SerialTexFrame;
+    else if (tex && tp.meets(zp))
+        serial = SerialTexZ;
+    if (serial != SerialWhyCount) {
         // Drawn whole, in order, by the front.
-        barrier();
+        ++diag_.serial_why[serial];
+        barrier(WaitSerial);
         const phase::Scope fs(phase::FrontSerial, phase::g_front);
         u32 clut[256];
         if (st.tme && st.tkind == detail::TexKind::Clut) detail::decode_clut(st, detail::clut_key(st), mem_, clut);
@@ -792,8 +803,12 @@ void GsThread::exec_draw(const Cmd& c) {
     // Against the jobs in flight: the latest job this one must not overlap.
     Deps& d = *deps_;
     u64 need = 0;
-    auto at_least = [&](u64 v) {
-        if (v > need) need = v;
+    WaitWhy why = WaitTexture;  // the reason behind the largest `need` (diagnostics)
+    auto at_least = [&](u64 v, WaitWhy w) {
+        if (v > need) {
+            need = v;
+            why = w;
+        }
     };
     // The buffer's slot: same (psm, bp, bw) as recent jobs, with the page
     // rows of all of them still apart; else a slot whose jobs are done.
@@ -806,7 +821,7 @@ void GsThread::exec_draw(const Cmd& c) {
                 s.pr_lo = lo;
                 s.pr_hi = hi;
             } else {
-                at_least(s.last);  // after those, only this job's rows are in flight
+                at_least(s.last, WaitRows);  // after those, only this job's rows are in flight
                 s.pr_lo = pr0;
                 s.pr_hi = pr1;
             }
@@ -817,7 +832,7 @@ void GsThread::exec_draw(const Cmd& c) {
         Deps::Surf* pick = nullptr;
         for (Deps::Surf& s : d.surf)
             if ((keep == 0 || s.id != keep) && (!pick || s.last < pick->last)) pick = &s;
-        at_least(pick->last);
+        at_least(pick->last, WaitEvict);
         pick->psm = psm;
         pick->bp = bp;
         pick->bw = bw;
@@ -829,16 +844,16 @@ void GsThread::exec_draw(const Cmd& c) {
     const u32 fid = surface(st.fpsm, st.fbp, st.fbw, st.fsw, fpr0, fpr1, 0).id;
     // (A Z buffer with the frame's own (psm, bp, bw) meets fp: drawn serially above.)
     const u32 zid = zacc ? surface(st.zpsm, st.zbp, st.fbw, st.zsw, zpr0, zpr1, fid).id : 0;
-    if (tex) tp.each([&](u32 pg) { at_least(d.wseq[pg]); });
+    if (tex) tp.each([&](u32 pg) { at_least(d.wseq[pg], WaitTexture); });
     auto writes = [&](const PageSet& ps, u32 id) {
         ps.each([&](u32 pg) {
-            at_least(d.rseq[pg]);
-            if (d.wid[pg] != id) at_least(d.wseq[pg]);
+            at_least(d.rseq[pg], WaitReadBy);
+            if (d.wid[pg] != id) at_least(d.wseq[pg], WaitOtherBuf);
         });
     };
     writes(fp, fid);
     if (zacc) writes(zp, zid);
-    wait_done(need);
+    wait_done(need, why);
 
     j.clut =(st.tme && st.tkind == detail::TexKind::Clut) ? clut_slot(st) : clut_ring_.get();
     const u64 mine = seq_ + 1;

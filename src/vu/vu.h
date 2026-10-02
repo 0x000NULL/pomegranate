@@ -263,6 +263,7 @@ public:
     void set_jit(bool on);
     bool jit() const { return jit_ != nullptr; }
     const jit::VuJit* jit_stats() const { return jit_.get(); }
+    jit::VuJit* jit_diag() { return jit_.get(); }  ///< diagnostics switches (bench --jit-stats)
 
     // --- statistics ----------------------------------------------------------------
     u64 pairs() const { return pairs_; }

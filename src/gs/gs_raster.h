@@ -18,6 +18,8 @@
 // interpolates. Sprites are flat with (u,v)/(s,t) interpolated linearly
 // between their two corners; the right and bottom edges are exclusive.
 #pragma once
+#include <atomic>
+
 #include "common/types.h"
 #include "gs/gs_mem.h"
 #include "gs/gs_state.h"
@@ -39,6 +41,19 @@ struct RasterStats {
     u64 pixels = 0;   ///< pixels that passed every test and were written
     u64 texels = 0;   ///< texture fetches
 };
+
+/// M9 diagnostics (host side, never state): which path triangle ([0]) and
+/// sprite ([1]) rows took, counted only while `on` (bench --gs-stats).
+/// Relaxed atomics: workers count concurrently, readers look after sync().
+struct SpanDiag {
+    std::atomic<bool> on{false};
+    std::atomic<u64> span[2]{};     ///< prims drawn by span()
+    std::atomic<u64> off[2]{};      ///< path switched off or no SSE4.1
+    std::atomic<u64> fz[2]{};       ///< frame pages meet Z pages
+    std::atomic<u64> tex[2]{};      ///< texture pages meet frame or Z pages
+    std::atomic<u64> tex_box[2]{};  ///< ... of which a sprite's own texel box meets neither
+};
+inline SpanDiag g_span_diag;
 
 /// The pixel rows one raster worker draws (M7 lane T): rows y with
 /// ((y >> shift) % n) == k, i.e. blocks of 2^shift rows dealt round-robin to

@@ -3,6 +3,7 @@
 //   ps2emu bench <image> [--frames N] [--warmup W] [--input F]
 //                        [--load-state S] [--save-state S] [--mc1 F] [--mc2 F]
 //                        [--jit] [--gs-threads N] [--phases] [--vu-sync-stats] [--frame-sync]
+//                        [--gs-stats] [--jit-stats]
 //
 // Boots like `run`, optionally loads a state, runs W untimed warm-up frames,
 // then times N frames and reports emulated frames per second, % of real
@@ -19,6 +20,13 @@
 // is drawn. --frame-sync restores the wait. Host time is read here, in the
 // frontend only; the Machine never sees it (determinism rule,
 // PS2EMU_PROMPT.md rule 6).
+//
+// M9 wave 7 diagnostics (they cost time: never on for the timed numbers):
+// --gs-stats counts why the GS front thread waited for its lanes, why prims
+// were drawn serially, and which triangles / sprites took the span path
+// (with --phases also the share of time per wait reason); --jit-stats counts
+// the EE JIT's calls into C++ handlers by instruction class and the VU1
+// JIT's upper-op calls by opcode (fast handler or exec_upper).
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -157,6 +165,7 @@ int cmd_bench(int argc, char** argv) {
     std::string image, input_path, load_state, save_state, mc[2];
     s64 frames = 600, warmup = 0;
     bool jit = false, phases = false, vu_jit = true, sync_stats = false, frame_sync = false;
+    bool gs_stats = false, jit_stats = false;
     std::string pc_sample;  // M9: --pc-sample FILE (Linux, pc_sample.h)
     unsigned gs_threads = 0;
     for (int i = 0; i < argc; ++i) {
@@ -183,6 +192,10 @@ int cmd_bench(int argc, char** argv) {
             sync_stats = true;
         } else if (a == "--frame-sync") {
             frame_sync = true;
+        } else if (a == "--gs-stats") {
+            gs_stats = true;
+        } else if (a == "--jit-stats") {
+            jit_stats = true;
         } else if (a == "--pc-sample" && i + 1 < argc) {
             pc_sample = argv[++i];
         } else if (a == "--gs-threads" && i + 1 < argc) {
@@ -232,6 +245,11 @@ int cmd_bench(int argc, char** argv) {
         if (!m.load_state(st, &err)) return fail(load_state.c_str(), err);
     }
     if (!input_path.empty()) m.set_input(&script);
+    if (jit_stats) {
+        m.core().jit.helper_stats = true;
+        if (vu::jit::VuJit* vj = m.vu(1).jit_diag()) vj->upper_stats = true;
+    }
+    gs::g_span_diag.on.store(gs_stats);
 
     if (warmup > 0) {
         RunBudget w;
@@ -258,12 +276,17 @@ int cmd_bench(int argc, char** argv) {
     u64 phase_hits[phase::Count]{};
     u64 front_hits[phase::FrontCount]{};
     u64 worker_hits[phase::kWorkerTags]{};
+    u64 why_hits[gs::GsThread::WaitWhyCount]{};
     std::thread sampler([&] {
         while (sampling.load(std::memory_order_relaxed)) {
             const u8 ph = phase::g_current.load(std::memory_order_relaxed);
             if (ph < phase::Count) ++phase_hits[ph];
             const u8 fr = phase::g_front.load(std::memory_order_relaxed);
             if (fr < phase::FrontCount) ++front_hits[fr];
+            if (fr == phase::FrontWaitLanes) {
+                const u8 why = phase::g_front_why.load(std::memory_order_relaxed);
+                if (why < gs::GsThread::WaitWhyCount) ++why_hits[why];
+            }
             for (unsigned w = 0; w < phase::kWorkerTags; ++w)
                 worker_hits[w] += phase::g_worker[w].load(std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -354,6 +377,75 @@ int cmd_bench(int argc, char** argv) {
         const gs::GsThread::Diag gd = m.gs_thread_diag();
         std::printf("gs_thread: jobs %" PRIu64 " serial %" PRIu64 " barriers %" PRIu64 " waits %" PRIu64 "\n",
                     gd.jobs - gd0.jobs, gd.serial - gd0.serial, gd.barriers - gd0.barriers, gd.waits - gd0.waits);
+        if (gs_stats) {
+            using G = gs::GsThread;
+            std::printf("gs_waits:");
+            for (unsigned i = 0; i < G::WaitWhyCount; ++i)
+                std::printf(" %s %" PRIu64, G::kWaitNames[i], gd.wait_why[i] - gd0.wait_why[i]);
+            std::printf("\ngs_serial:");
+            for (unsigned i = 0; i < G::SerialWhyCount; ++i)
+                std::printf(" %s %" PRIu64, G::kSerialNames[i], gd.serial_why[i] - gd0.serial_why[i]);
+            std::printf("\n");
+            u64 why_total = 0;
+            for (u64 h : why_hits) why_total += h;
+            if (phase_total) {
+                std::printf("gs_wait_time:");
+                for (unsigned i = 0; i < G::WaitWhyCount; ++i)
+                    std::printf(" %s %.1f%%", G::kWaitNames[i],
+                                100.0 * static_cast<double>(why_hits[i]) / static_cast<double>(phase_total));
+                std::printf(" (of the run; wait_lanes samples %" PRIu64 ")\n", why_total);
+            }
+        }
+    }
+    if (gs_stats) {
+        const gs::SpanDiag& sd = gs::g_span_diag;
+        static constexpr const char* kKind[2] = {"triangles", "sprites"};
+        for (unsigned k = 0; k < 2; ++k)
+            std::printf("gs_span %s: span %" PRIu64 " off %" PRIu64 " frame_meets_z %" PRIu64 " tex_meets %" PRIu64
+                        " (own box clear %" PRIu64 ")\n",
+                        kKind[k], sd.span[k].load(), sd.off[k].load(), sd.fz[k].load(), sd.tex[k].load(),
+                        sd.tex_box[k].load());
+    }
+    if (jit_stats) {
+        const u64* fw = m.core().jit.fallback_why;
+        std::printf("jit fallbacks: compile %" PRIu64 " hook %" PRIu64 " slice_target %" PRIu64 " compare %" PRIu64
+                    " stale %" PRIu64 "\n",
+                    fw[0], fw[1], fw[2], fw[3], fw[4]);
+        m.core().jit.dump_helpers(stdout, 40);
+        m.core().jit.dump_hot(stdout, 12);
+        if (const vu::jit::VuJit* vj = m.vu(1).jit_stats()) {
+            std::printf("vu_jit: not_run %" PRIu64 "\n", vj->not_run);
+            if (vj->not_run_by)
+                for (u32 k = 0; k < vu::jit::VuJit::kLowerKeys; ++k)
+                    if (vj->not_run_by[k])
+                        std::printf("vu_jit not_run lower key %3u (%s) %" PRIu64 "\n", k,
+                                    k == vu::jit::VuJit::kLowerKeys - 1 ? "D/T bit"
+                                    : k < 128                           ? "op bits 25-31"
+                                    : k < 192                           ? "128+special funct"
+                                                                        : "192+(bits6-10<<2)+low2",
+                                    vj->not_run_by[k]);
+            if (vj->upper_calls) {
+                struct Row {
+                    u32 key;
+                    bool fast;
+                    u64 n;
+                };
+                std::vector<Row> rows;
+                u64 tot[2]{};
+                for (u32 key = 0; key < vu::jit::VuJit::kUpperKeys; ++key)
+                    for (unsigned fast = 0; fast < 2; ++fast)
+                        if (const u64 n = vj->upper_calls[key * 2 + fast]) {
+                            rows.push_back({key, fast != 0, n});
+                            tot[fast] += n;
+                        }
+                std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.n > y.n; });
+                std::printf("vu_jit upper: fast %" PRIu64 " generic %" PRIu64 "\n", tot[1], tot[0]);
+                for (size_t i = 0; i < rows.size() && i < 30; ++i)
+                    std::printf("vu_jit upper key %3u (%s) %s calls %" PRIu64 "\n", rows[i].key,
+                                rows[i].key < 64 ? "funct" : "64+(bits6-10<<2)+low2", rows[i].fast ? "fast" : "generic",
+                                rows[i].n);
+            }
+        }
     }
     if (sync_stats) slice_stats.print(df, secs);
     std::printf("state_hash: %016" PRIx64 "\n", m.state_hash());

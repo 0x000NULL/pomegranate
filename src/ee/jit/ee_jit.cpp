@@ -164,8 +164,8 @@ bool light_op(u32 w, u16 flags) {
 
 class Compiler {
 public:
-    Compiler(const Offs& o, const Op* ops, u32 n, u32 pc0, const PageEntry* pt, const u8* stub)
-        : o_(o), ops_(ops), n_(n), pc0_(pc0), pt_(pt), stub_(stub) {}
+    Compiler(const Offs& o, const Op* ops, u32 n, u32 pc0, const PageEntry* pt, const u8* stub, EeJit* stats)
+        : o_(o), ops_(ops), n_(n), pc0_(pc0), pt_(pt), stub_(stub), stats_(stats) {}
 
     bool build(X64& out);
 
@@ -214,6 +214,12 @@ private:
     void inline_branch_tail(u32 j, bool likely, Cond not_taken_cc, u32 target);
     void zero_gpr0();
     void call(u32 w, u64 fn);
+    /// Diagnostics (EeJit::helper_stats): one more call of `kind` for `w`.
+    void count(u32 w, EeJit::HelperKind kind) {
+        if (!stats_) return;
+        a_.mov_imm64(RAX, reinterpret_cast<u64>(stats_->helper_counter(w, kind)));
+        a_.alu_imm(ADD, mem(RAX), 1, true);
+    }
 
     const Offs& o_;
     const Op* ops_;
@@ -221,6 +227,7 @@ private:
     u32 pc0_;
     const PageEntry* pt_;
     const u8* stub_;
+    EeJit* stats_;
     X64 a_;
     X64::Label stale_{}, exit_now_{};
     std::vector<Cold> colds_;
@@ -809,6 +816,7 @@ void Compiler::cop2_op(u32 j) {
     const u32 f = mips::op(w);
     const bool synced = !vu0_idle_;
     if (synced) {
+        count(w, EeJit::HelperCop2Sync);
         begin_step(j);
         call(w, reinterpret_cast<u64>(&interp::cop2_sync));
         a_.store32(mem(RSP, kSyncIdle), RAX);
@@ -843,6 +851,7 @@ void Compiler::cop2_op(u32 j) {
             store_overlap_exit(j, 16);
         }
     } else {
+        count(w, EeJit::HelperCop2);
         call(w, reinterpret_cast<u64>(interp::cop2_nosync_fn(w)));
         const u32 rs = mips::rs(w);
         if ((rs == opc::cop2::QMFC2 || rs == opc::cop2::CFC2) && mips::rt(w) == 0) zero_gpr0();
@@ -873,11 +882,13 @@ void Compiler::op(u32 j) {
         return;
     }
     if (!(slot && (op.flags & kOpBranch)) && light_op(op.w, op.flags)) {
+        count(op.w, EeJit::HelperLight);
         light_helper(j, op.fn);
         // COP2 handlers here (CTC2, VCALLMS, CFC2 VPU_STAT, and any COP2
         // op in a slot) may start a VU; MMI/COP1/muldiv cannot.
         if (f == opc::COP2) vu0_idle_ = false;
     } else {
+        count(op.w, EeJit::HelperFull);
         full_helper(j, op.fn);
         vu0_idle_ = false;
     }
@@ -923,6 +934,7 @@ bool Compiler::build(X64& out) {
                 // The interpreter handler for an inline op whose fast path
                 // does not apply (overflow, misaligned, non-host or
                 // read-only page); every field is materialized afterwards.
+                count(ops_[c.j].w, EeJit::HelperSlow);
                 full_helper(c.j, c.fn);
                 if (c.resume != kNoResume)
                     a_.jmp(c.resume);
@@ -969,6 +981,52 @@ void EeJit::dump_hot(FILE* out, unsigned top) const {
     for (size_t i = 0; i < v.size() && i < top; ++i)
         std::fprintf(out, "jit hot %08x n %u hits %" PRIu64 " instr %" PRIu64 " code %p\n", v[i]->pc, v[i]->n,
                      v[i]->hits, v[i]->hits * v[i]->n, reinterpret_cast<const void*>(v[i]->fn));
+}
+
+namespace {
+/// The instruction class of `w`: the opcode fields kept, registers cleared.
+u32 helper_key(u32 w) {
+    switch (mips::op(w)) {
+        case opc::SPECIAL: return w & 0xFC00003Fu;  // funct
+        case opc::REGIMM: return w & 0xFC1F0000u;   // rt
+        case opc::MMI: return w & 0xFC0007FFu;      // funct + sub-op (sa)
+        case opc::COP0:
+        case opc::COP1:
+        case opc::COP2: return w & 0xFFE007FFu;  // rs/fmt + funct (+ special2)
+        default: return w & 0xFC000000u;
+    }
+}
+}  // namespace
+
+u64* EeJit::helper_counter(u32 w, HelperKind kind) {
+    if (!helper_rows) helper_rows = std::make_unique<HelperRow[]>(kHelperRows);
+    const u32 key = helper_key(w);
+    for (u32 i = 0; i < helper_used; ++i)
+        if (helper_rows[i].key == key && helper_rows[i].kind == kind) return &helper_rows[i].calls;
+    if (helper_used + 1 >= kHelperRows) return &helper_rows[kHelperRows - 1].calls;
+    HelperRow& r = helper_rows[helper_used++];
+    r.key = key;
+    r.kind = kind;
+    return &r.calls;
+}
+
+void EeJit::dump_helpers(FILE* out, unsigned top) const {
+    if (!helper_rows) return;
+    static constexpr const char* kKind[HelperKinds] = {"light", "full", "slow", "cop2", "cop2_sync"};
+    std::vector<const HelperRow*> v;
+    u64 total[HelperKinds]{};
+    for (u32 i = 0; i < helper_used; ++i) {
+        v.push_back(&helper_rows[i]);
+        total[helper_rows[i].kind] += helper_rows[i].calls;
+    }
+    std::sort(v.begin(), v.end(), [](const HelperRow* x, const HelperRow* y) { return x->calls > y->calls; });
+    std::fprintf(out, "jit helpers:");
+    for (unsigned k = 0; k < HelperKinds; ++k) std::fprintf(out, " %s %" PRIu64, kKind[k], total[k]);
+    std::fprintf(out, "\n");
+    for (size_t i = 0; i < v.size() && i < top && v[i]->calls; ++i)
+        std::fprintf(out, "jit helper %-9s key %08x op %02x funct %02x rs %02x sa %02x calls %" PRIu64 "\n",
+                     kKind[v[i]->kind], v[i]->key, v[i]->key >> 26, v[i]->key & 0x3Fu, (v[i]->key >> 21) & 0x1Fu,
+                     (v[i]->key >> 6) & 0x1Fu, v[i]->calls);
 }
 
 void EeJit::clear() {
@@ -1119,7 +1177,7 @@ bool EeJit::compile(EeCore& c, Entry& e, u32 pc, const u8* host) {
     }
     const Offs o = offsets_of(c);
     X64 code;
-    Compiler comp(o, ops, n, pc, page_table_, stub_);
+    Compiler comp(o, ops, n, pc, page_table_, stub_, helper_stats ? this : nullptr);
     if (!comp.build(code)) return false;
     for (int attempt = 0; attempt < 2; ++attempt) {
         const u8* at = arena_.next();
@@ -1156,16 +1214,19 @@ bool EeJit::run_block(EeCore& c, Cycles target) {
         if (e.pc != pc && e.pc != 0xFFFFFFFFu) ++evictions;
         if (e.pc != pc && !compile(c, e, pc, host)) {
             ++fallbacks;
+            ++fallback_why[0];
             return false;
         }
         const u32 n = e.n;
         if ((s.hook_pc != 0u && s.hook_pc - pc < n * 4u) || static_cast<Cycles>(n) > target - s.cycles) {
             ++fallbacks;
+            ++fallback_why[s.hook_pc != 0u && s.hook_pc - pc < n * 4u ? 1 : 2];
             return false;
         }
         const u32 to_compare = s.cop0.r[cop0::COMPARE] - c.cop0_count();
         if (to_compare != 0u && to_compare < n) {
             ++fallbacks;
+            ++fallback_why[3];
             return false;
         }
         if (e.fn(&s, host, target) == kRan) {
@@ -1177,6 +1238,7 @@ bool EeJit::run_block(EeCore& c, Cycles target) {
         ++stale;
     }
     ++fallbacks;
+    ++fallback_why[4];
     return false;
 }
 

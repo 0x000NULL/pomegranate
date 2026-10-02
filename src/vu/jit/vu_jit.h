@@ -23,7 +23,9 @@
 // branches with branch_vi's old-value rule; a helper: the flag readers),
 // the upper op (the pair cache's handler or exec_upper, called directly),
 // the VF ready times, the flag ring, the integer-branch bookkeeping, pc,
-// branch / end state, pairs_ and the clock. Every field lives in the Vu
+// branch / end state, pairs_ and the clock. (M9 wave 7 measured running a
+// Generic pair as one Vu::step call inside the block: no faster, not kept,
+// DECISIONS #96.) Every field lives in the Vu
 // at each pair boundary except the clock (a register, stored before every
 // helper call and at every exit), so a block may stop before any pair.
 //
@@ -69,6 +71,29 @@ public:
     u64 blocks_run = 0;
     u64 stale = 0;
     u64 arena_resets = 0;
+    u64 not_run = 0;  ///< run() returned false: the pair went through Vu::step
+    /// M9 (bench --jit-stats): upper-op calls of blocks compiled while
+    /// `upper_stats` is on, [upper_key(w) * 2 + fast] (fast = the pair
+    /// cache's own handler, else exec_upper).
+    static constexpr u32 kUpperKeys = 256;
+    static u32 upper_key(u32 upper) {
+        const u32 funct = upper & 0x3Fu;
+        return funct < 0x3Cu ? funct : 64u + (((upper >> 6) & 0x1Fu) << 2) + (upper & 3u);
+    }
+    bool upper_stats = false;
+    std::unique_ptr<u64[]> upper_calls;
+    /// With `upper_stats`: not_run by the lower op of the pair at pc
+    /// (lower_key), the last row for pairs with the D or T bit.
+    static constexpr u32 kLowerKeys = 384;
+    static u32 lower_key(u64 raw) {
+        const u32 lower = static_cast<u32>(raw), upper = static_cast<u32>(raw >> 32);
+        if (upper & 0x18000000u) return kLowerKeys - 1;
+        const u32 op = lower >> 25;
+        if (op != 0x40u) return op;
+        const u32 funct = lower & 0x3Fu;
+        return funct < 0x3Cu ? 128u + funct : 192u + (((lower >> 6) & 0x1Fu) << 2) + (lower & 3u);
+    }
+    std::unique_ptr<u64[]> not_run_by;
 
 private:
     struct Entry {

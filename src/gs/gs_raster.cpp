@@ -541,32 +541,59 @@ public:
     /// pixel of the span reads: the texture's pages meet neither the
     /// frame's nor the Z buffer's, and the frame's do not meet the Z
     /// buffer's (a prim sampling its own frame keeps the per-pixel path).
-    void begin(s64 x0, s64 x1, s64 y0, s64 y1) {
+    /// Diagnostics only (bench --gs-stats): `kind` 0 triangle, 1 sprite;
+    /// `tex_box` a sprite's own texels (Rasterizer::sprite_texels: u0, u1,
+    /// v0, v1), to count the sprites refused here whose own box would pass
+    /// (M9 wave 7 measured checking that box instead: not kept, DECISIONS
+    /// #96), or nullptr.
+    void begin(s64 x0, s64 x1, s64 y0, s64 y1, unsigned kind = 0, const u32* tex_box = nullptr) {
         vec_ = false;
-        if (!g_span_path.load(std::memory_order_relaxed) || !span_isa()) return;
+        const bool diag = g_span_diag.on.load(std::memory_order_relaxed);
+        if (!g_span_path.load(std::memory_order_relaxed) || !span_isa()) {
+            if (diag) g_span_diag.off[kind].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
         const u32 ux0 = static_cast<u32>(x0), ux1 = static_cast<u32>(x1);
         const u32 uy0 = static_cast<u32>(y0), uy1 = static_cast<u32>(y1);
         const PageIv fp = page_iv(s_.fsw, ux0, ux1, uy0, uy1);
         const bool zused = s_.zvalid && ((s_.zte && s_.ztst >= 2) || !s_.zmsk);
         const PageIv zp = zused ? page_iv(s_.zsw, ux0, ux1, uy0, uy1) : PageIv{};
-        if (meets(fp, zp)) return;
+        if (meets(fp, zp)) {
+            if (diag) g_span_diag.fz[kind].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
         if (s_.tme && s_.tkind != TexKind::None) {
             const PageIv tp = page_iv(s_.tsw, s_.wu.min_out(), s_.wu.max_out(), s_.wv.min_out(), s_.wv.max_out());
-            if (meets(tp, fp) || meets(tp, zp)) return;
+            if (meets(tp, fp) || meets(tp, zp)) {
+                if (diag) {
+                    g_span_diag.tex[kind].fetch_add(1, std::memory_order_relaxed);
+                    if (tex_box) {
+                        const PageIv bp = page_iv(s_.tsw, tex_box[0], tex_box[1], tex_box[2], tex_box[3]);
+                        if (!meets(bp, fp) && !meets(bp, zp))
+                            g_span_diag.tex_box[kind].fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                return;
+            }
             // Texture pages: all clean (unwritten or the texture's class),
             // or all of one other class (every texel read is then a cross
-            // read of that one pair)?
-            const u8* pc = m_.page_classes();
-            const u8 cls = s_.tsw.cls, c0 = pc[tp.lo & 511u];
+            // read of that one pair)? The interval is conservative, and the
+            // GS thread protects only the pages a prim reads (a sprite's own
+            // texel box, #84): others in it may be drawn by other lanes
+            // meanwhile (relaxed loads, TSan). Whatever they show, the
+            // answer holds the pages actually read to a stricter standard,
+            // so the result does not depend on it.
+            const u8 cls = s_.tsw.cls, c0 = m_.class_at(static_cast<u32>(tp.lo));
             bool clean = tp.hi - tp.lo < 512u, uni = clean && c0 != 0 && c0 != cls;
             for (u64 pg = tp.lo; (clean || uni) && pg <= tp.hi; ++pg) {
-                const u8 c = pc[pg & 511u];
+                const u8 c = m_.class_at(static_cast<u32>(pg));
                 clean = clean && (c == 0 || c == cls);
                 uni = uni && c == c0;
             }
             nocross_ = clean;
             ucross_ = uni ? c0 : 0;
         }
+        if (diag) g_span_diag.span[kind].fetch_add(1, std::memory_order_relaxed);
         vec_ = true;
     }
     /// True when begin() chose span(); else the caller draws with pixel().
@@ -590,18 +617,24 @@ private:
     GS_SSE41_INL static v4s wrap4(const Wrap32& w, v4s i) {
         return vmin(vmax((i & w.andm) | w.orm, splat(w.lo)), splat(w.hi));  // lo <= hi
     }
-    /// Four texels at wrapped (tx, ty) as ABGR8888 (texel()), with their
-    /// words and the page classes seen.
+    /// Texels at wrapped (tx, ty) as ABGR8888 (texel()), with their words
+    /// and the page classes seen, for the `na` active lanes (the others
+    /// read nothing - their coordinates lie past the prim's texels - and
+    /// are 0).
     template <TexKind TK>
-    GS_SSE41_INL v4u fetch4(v4s tx, v4s ty, u32* word, u8* was) const {
+    GS_SSE41_INL v4u fetch4(v4s tx, v4s ty, unsigned na, u32* word, u8* was) const {
         const GsMemory::Swz& ts = s_.tsw;
         const v4u utx = __builtin_convertvector(tx, v4u), uty = __builtin_convertvector(ty, v4u);
         const v4u base = ts.base + (((uty >> ts.ph_log) * ts.ppr) << 11) + ((utx >> ts.pw_log) << 11);
         const v4u idx = ((uty & ((1u << ts.ph_log) - 1u)) << ts.pw_log) | (utx & ((1u << ts.pw_log) - 1u));
         const u32* words = m_.words();
         const u8* pc = m_.page_classes();
-        v4u raw;
+        v4u raw = splatu(0);
         for (unsigned k = 0; k < 4; ++k) {
+            word[k] = 0;
+            was[k] = 0;
+        }
+        for (unsigned k = 0; k < na; ++k) {
             const u32 e = ts.lut[idx[k]];
             const u32 wd = (base[k] + (e & 0x7FFu)) & (GsMemory::kWords - 1u);
             word[k] = wd;
@@ -963,7 +996,7 @@ GS_SSE41_INL v4u Pipe::tex4(const Span& sp, unsigned g, unsigned na, bool notes)
         const v4s tx = wrap4(wu_, u >> 8), ty = wrap4(wv_, v >> 8);
         u32 word[4];
         u8 was[4];
-        const v4u t = fetch4<TK>(tx, ty, word, was);
+        const v4u t = fetch4<TK>(tx, ty, na, word, was);
         const u8 cls = s_.tsw.cls;
         bool cross = false;
         if (notes)
@@ -981,10 +1014,10 @@ GS_SSE41_INL v4u Pipe::tex4(const Span& sp, unsigned g, unsigned na, bool notes)
         const v4s ty0 = wrap4(wv_, j0), ty1 = wrap4(wv_, j0 + 1);
         u32 word[4][4];
         u8 was[4][4];
-        const v4u t0 = fetch4<TK>(tx0, ty0, word[0], was[0]);
-        const v4u t1 = fetch4<TK>(tx1, ty0, word[1], was[1]);
-        const v4u t2 = fetch4<TK>(tx0, ty1, word[2], was[2]);
-        const v4u t3 = fetch4<TK>(tx1, ty1, word[3], was[3]);
+        const v4u t0 = fetch4<TK>(tx0, ty0, na, word[0], was[0]);
+        const v4u t1 = fetch4<TK>(tx1, ty0, na, word[1], was[1]);
+        const v4u t2 = fetch4<TK>(tx0, ty1, na, word[2], was[2]);
+        const v4u t3 = fetch4<TK>(tx1, ty1, na, word[3], was[3]);
         const u8 cls = s_.tsw.cls;
         bool cross = false;
         if (notes)
@@ -1058,9 +1091,12 @@ GS_SSE41 void Pipe::span4(const Span& sp) {
         v4s live = splat(-1);
         GsMemory::Where fw[4], zwh[4];
         v4u old = splatu(0), zold = splatu(0);
+        // Only the active lanes read memory: the others lie past the span,
+        // perhaps past the buffer's width, i.e. in rows another GS lane may
+        // be drawing (their values were never used; M9 wave 7, TSan).
         for (unsigned k = 0; k < 4; ++k) {
             fw[k] = fs.at(frow, ux0 + g + k);
-            if (s_.need_old) old[k] = (words[fw[k].word] >> fw[k].shift) & fs.mask;
+            if (s_.need_old && k < na) old[k] = (words[fw[k].word] >> fw[k].shift) & fs.mask;
         }
         if (s_.date && fbits != 24) {
             const unsigned bsh = fbits == 16 ? 15u : 31u;
@@ -1072,7 +1108,7 @@ GS_SSE41 void Pipe::span4(const Span& sp) {
         if (zread || z_on)
             for (unsigned k = 0; k < 4; ++k) {
                 zwh[k] = zs.at(zrow, ux0 + g + k);
-                if (zread) zold[k] = (words[zwh[k].word] >> zwh[k].shift) & zs.mask;
+                if (zread && k < na) zold[k] = (words[zwh[k].word] >> zwh[k].shift) & zs.mask;
             }
         if (zread) live &= s_.ztst == 2 ? z >= zold : z > zold;
         if (bulk) {
@@ -1337,7 +1373,10 @@ void Drawer::sprite() {
     FloorStep su;
     if (s_.tme) su.init(static_cast<s128>((x0 * 16 - a.x) * (u1 - u0) * dsg), 16 * (u1 - u0) * dsg, dx * dsg);
     const bool fill = pipe_.fill_ok();
-    pipe_.begin(x0, x1, y0, y1);
+    u32 tbox[4] = {0, 0, 0, 0};
+    const bool own = s_.tme && g_span_diag.on.load(std::memory_order_relaxed) &&
+                     Rasterizer::sprite_texels(p_, s_, tbox[0], tbox[1], tbox[2], tbox[3]);
+    pipe_.begin(x0, x1, y0, y1, 1, own ? tbox : nullptr);
     const bool vec = pipe_.vec();
     Span sp;
     const RowSel& rows = pipe_.rows();

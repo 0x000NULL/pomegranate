@@ -141,6 +141,13 @@ public:
     void write(const Swz& s, u32 x, u32 y, u32 v) {
         if (s.valid()) put(s, s.at(x, y), v);
     }
+    /// A page's layout class by a relaxed atomic load (a plain byte load on
+    /// every target), for readers that may look at pages other GS raster
+    /// lanes are stamping (the span path's conservative texture interval,
+    /// gs_raster.cpp Pipe::begin).
+    u8 class_at(u32 page) {
+        return std::atomic_ref<u8>(page_class_[page & (kPages - 1u)]).load(std::memory_order_relaxed);
+    }
     u32 read_tex(const Swz& s, u32 x, u32 y) { return s.valid() ? read_tex(s, s.at(x, y)) : 0u; }
     /// psm must be valid.
     u32 read_tex(const Swz& s, Where w) {

@@ -154,7 +154,8 @@ bool is_branch(const Decoded& d) { return !d.ibit && d.lo == Lo::Branch; }
 
 class Compiler {
 public:
-    Compiler(Vu& vu, const Offs& o) : vu_(vu), o_(o), mask_(VuAccess::pc_mask(vu)) {}
+    Compiler(Vu& vu, const Offs& o, u64* upper_calls)
+        : vu_(vu), o_(o), mask_(VuAccess::pc_mask(vu)), upper_calls_(upper_calls) {}
 
     /// Emits the block at `pc`; false if its first pair is not translated.
     bool build(u32 pc);
@@ -217,6 +218,7 @@ private:
     Vu& vu_;
     const Offs& o_;
     const u32 mask_;
+    u64* upper_calls_;  ///< VuJit::upper_calls, or nullptr
     X64 a_;
 };
 
@@ -311,6 +313,10 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         flush_clock();  // Q-source ops read q_visible()
         a_.store32_imm(mem(RSP, kUo), 0xFFFFFFFFu);  // vf_written = -1
         a_.store32_imm(mem(RSP, kUo + 4), 0);        // acc / flags / clip written = false
+        if (upper_calls_) {
+            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 2 + (d.upfn ? 1 : 0)));
+            a_.alu_imm(ADD, mem(RAX), 1, true);
+        }
         a_.mov64(kArg0, RBX);
         a_.mov_imm32(kArg1, upper);
         a_.lea(kArg2, mem(RSP, kUo));
@@ -607,7 +613,11 @@ bool VuJit::compile(Entry& e, u32 pc) {
         }
     }
     const Offs o = VuAccess::offsets(vu_);
-    Compiler c(vu_, o);
+    if (upper_stats && !upper_calls) {
+        upper_calls = std::make_unique<u64[]>(kUpperKeys * 2);
+        not_run_by = std::make_unique<u64[]>(kLowerKeys);
+    }
+    Compiler c(vu_, o, upper_stats ? upper_calls.get() : nullptr);
     if (!c.build(pc)) {
         std::memcpy(&e.raw0, VuAccess::micro(vu_) + pc * 8u, 8);
         e.interp = true;
@@ -638,7 +648,11 @@ bool VuJit::run(Cycles t) {
     if (e.interp) {
         u64 raw;
         std::memcpy(&raw, VuAccess::micro(vu_) + pc * 8u, 8);
-        if (raw == e.raw0) return false;
+        if (raw == e.raw0) {
+            ++not_run;
+            if (not_run_by) ++not_run_by[lower_key(raw)];
+            return false;
+        }
         e.interp = false;
     }
     for (unsigned w = 0; w < kWays && e.fn[w]; ++w) {
@@ -652,7 +666,15 @@ bool VuJit::run(Cycles t) {
         return true;
     }
     ++stale;
-    if (!compile(e, pc)) return false;
+    if (!compile(e, pc)) {
+        ++not_run;
+        if (not_run_by) {
+            u64 raw;
+            std::memcpy(&raw, VuAccess::micro(vu_) + pc * 8u, 8);
+            ++not_run_by[lower_key(raw)];
+        }
+        return false;
+    }
     if (e.fn[0](&vu_, t) != kRan) return false;  // cannot happen: just compiled from micro memory
     ++blocks_run;
     return true;

@@ -124,8 +124,30 @@ public:
     u64 fallbacks = 0;
     u64 evictions = 0;  ///< compiles that replaced another pc's block (table conflict)
     u64 stale = 0;      ///< blocks whose code changed under them (recompiled)
+    /// fallbacks by cause: compile failed, hook_pc inside, the slice target
+    /// inside, Count == Compare inside, still stale.
+    u64 fallback_why[5]{};
     /// Print the `top` blocks by instructions executed (hits * length).
     void dump_hot(FILE* out, unsigned top) const;
+
+    /// M9 diagnostics (bench --jit-stats): calls out of compiled code into
+    /// C++ handlers, by kind and instruction class (the word with its
+    /// register fields cleared). Blocks compiled while `helper_stats` is on
+    /// count every call they make; off (the default) emits nothing.
+    enum HelperKind : u8 { HelperLight = 0, HelperFull, HelperSlow, HelperCop2, HelperCop2Sync, HelperKinds };
+    struct HelperRow {
+        u32 key = 0;
+        u8 kind = 0;
+        u64 calls = 0;
+    };
+    static constexpr u32 kHelperRows = 1024;  // the last row takes every class past it
+    bool helper_stats = false;
+    std::unique_ptr<HelperRow[]> helper_rows;
+    u32 helper_used = 0;
+    /// The row counting (key, kind); allocates the table on first use.
+    u64* helper_counter(u32 w, HelperKind kind);
+    /// Print the `top` rows by calls.
+    void dump_helpers(FILE* out, unsigned top) const;
 
 private:
     bool compile(EeCore& c, Entry& e, u32 pc, const u8* host);

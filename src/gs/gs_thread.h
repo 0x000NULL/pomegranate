@@ -129,8 +129,35 @@ public:
 
     unsigned workers() const { return static_cast<unsigned>(threads_.size()); }
 
+    /// Why the front waited for the lanes (diagnostics; bench --gs-stats).
+    enum WaitWhy : u8 {
+        WaitTexture = 0,  ///< a texture page a job in flight writes (render to texture)
+        WaitReadBy,       ///< writing a page a job in flight reads as texture
+        WaitOtherBuf,     ///< writing a page a job in flight draws as another buffer
+        WaitRows,         ///< same buffer, page rows of the jobs in flight no longer apart
+        WaitEvict,        ///< a buffer slot reused (kSurfs)
+        WaitClut,         ///< a CLUT load reading pages being drawn
+        WaitCopy,         ///< a local->local copy
+        WaitImage,        ///< a host->local transfer
+        WaitCapture,      ///< a CRTC capture
+        WaitClutSlot,     ///< a decoded-CLUT ring slot still in use
+        WaitRing,         ///< the job ring full
+        WaitSync,         ///< sync (barrier)
+        WaitSerial,       ///< barrier before a serial prim
+        WaitWhyCount
+    };
+    static constexpr const char* kWaitNames[WaitWhyCount] = {
+        "texture", "read_by", "other_buf", "rows", "evict", "clut", "copy",
+        "image", "capture", "clut_slot", "ring", "sync", "serial"};
+    /// Why a prim was drawn serially (the first condition that held).
+    enum SerialWhy : u8 { SerialFrameRows = 0, SerialZRows, SerialFrameZ, SerialTexFrame, SerialTexZ, SerialWhyCount };
+    static constexpr const char* kSerialNames[SerialWhyCount] = {"frame_rows", "z_rows", "frame_z", "tex_frame",
+                                                                 "tex_z"};
+
     /// Diagnostics (host-side only; read after sync()).
     struct Diag {
+        u64 wait_why[WaitWhyCount]{};      ///< waits by reason (waits = their sum)
+        u64 serial_why[SerialWhyCount]{};  ///< serial prims by reason
         u64 jobs = 0;      ///< prims published to the workers
         u64 serial = 0;    ///< prims drawn whole by the front
         u64 barriers = 0;  ///< waits for the workers to drain completely
@@ -175,16 +202,16 @@ private:
     void exec(const Cmd& c);
     void exec_draw(const Cmd& c);
     /// Waits until every lane has finished all jobs with sequence < need.
-    void wait_done(u64 need);
+    void wait_done(u64 need, WaitWhy why);
     u64 min_done() const;
     /// Waits for the workers to finish every published job, merges their
     /// statistics and cross-format logs.
-    void barrier();
+    void barrier(WaitWhy why = WaitSync);
     void publish(Job& j);
     const u32* clut_slot(const detail::State& st);
     /// Waits for the jobs that write `pages_read` or read / write
     /// `pages_written` (a front-side access to GS memory).
-    void clear_for(const PageSet* pages_read, const PageSet* pages_written);
+    void clear_for(const PageSet* pages_read, const PageSet* pages_written, WaitWhy why);
 
     // Workers.
     void worker_main(unsigned k);

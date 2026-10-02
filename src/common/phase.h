@@ -37,6 +37,8 @@ inline std::atomic<u8> g_current{Other};
 enum : u8 { FrontIdle = 0, FrontWork, FrontSerial, FrontWaitLanes, FrontCount };
 inline constexpr const char* kFrontNames[FrontCount] = {"idle", "work", "serial_draw", "wait_lanes"};
 inline std::atomic<u8> g_front{FrontIdle};
+/// While the front is in FrontWaitLanes: why (gs::GsThread::WaitWhy).
+inline std::atomic<u8> g_front_why{0};
 /// GS raster workers drawing (1) or not (0), by worker index.
 inline constexpr unsigned kWorkerTags = 32;
 inline std::atomic<u8> g_worker[kWorkerTags]{};
