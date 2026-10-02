@@ -5,3 +5,10 @@
 306 0 none
 1000 0 cross
 1006 0 none
+# Cross on NEW GAME; the intro movie and in-engine opening (Hillys from orbit,
+# the lighthouse under the DomZ attack) play until the fight HUD appears (~10900).
+1900 0 cross
+1906 0 none
+# Player control: left stick held left for 200 frames, Jade moves and the camera swings left (T2).
+11000 0 lx=0
+11200 0 none

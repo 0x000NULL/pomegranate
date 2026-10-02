@@ -2,6 +2,15 @@
   "image": "Ratchet - Deadlocked.chd",
   "checkpoints": [
     { "frame": 600, "crc": "c83ae873", "note": "no memory card notice: 'Ratchet: Deadlocked requires 400 KB of free space ... Press any button to continue'" },
-    { "frame": 1800, "crc": "e533b999", "tier": "T1", "note": "title: Ratchet Deadlocked logo (top left) over Ratchet strapped into the DreadZone chair, Press the START button" }
+    { "frame": 1800, "crc": "e533b999", "tier": "T1", "note": "title: Ratchet Deadlocked logo (top left) over Ratchet strapped into the DreadZone chair, Press the START button" },
+    { "frame": 2400, "crc": "df5e6169", "note": "main menu over the DreadZone arena: Single Player highlighted, Cooperative Play, Multiplayer, Game Settings, Language" },
+    { "frame": 3420, "crc": "0e9fa643", "note": "single player menu: New Game highlighted, Load" },
+    { "frame": 3600, "crc": "29ca95f8", "note": "No Memory Card (PS2) inserted ... Continue anyway? box over the save screen, No highlighted" },
+    { "frame": 3900, "crc": "40726ac0", "note": "Select Difficulty: Contestant highlighted, Welcome to DreadZone text" },
+    { "frame": 4440, "crc": "b6cb122e", "note": "in-engine opening after One week ago, somewhere in the Shadow Sector: DreadZone exterminators fighting on a grassy battlefield" },
+    { "frame": 6060, "crc": "bbaeeb97", "note": "in-engine opening: Dallas the host in a suit in front of a fallen exterminator on the battlefield" },
+    { "frame": 7700, "crc": "7f0d19d6", "note": "in-engine opening, Eleven hours ago aboard the Starship Phoenix: Ratchet and another character in chairs on the bridge" },
+    { "frame": 8340, "crc": "740c74c5", "note": "in-engine opening: a woman on the bridge viewscreen, Ratchet at the right edge" },
+    { "frame": 8520, "crc": "3cc02a13", "note": "after Start skips the opening: the level loading screen, a small ship over a starfield" }
   ]
 }

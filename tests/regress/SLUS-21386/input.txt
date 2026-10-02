@@ -1,6 +1,27 @@
 # Tales of the Abyss (SLUS-21386): Start skips the opening movie to the title menu.
 # Grammar: common/input.h ("<frame> <port> <state>").
+# T2: Cross on New Game at 1800 (fresh card, no save prompt); the opening anime
+# (Start at 3100/4600 does not skip it) runs to the Baticul caption, Cross at
+# 9030 starts the in-engine scene in Luke's room; from about 12060 Luke stands
+# by the window under player control and the left stick held right for 90
+# frames walks him to the head of the bed.
 1200 0 start
 1206 0 none
 1500 0 start
 1506 0 none
+1800 0 cross
+1806 0 none
+3100 0 start
+3106 0 none
+4600 0 start
+4606 0 none
+9030 0 cross
+9036 0 none
+10230 0 cross
+10236 0 none
+10530 0 cross
+10536 0 none
+10830 0 cross
+10836 0 none
+12930 0 lx=255
+13020 0 none

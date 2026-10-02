@@ -3,6 +3,13 @@
   "mc1": "fresh",
   "checkpoints": [
     { "frame": 900, "crc": "73c661c2", "note": "opening credits movie (renders since DECISIONS #79): Yuna's twin pistols fading in over black" },
-    { "frame": 1200, "crc": "9715efb5", "tier": "T1", "note": "title screen after START at 950 skips the intro: Yuna/Rikku/Paine artwork, FINAL FANTASY X-2 logo, New Game / Load in English, (c) 2003 SQUARE ENIX CO., LTD. (the katakana labels and SQUARE CO. line before #79 were a misrender)" }
+    { "frame": 1200, "crc": "9715efb5", "tier": "T1", "note": "title screen after START at 950 skips the intro: Yuna/Rikku/Paine artwork, FINAL FANTASY X-2 logo, New Game / Load in English, (c) 2003 SQUARE ENIX CO., LTD. (the katakana labels and SQUARE CO. line before #79 were a misrender)" },
+    { "frame": 3900, "crc": "abd39c38", "note": "New Game opening movie: close-up of Rikku with the subtitle Rikku: Y.R.P. in position (the 640-wide movie frame shows the letterboxed picture twice, stacked top and bottom: TODO misrender, not a game screen)" },
+    { "frame": 7360, "crc": "b35f6c4f", "note": "concert movie: Yuna singing into a microphone on the Luca stage (picture shown twice, stacked, as at 3900)" },
+    { "frame": 14280, "crc": "dd85b533", "note": "FINAL FANTASY X-2 logo card on white at the end of the concert movie (picture shown twice, stacked, as at 3900)" },
+    { "frame": 17400, "crc": "4f8d47ef", "note": "first battle, in engine: Rikku and Paine against the goons on the concert stage, MAIN COMMANDS Attack / Steal / Item menu, HP and MP panel, Active Mode tag" },
+    { "frame": 22740, "crc": "26f81e77", "note": "first field view after the stage fight: Rikku from behind on the Luca plaza, minimap at top left, goons running off ahead" },
+    { "frame": 23840, "crc": "a0d23710", "tier": "T2", "note": "player control after the second battle: Rikku standing on the Luca plaza seen from behind, minimap at top left, a goon in the distance; stick still centred" },
+    { "frame": 23925, "crc": "84585bf9", "tier": "T2", "note": "after 75 frames of left stick up: Rikku has run forward across the plaza and the camera has followed, two goons now beside her" }
   ]
 }

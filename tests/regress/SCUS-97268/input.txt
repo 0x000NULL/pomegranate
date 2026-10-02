@@ -1,5 +1,23 @@
 # Ratchet & Clank: Going Commando (SCUS-97268), M8 lane R: no memory card; Cross past the
 # no-card notice, then the SCEA / Insomniac cards, the intro movie and the title (Press START).
+# Phase 2 T2 attempt (still no card, so the existing CRCs hold): Start at the title, Cross on
+# New Game, Cross for Yes on the no-card Continue anyway? box, then Start every 300 frames
+# skips the opening cutscenes to the ship over Planet Aranos. The screen then goes black for
+# good (EE polls a flag word that is never cleared, nothing is drawn), so no T2 yet.
 # Grammar: common/input.h.
 700 0 cross
 706 0 none
+2800 0 start
+2806 0 none
+4220 0 cross
+4226 0 none
+4400 0 cross
+4406 0 none
+5000 0 start
+5010 0 none
+5300 0 start
+5310 0 none
+5600 0 start
+5610 0 none
+5900 0 start
+5910 0 none

@@ -1,2 +1,77 @@
 # Kingdom Hearts Re:Chain of Memories (SLUS-21799), M8: a fresh card skips the no-card dialog;
 # boot reaches the title menu with no input. Grammar: common/input.h.
+# T2: Cross on New Game, Standard Mode, vibration ON, Stereo, Yes to confirm; START opens the
+# opening movie's pause menu and Down + Cross picks Skip Event (and again for each in-engine
+# event: the field, Castle Oblivion's door, the white hall); Cross on the Traverse Town world
+# card; Cross through the dialogue and the Organization member's tutorial lines until the
+# 'Left analog stick: Move' tip; then the left stick held left for 120 frames runs Sora left.
+1850 0 cross
+1856 0 none
+5030 0 cross
+5036 0 none
+9030 0 cross
+9036 0 none
+10530 0 cross
+10536 0 none
+11730 0 cross
+11736 0 none
+14730 0 start
+14736 0 none
+16730 0 down
+16736 0 none
+16760 0 cross
+16766 0 none
+18730 0 start
+18736 0 none
+18790 0 down
+18796 0 none
+18820 0 cross
+18826 0 none
+20730 0 start
+20736 0 none
+20790 0 down
+20796 0 none
+20820 0 cross
+20826 0 none
+22730 0 start
+22736 0 none
+22790 0 down
+22796 0 none
+22820 0 cross
+22826 0 none
+24730 0 cross
+24736 0 none
+26730 0 cross
+26736 0 none
+28730 0 cross
+28736 0 none
+28850 0 cross
+28856 0 none
+28970 0 cross
+28976 0 none
+29090 0 cross
+29096 0 none
+30230 0 start
+30236 0 none
+30290 0 down
+30296 0 none
+30320 0 cross
+30326 0 none
+32730 0 cross
+32736 0 none
+32850 0 cross
+32856 0 none
+32970 0 cross
+32976 0 none
+33090 0 cross
+33096 0 none
+33210 0 cross
+33216 0 none
+33330 0 cross
+33336 0 none
+33450 0 cross
+33456 0 none
+33570 0 cross
+33576 0 none
+34470 0 lx=0
+34590 0 none

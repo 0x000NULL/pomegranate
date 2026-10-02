@@ -16,3 +16,21 @@
 1526 0 none
 1600 0 cross
 1610 0 none
+# Main menu: down twice to Arcade, Cross. Arcade page 1 (San Diego, Cruise,
+# Players 1, P1 Stock Eclipse): Cross. Page 2 (time of day, weather,
+# pedestrians, traffic all default): Cross. Start: Cross. Free roam loads.
+1920 0 down
+1926 0 none
+1950 0 down
+1956 0 none
+1990 0 cross
+1996 0 none
+2320 0 cross
+2326 0 none
+3820 0 cross
+3826 0 none
+5320 0 cross
+5326 0 none
+# Free roam: Cross (accelerate) held for 240 frames, the Eclipse drives off (T2).
+7330 0 cross
+7570 0 none

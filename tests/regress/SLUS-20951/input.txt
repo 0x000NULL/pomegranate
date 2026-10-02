@@ -1,9 +1,54 @@
 # Viewtiful Joe (SLUS-20951), M8 lane R: no memory card; Cross on Yes of 'Continue without
 # saving?' (twice), the Clover / Capcom logos and the intro, START skips its end: title menu.
 # Grammar: common/input.h.
+# T2 (still no card, as the T1 checkpoints need the no-card prompt): Cross on NEW GAME, Cross
+# on the difficulty (ADULTS, the cursor's default); the in-engine opening plays (the START
+# presses during it change nothing); the training lessons: Down held through lesson 01 (duck),
+# Up held through lesson 02 (jump), SELECT ends the free practice; after 'Ready! Act 1' the
+# left stick held right for 120 frames walks Joe right through the jungle.
 300 0 cross
 306 0 none
 420 0 cross
 426 0 none
 3700 0 start
 3706 0 none
+3950 0 cross
+3956 0 none
+6030 0 cross
+6036 0 none
+9030 0 start
+9036 0 none
+12030 0 start
+12036 0 none
+12330 0 start
+12336 0 none
+12630 0 start
+12636 0 none
+12930 0 start
+12936 0 none
+13230 0 start
+13236 0 none
+13530 0 start
+13536 0 none
+13830 0 start
+13836 0 none
+14130 0 start
+14136 0 none
+14430 0 start
+14436 0 none
+14730 0 start
+14736 0 none
+15030 0 start
+15036 0 none
+15330 0 start
+15336 0 none
+15630 0 start
+15636 0 none
+28010 0 down
+28400 0 none
+30010 0 up
+30400 0 none
+31230 0 select
+31236 0 none
+34410 0 lx=255
+34530 0 none

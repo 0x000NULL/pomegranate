@@ -1,2 +1,11 @@
 # Kingdom Hearts (SLUS-20370), M8: boot with a fresh card to the title menu, no input needed.
-# Grammar: common/input.h ("<frame> <port> <state>").
+# Grammar: common/input.h.
+# Toward T2: Cross on NEW GAME, Cross on Normal difficulty, Cross on vibration On: the
+# 'Proceed?' Yes / No confirmation. Stops there: Cross on Yes fades to black and the game
+# never leaves it (EE spins in a GS path-sync busy poll, no CDVD reads; see the T2 report).
+1850 0 cross
+1856 0 none
+2100 0 cross
+2106 0 none
+2300 0 cross
+2306 0 none

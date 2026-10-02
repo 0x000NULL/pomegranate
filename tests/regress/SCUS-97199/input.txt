@@ -1,6 +1,55 @@
 # Ratchet & Clank (SCUS-97199), M8 lane L4: no memory card; Cross past the
 # no-card notice, then the SCEA / Insomniac cards, the starfield intro and the
 # title (PRESS START), after which the attract demo runs.
+# Phase 2 T2 attempt (still no card, so the existing CRCs hold): Start ends the attract demo,
+# Start at the title, Cross on New Game, Cross for Yes on the no-card Continue anyway? box,
+# then Start every 300 frames skips the opening cutscenes. Play starts on Veldin around frame
+# 9600 and Start at 10400 opens the in-game pause menu, but the level renders as sky gradient
+# and stray near-camera polygons (no Ratchet, no level geometry), so no T2 yet.
 # Grammar: common/input.h.
 700 0 cross
 706 0 none
+3700 0 start
+3706 0 none
+4100 0 start
+4106 0 none
+4300 0 cross
+4306 0 none
+4500 0 cross
+4506 0 none
+5000 0 start
+5010 0 none
+5300 0 start
+5310 0 none
+5600 0 start
+5610 0 none
+5900 0 start
+5910 0 none
+6200 0 start
+6210 0 none
+6500 0 start
+6510 0 none
+6800 0 start
+6810 0 none
+7100 0 start
+7110 0 none
+7400 0 start
+7410 0 none
+7700 0 start
+7710 0 none
+8000 0 start
+8010 0 none
+8300 0 start
+8310 0 none
+8600 0 start
+8610 0 none
+8900 0 start
+8910 0 none
+9200 0 start
+9210 0 none
+9500 0 start
+9510 0 none
+9800 0 start
+9810 0 none
+10400 0 start
+10410 0 none

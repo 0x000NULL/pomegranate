@@ -4,6 +4,12 @@
     { "frame": 600, "crc": "f1b5e6ba", "note": "no memory card notice: 'Ratchet & Clank requires 350 KB of free space ... Press any button to continue'" },
     { "frame": 1300, "crc": "9dcbdbb4", "note": "starfield intro: planet with a comet trail" },
     { "frame": 2500, "crc": "9916cf4b", "tier": "T1", "note": "title: Ratchet and Clank logo over the fly-through background, PRESS START" },
-    { "frame": 3600, "crc": "8867caf0", "note": "attract demo: Ratchet fighting robots in a city street, bolt counter 17/20" }
+    { "frame": 3600, "crc": "8867caf0", "note": "attract demo: Ratchet fighting robots in a city street, bolt counter 17/20" },
+    { "frame": 4260, "crc": "9415783c", "note": "main menu over the title background: New Game highlighted, Load Game, Options" },
+    { "frame": 4440, "crc": "5852f0f4", "note": "No Memory Card (PS2) inserted ... Continue anyway? box, X Yes, O No" },
+    { "frame": 4800, "crc": "11526a1d", "note": "in-engine opening after Kyzil Plateau, Planet Veldin: the plateau with Ratchet's unfinished ship behind a lamp post" },
+    { "frame": 4980, "crc": "9299450b", "note": "in-engine opening: Ratchet on a crate next to his blue ship" },
+    { "frame": 5520, "crc": "3daa63bf", "note": "caption card: Approaching Planet Veldin... (11:47am local time)" },
+    { "frame": 10500, "crc": "2cfb78dd", "note": "in play on Veldin, Start pressed: the pause menu (Weapons, Gadgets, Quick Select, Items, Help, Options) over a broken view of large stray polygons, no level geometry or Ratchet visible" }
   ]
 }

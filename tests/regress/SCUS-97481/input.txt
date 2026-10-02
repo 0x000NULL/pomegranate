@@ -1,2 +1,9 @@
 # God of War II (SCUS-97481), M8: boot with a fresh card to the title menu, no input needed.
 # Grammar: common/input.h.
+# Cross on New Game, Cross on the difficulty menu (Spartan, normal). The opening
+# cutscene plays (Kratos on the throne of Sparta, Athena, the Colossus of Rhodes);
+# at ~9135 it cuts to a black screen that never clears (inputs ignored), so no T2 yet.
+600 0 cross
+606 0 none
+720 0 cross
+726 0 none

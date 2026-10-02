@@ -2,6 +2,12 @@
   "image": "Ratchet & Clank - Going Commando.chd",
   "checkpoints": [
     { "frame": 600, "crc": "999e3a99", "note": "no memory card notice: 'Ratchet & Clank: Going Commando requires 475 KB of free space ... Press any button to continue'" },
-    { "frame": 2700, "crc": "fb3afdd3", "tier": "T1", "note": "title: Ratchet and Clank on the couch in front of the TV, Press START" }
+    { "frame": 2700, "crc": "fb3afdd3", "tier": "T1", "note": "title: Ratchet and Clank on the couch in front of the TV, Press START" },
+    { "frame": 3000, "crc": "f7d4b552", "note": "main menu in the green corridor: New Game, Load, Options" },
+    { "frame": 4300, "crc": "fbf2b711", "note": "No Memory Card (PS2) inserted ... Continue anyway? box, X Yes, O No" },
+    { "frame": 4800, "crc": "9122ae9c", "note": "in-engine opening: the hangar arch" },
+    { "frame": 4980, "crc": "ef75db5b", "note": "in-engine opening: Ratchet and Clank in two armchairs" },
+    { "frame": 5520, "crc": "2ce533ec", "note": "after Start skips: a planet in the starfield" },
+    { "frame": 5880, "crc": "cfd02d22", "note": "in-engine opening: close-up of the orange ship cockpit with Ratchet inside, snowy mountains behind" }
   ]
 }
