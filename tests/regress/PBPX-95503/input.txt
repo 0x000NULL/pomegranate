@@ -1,0 +1,6 @@
+# Gran Turismo 3 A-spec (PBPX-95503), DECISIONS #100: fresh memory card.
+# The boot ELF is a launcher that loads CORE.GT3 and ExecPS2s it; the
+# intro movie plays from ~1000 and Start skips it to the main menu.
+# Grammar: common/input.h.
+2000 0 start
+2010 0 none

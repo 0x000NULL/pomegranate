@@ -1,0 +1,7 @@
+{
+  "image": "Star Wars - Battlefront II.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 1800, "crc": "b5ca7bf9", "tier": "T1", "note": "title screen: STAR WARS BATTLEFRONT II logo over the Rebel and Imperial halves, Press START Button To Begin (after the LoadExecPS2 re-exec, DECISIONS #100)" }
+  ]
+}
