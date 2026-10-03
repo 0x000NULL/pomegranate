@@ -25,6 +25,12 @@ Your files
   (0-9, as numbered on the Save states screen). If that slot is empty or
   will not load, one line says so and the game starts from boot.
 
+For launchers
+  `--fullscreen` opens the window full screen for that run only; your saved
+  Settings choice is left as it is. `--exit-on-quit` makes Quit in the pause
+  menu (Esc, or the controller's Guide button) close ps2emu instead of going
+  back to the Library. Both work with `ps2emu play <image>` and `ps2emu`.
+
 Requirements
   A 64-bit x86 CPU. SSE4.1 and AVX-512 are used when the CPU has them. A
   fast CPU matters: on a Ryzen 9 9950X3D Disgaea runs at full speed, but
