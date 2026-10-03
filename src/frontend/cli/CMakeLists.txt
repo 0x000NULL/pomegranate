@@ -3,6 +3,8 @@ add_executable(ps2emu ${PS2EMU_CLI_SOURCES})
 target_include_directories(ps2emu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ps2emu PRIVATE ps2emu_core ps2emu_ui)
 ps2emu_strict(ps2emu)
+# `ps2emu --version` (the release tag is v${PROJECT_VERSION}, DECISIONS #99).
+target_compile_definitions(ps2emu PRIVATE PS2EMU_VERSION="${PROJECT_VERSION}")
 
 # `ps2emu play` (SDL2 window) - PS2EMU_SDL=ON only (the `win` preset).
 if(PS2EMU_SDL)

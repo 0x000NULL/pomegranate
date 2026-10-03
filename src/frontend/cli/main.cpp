@@ -20,6 +20,7 @@ static int usage() {
         "  ps2emu mc create <file> [--force] | mc ls|check <file> | mc get <file> <path> <out>\n"
         "  ps2emu mc rm <file> <save> | mc cp <from> <to> <save>\n"
         "  ps2emu ui-render <screen> [--size WxH] [--scale S] [--crop X,Y,W,H [--zoom K]] --out F.png\n"
+        "  ps2emu --version\n"
 #ifdef PS2EMU_HAVE_SDL
         "  ps2emu [gui]            [--games DIR] [--mute] [--quiet]   (the Library window)\n"
         "  ps2emu play <image>     [--input F] [--record-input F] [--frames N] [--scale N]\n"
@@ -37,6 +38,10 @@ int main(int argc, char** argv) {
     if (argc < 2) return usage();
 #endif
     const char* cmd = argv[1];
+    if (!std::strcmp(cmd, "--version") || !std::strcmp(cmd, "version")) {
+        std::printf("ps2emu %s\n", PS2EMU_VERSION);
+        return 0;
+    }
     int rest = argc - 2;
     char** rest_argv = argv + 2;
     if (!std::strcmp(cmd, "info")) return cmd_info(rest, rest_argv);
