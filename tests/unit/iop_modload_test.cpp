@@ -25,11 +25,13 @@
 #include "machine/machine.h"
 #include "sif/sif.h"
 #include "support/iop_asm.h"
+#include "support/iso_builder.h"
 
 using namespace ps2;
 using namespace ps2::iop;
 using namespace ps2::iop::hle;
 namespace A = ps2::test::iop_asm;
+using ps2::disc::testsupport::iso_of;
 
 namespace {
 
@@ -465,45 +467,6 @@ std::vector<u8> ee_elf() {
     return f;
 }
 
-/// A one-directory ISO9660 volume holding `files` (";1" appended).
-std::vector<u8> iso_of(const std::vector<std::pair<std::string, std::vector<u8>>>& files) {
-    constexpr u32 kRoot = 18, kFirst = 20;
-    u32 lba = kFirst;
-    std::vector<u32> at;
-    for (const auto& f : files) {
-        at.push_back(lba);
-        lba += (static_cast<u32>(f.second.size()) + 2047) / 2048;
-    }
-    std::vector<u8> img(static_cast<size_t>(lba) * 2048, 0);
-    auto le32 = [&](size_t o, u32 v) { std::memcpy(&img[o], &v, 4); };
-    auto rec = [&](size_t o, u32 l, u32 size, u8 flags, const std::string& id) {
-        const size_t len = 33 + id.size() + ((33 + id.size()) & 1);
-        img[o] = static_cast<u8>(len);
-        le32(o + 2, l);
-        le32(o + 10, size);
-        img[o + 25] = flags;
-        img[o + 32] = static_cast<u8>(id.size());
-        std::memcpy(&img[o + 33], id.data(), id.size());
-        return len;
-    };
-    size_t o = static_cast<size_t>(kRoot) * 2048;
-    o += rec(o, kRoot, 2048, 2, std::string(1, '\0'));
-    o += rec(o, kRoot, 2048, 2, std::string(1, '\1'));
-    for (size_t i = 0; i < files.size(); ++i) {
-        o += rec(o, at[i], static_cast<u32>(files[i].second.size()), 0, files[i].first + ";1");
-        std::memcpy(&img[static_cast<size_t>(at[i]) * 2048], files[i].second.data(), files[i].second.size());
-    }
-    const size_t pvd = 16 * 2048;
-    img[pvd] = 1;
-    std::memcpy(&img[pvd + 1], "CD001", 5);
-    le32(pvd + 80, lba);
-    img[pvd + 128] = 0x00;
-    img[pvd + 129] = 0x08;  // logical block size 2048
-    rec(pvd + 156, kRoot, 2048, 2, std::string(1, '\0'));
-    img[17 * 2048] = 255;
-    std::memcpy(&img[17 * 2048 + 1], "CD001", 5);
-    return img;
-}
 
 s32 sw(u32 v) { return static_cast<s32>(v); }
 

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "common/bus.h"
 #include "common/counters.h"
@@ -215,7 +216,7 @@ void HleKernel::reset_misc() {
     std::memset(vector_handlers_, 0, sizeof vector_handlers_);
 }
 
-bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
+bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site site) {
     const u32 a0 = arg(core, 0), a1 = arg(core, 1), a2 = arg(core, 2), a3 = arg(core, 3);
     const u32 t0 = core.s.gpr[mips::kT0].w[0];
     u32* cop0r = core.s.cop0.r;
@@ -228,22 +229,56 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site) {
             core.request_stop(StopReason::ExitPort, a0);
             return true;
         }
-        case nr::kLoadExecPS2:
         case nr::kExecPS2:
+        case nr::kLoadExecPS2: {
+            // ExecPS2(entry, gp, argc, argv) starts a program the caller has
+            // already loaded; LoadExecPS2(filename, argc, argv) loads it
+            // first (ps2sdk kernel.h, exit.c). The new program's argv is
+            // argv as given, after the filename for LoadExecPS2 (EELOAD's
+            // argv[0] convention). TODO(verify): ExecPS2's argv[0].
+            const bool load = number == nr::kLoadExecPS2;
+            const u32 n = load ? a1 : a2, list = load ? a2 : a3;
+            std::vector<std::string> args;
+            auto cstr = [this](u32 p) {
+                std::string s;
+                for (u32 i = 0; p && bus_ && i < 256; ++i) {
+                    const u8 c = bus_->read<u8>(p + i);
+                    if (!c) break;
+                    s.push_back(static_cast<char>(c));
+                }
+                return s;
+            };
+            if (load) args.push_back(cstr(a0));
+            for (u32 i = 0; i < n && i < kMaxExecArgs && list; ++i) args.push_back(cstr(bus_->read<u32>(list + i * 4)));
+            u32 entry = a0, gp = a1;
+            if (load) {
+                std::string err = "no loader";
+                entry = exec_load_ ? exec_load_(exec_ctx_, args[0], &err) : 0;
+                gp = 0;
+                LOG(ee_kernel, "_LoadExecPS2(\"%s\", %u args) -> entry %08x", args[0].c_str(), n, entry);
+                if (!entry) {
+                    if (sio_) sio_->flush();
+                    ret(core, -1);
+                    core.fatal(("LoadExecPS2 failed: " + args[0] + ": " + err).c_str());
+                    return true;
+                }
+            } else {
+                LOG(ee_kernel, "_ExecPS2(entry %08x, gp %08x, %u args)", entry, gp, n);
+            }
+            if (sio_) sio_->flush();
+            g_counters.bump(Cat::progress, fnv1a32("ee exec"), "EE program exec (ExecPS2 / LoadExecPS2)");
+            exec_program(core, entry, gp, args, site);
+            return true;
+        }
         case nr::kExecOSD:
         case nr::kExecPSX: {
-            const char* what = number == nr::kLoadExecPS2 ? "_LoadExecPS2"
-                               : number == nr::kExecPS2  ? "_ExecPS2"
-                               : number == nr::kExecOSD  ? "_ExecOSD"
-                                                          : "ExecPSX";
-            g_counters.bump(Cat::progress, fnv1a32("ee reboot request"), "EE reboot request (LoadExecPS2 family)");
+            // No OSD and no PS1 mode to hand over to.
+            const char* what = number == nr::kExecOSD ? "_ExecOSD" : "ExecPSX";
+            g_counters.bump(Cat::progress, fnv1a32("ee reboot request"), "EE reboot request (ExecOSD / ExecPSX)");
             LOG(ee_kernel, "%s(%08x, %08x, %08x): reboot requested", what, a0, a1, a2);
             if (sio_) sio_->flush();
             ret(core, -1);
-            core.fatal(number == nr::kLoadExecPS2 ? "reboot not supported (LoadExecPS2)"
-                       : number == nr::kExecPS2  ? "reboot not supported (ExecPS2)"
-                       : number == nr::kExecOSD  ? "reboot not supported (ExecOSD)"
-                                                  : "reboot not supported (ExecPSX)");
+            core.fatal(number == nr::kExecOSD ? "reboot not supported (ExecOSD)" : "reboot not supported (ExecPSX)");
             return true;
         }
 

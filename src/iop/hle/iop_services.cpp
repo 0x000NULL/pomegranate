@@ -392,8 +392,13 @@ void fio_read_start(IopHle& h, const RCall& c, bool sony, Site site);
 void fileio_call(IopHle& h, const RCall& c, Site site) {
     const u32 in = rlay::kRecvFileio;
     if (c.fno == 0xFF) {
+        // One word per EE result buffer. An EE library that sends a single
+        // buffer (4 bytes) gets every result there; reading the second word
+        // anyway alternated half the results to a stale address (Gran
+        // Turismo 3's launcher: its stack, DECISIONS #100). TODO(verify):
+        // the reply's buffer count (2) for a one-buffer client.
         h.r.fio_slot[0] = h.rd32(in);
-        h.r.fio_slot[1] = h.rd32(in + 4);
+        h.r.fio_slot[1] = c.send_size >= 8 ? h.rd32(in + 4) : h.r.fio_slot[0];
         h.r.fio_init = 1;
         h.r.fio_next = 0;
         reply_words(h, c, {h.r.fio_version ? h.r.fio_version : kFioVersion, 2});

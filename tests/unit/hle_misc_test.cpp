@@ -291,8 +291,20 @@ TEST_CASE("HLE misc: event flags return -1 and count as stubs, not as unimplemen
     CHECK(!g_counters.any_unimpl());
 }
 
-TEST_CASE("HLE misc: the reboot family is fatal after counting") {
-    const s32 numbers[4] = {0x06, 0x07, 0x7B, 0x87};
+TEST_CASE("HLE misc: LoadExecPS2 without a loader is fatal") {
+    // DECISIONS #100: ExecPS2 / LoadExecPS2 run the new program (ee_exec_test.cpp,
+    // tests/mips/ee/execps2.c); a kernel with no loader bound cannot load one.
+    KernelFixture f;
+    f.write_str(kScratch, "cdrom0:\\X.ELF;1");
+    f.sys(0x06, kScratch, 0, 0);
+    CHECK(f.core().s.stop == ee::StopReason::Fatal);
+    CHECK(f.core().s.halted);
+    CHECK(!g_counters.any_unimpl());
+    g_counters.clear();
+}
+
+TEST_CASE("HLE misc: ExecOSD and ExecPSX are fatal after counting") {
+    const s32 numbers[2] = {0x7B, 0x87};
     for (s32 n : numbers) {
         KernelFixture f;
         INFO("syscall " << n);

@@ -1,5 +1,6 @@
 #include "ee/hle_kernel/hle_kernel.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "common/bus.h"
@@ -113,6 +114,84 @@ void HleKernel::serialize(Stream& st) {
     st.section_end();
     // EeState::hook_pc is saved by the core; keep the two in step on load.
     if (st.loading() && core_) core_->s.hook_pc = fio_hook_pc_;
+}
+
+// --- program exec (DECISIONS #100) ------------------------------------------------
+
+u32 HleKernel::write_boot_args(const std::vector<std::string>& argv) {
+    const u32 base = exec_args_addr_;
+    if (!bus_ || !base) return 0;
+    const u32 argc = static_cast<u32>(argv.size() < kMaxExecArgs ? argv.size() : kMaxExecArgs);
+    const u32 argv_addr = base + 4;
+    u32 str = argv_addr + (argc + 1) * 4;
+    const u32 end = base + kExecArgsBytes;
+    u32 written = 0;
+    for (u32 i = 0; i < argc && str < end; ++i) {
+        const std::string& a = argv[i];
+        const size_t len = std::min<size_t>({a.size(), 240, end - str - 1});
+        bus_->write<u32>(argv_addr + i * 4, str);
+        for (size_t j = 0; j < len; ++j) bus_->write<u8>(str + static_cast<u32>(j), static_cast<u8>(a[j]));
+        bus_->write<u8>(str + static_cast<u32>(len), 0);
+        str += static_cast<u32>(len) + 1;
+        ++written;
+    }
+    bus_->write<u32>(base, written);
+    bus_->write<u32>(argv_addr + written * 4, 0);
+    return argv_addr;
+}
+
+void HleKernel::exec_program(EeCore& core, u32 entry, u32 gp, const std::vector<std::string>& argv, Site site) {
+    // Scheduler events the forgotten records own must not fire into the new program.
+    if (sched_) {
+        for (Alarm& a : alarms_)
+            if (a.used) sched_->cancel(a.event);
+        sched_->cancel(intc_event_);
+    }
+    // What survives (see the header). Statistics stay cumulative.
+    const u32 osd = osd_config_, osd2 = osd_config2_;
+    const u32 crt_i = gs_crt_interlace_, crt_m = gs_crt_mode_, crt_f = gs_crt_ffmd_;
+    const u64 imr = gs_imr_;
+    u32 hparam[4];
+    std::memcpy(hparam, gs_hparam_, sizeof hparam);
+    const u32 vparam = gs_vparam_;
+    const u32 sub = sif_sysreg_subaddr_, main_addr = sif_sysreg_mainaddr_, rpcinit = sif_sysreg_rpcinit_;
+    const u64 seen = syscalls_seen_, switches = thread_switches_;
+    const u32 created = threads_created_;
+    reset();
+    osd_config_ = osd;
+    osd_config2_ = osd2;
+    gs_crt_interlace_ = crt_i;
+    gs_crt_mode_ = crt_m;
+    gs_crt_ffmd_ = crt_f;
+    gs_imr_ = imr;
+    std::memcpy(gs_hparam_, hparam, sizeof hparam);
+    gs_vparam_ = vparam;
+    sif_sysreg_subaddr_ = sub;
+    sif_sysreg_mainaddr_ = main_addr;
+    sif_sysreg_rpcinit_ = rpcinit;
+    syscalls_seen_ = seen;
+    thread_switches_ = switches;
+
+    const u32 argv_addr = write_boot_args(argv);
+    const u32 argc = argv_addr ? bus_->read<u32>(exec_args_addr_) : 0;
+    boot_main_thread(entry, exec_stack_top_, gp);
+    threads_created_ = created + 1;
+    set_boot_argv0(argc ? bus_->read<u32>(argv_addr) : 0);
+
+    // A fresh register file, as Machine::load_elf boots: sp, gp, a0 = argc,
+    // a1 = argv; FPU at its reset value.
+    ThreadContext ctx{};
+    ctx.gpr[mips::kSp].d[0] = exec_stack_top_;
+    ctx.gpr[28].d[0] = gp;
+    ctx.gpr[mips::kA0].d[0] = argc;
+    ctx.gpr[mips::kA1].d[0] = argv_addr;
+    ctx.fcr31 = Cop1State{}.fcr31;
+    ctx.pc = entry;
+    ctx.restore(core.s, site);
+    core.s.idle = false;
+    core.spin.clear();  // derived idle-loop records keyed by the old program's pcs
+    core.request_stop(StopReason::SliceDone, 0);
+    LOG(ee_kernel, "exec: entry %08x gp %08x argc %u", entry, gp, argc);
 }
 
 void HleKernel::set_fio_hook(u32 pc) {
@@ -255,18 +334,32 @@ void HleKernel::sys_setup_thread(EeCore& core) {
     // path, as the BIOS passes the disc path to the booted ELF. God of War
     // only reboots the IOP and loads its modules when argv[0] starts with
     // "cdrom"; M1..M5 left the buffer untouched (argc 0).
+    // An exec'd program (DECISIONS #100) gets every argument of the boot-args
+    // block, packed into the same 256-byte payload.
     if (args && bus_ && boot_argv0_) {
-        const u32 payload = args + 4 + 16 * 4;
-        u32 n = 0;
-        for (; n < 255; ++n) {
-            const u8 c = bus_->read<u8>(boot_argv0_ + n);
-            bus_->write<u8>(payload + n, c);
-            if (!c) break;
+        u32 strs[kMaxExecArgs] = {boot_argv0_};
+        u32 argc = 1;
+        if (exec_args_addr_ && bus_->read<u32>(exec_args_addr_ + 4) == boot_argv0_) {
+            argc = bus_->read<u32>(exec_args_addr_);
+            if (argc > kMaxExecArgs) argc = kMaxExecArgs;
+            for (u32 i = 0; i < argc; ++i) strs[i] = bus_->read<u32>(exec_args_addr_ + 4 + i * 4);
         }
-        bus_->write<u8>(payload + n, 0);
-        bus_->write<u32>(args, 1);
-        bus_->write<u32>(args + 4, payload);
-        for (u32 i = 1; i < 16; ++i) bus_->write<u32>(args + 4 + i * 4, 0);
+        const u32 payload = args + 4 + 16 * 4;
+        u32 off = 0, out = 0;
+        for (u32 i = 0; i < argc && off < 255; ++i) {
+            const u32 start = off;
+            for (u32 n = 0; off < 255; ++n, ++off) {
+                const u8 c = bus_->read<u8>(strs[i] + n);
+                bus_->write<u8>(payload + off, c);
+                if (!c) break;
+            }
+            bus_->write<u8>(payload + off, 0);
+            bus_->write<u32>(args + 4 + out * 4, payload + start);
+            ++out;
+            ++off;
+        }
+        bus_->write<u32>(args, out);
+        for (u32 i = out; i < 16; ++i) bus_->write<u32>(args + 4 + i * 4, 0);
     }
     Tcb& main = threads_[1];
     main.gp = gp;

@@ -329,8 +329,9 @@ bool IopHle::on_interrupt(IopCore& core) {
 void IopHle::serialize(Stream& st) {
     // v8 (M8, DECISIONS #71): the event log (module / RPC / fileio lines for
     // --summary) is diagnostic, so it is no longer saved or hashed; a loaded
-    // state keeps the running session's log.
-    if (st.section_begin("IOPK", 8)) {
+    // state keeps the running session's log. v9 (DECISIONS #100): 32 RPC
+    // exec slots (rcfg::kExec), so the lane R block grew.
+    if (st.section_begin("IOPK", 9)) {
         u32 n = static_cast<u32>(stdout_.size());
         st.value(n);
         if (st.loading()) {

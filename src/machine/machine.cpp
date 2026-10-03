@@ -113,6 +113,7 @@ Machine::Machine(const MachineConfig& cfg)
     kernel_.attach(core_, intc_, ee_bus_, sio_, timers_, dmac_, sif_hw_);
     // M4: graphics wiring.
     kernel_.set_gs(&gs_);
+    kernel_.set_exec(kBootArgsAddr, kBootStackTop, &Machine::exec_load, this);
     const bool probe = cfg_.vu_sync_probe;
     hub_.set_route(0x30, 0x30, probe ? static_cast<ee::IoDevice*>(&gif_gate_) : &gif_);
     hub_.set_route(0x38, 0x3B, &vif0_);
@@ -414,6 +415,48 @@ void Machine::eject_card(unsigned slot) {
 
 // --- ELF boot -------------------------------------------------------------------------
 
+bool Machine::load_segments(const ElfFile& elf) {
+    return elf.load([this](u32 vaddr, u32 n) -> u8* {
+        std::span<u8> sp = ee_bus_.host_span(vaddr, n);
+        return sp.empty() ? nullptr : sp.data();
+    });
+}
+
+u32 Machine::exec_load(void* self, const std::string& path, std::string* err) {
+    Machine* m = static_cast<Machine*>(self);
+    // "cdrom0:\DIR\FILE.ELF;1": the disc is the only device a game execs from.
+    const size_t colon = path.find(':');
+    std::string dev = colon == std::string::npos ? std::string() : path.substr(0, colon);
+    for (char& c : dev) c = static_cast<char>(c >= 'a' && c <= 'z' ? c - 32 : c);
+    if (dev.rfind("CDROM", 0) != 0) {
+        *err = "not a disc path";
+        return 0;
+    }
+    std::string file = path.substr(colon + 1);
+    for (char& c : file)
+        if (c == '/') c = '\\';
+    const size_t semi = file.find(';');
+    if (semi != std::string::npos) file.erase(semi);
+    if (file.empty() || file.front() != '\\') file.insert(file.begin(), '\\');
+    if (!m->iso_) {
+        *err = "no disc";
+        return 0;
+    }
+    const disc::DirEntry* e = m->iso_->find(file);
+    std::vector<u8> bytes;
+    if (!e || !m->iso_->read_file(*e, bytes)) {
+        *err = e ? "unreadable" : "not on the disc";
+        return 0;
+    }
+    ElfFile elf;
+    if (!elf.parse(bytes, err)) return 0;
+    if (elf.type() != kEtExec || !m->load_segments(elf)) {
+        *err = "not a loadable ET_EXEC ELF";
+        return 0;
+    }
+    return elf.entry();
+}
+
 bool Machine::load_elf(std::span<const u8> bytes, const std::string& argv0, std::string* err) {
     reset();
     Sha256::hash(bytes.data(), bytes.size(), elf_sha_);
@@ -424,11 +467,7 @@ bool Machine::load_elf(std::span<const u8> bytes, const std::string& argv0, std:
         if (err) *err = "not an ET_EXEC ELF (IRX modules run on the IOP, M3)";
         return false;
     }
-    bool ok = elf.load([this](u32 vaddr, u32 n) -> u8* {
-        std::span<u8> sp = ee_bus_.host_span(vaddr, n);
-        return sp.empty() ? nullptr : sp.data();
-    });
-    if (!ok) {
+    if (!load_segments(elf)) {
         if (err) *err = "a PT_LOAD segment does not fit in host-backed EE memory";
         reset();
         return false;
@@ -437,13 +476,8 @@ bool Machine::load_elf(std::span<const u8> bytes, const std::string& argv0, std:
     elf_entry_ = elf.entry();
 
     // Boot arguments: argc, argv[0] -> string, argv[1] = 0, then the string.
-    const u32 argv_addr = kBootArgsAddr + 4;
-    const u32 str_addr = kBootArgsAddr + 12;
-    ee_bus_.write<u32>(kBootArgsAddr, 1);
-    ee_bus_.write<u32>(argv_addr, str_addr);
-    ee_bus_.write<u32>(argv_addr + 4, 0);
-    for (size_t i = 0; i < argv0.size() && i < 240; ++i) ee_bus_.write<u8>(str_addr + static_cast<u32>(i), static_cast<u8>(argv0[i]));
-    ee_bus_.write<u8>(str_addr + static_cast<u32>(std::min<size_t>(argv0.size(), 240)), 0);
+    const u32 argv_addr = kernel_.write_boot_args({argv0});
+    const u32 str_addr = ee_bus_.read<u32>(argv_addr);
 
     core_.reset(elf_entry_);
     core_.s.cycles = 0;

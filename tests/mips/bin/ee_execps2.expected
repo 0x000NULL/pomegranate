@@ -1,0 +1,5 @@
+first: argc=1
+first: sema=1 thread=2
+second: argc=2 argv=second,x
+second: sema=1 thread=2
+done

@@ -37,3 +37,5 @@ ee_ipu_idec.elf
 ee_vbon_poll.elf
 # M8 lane L4: COP2 interlock against a running VU0 program (QMTC2.I until the M bit; LQC2 and plain moves never wait)
 ee_vu0_handshake.elf
+# DECISIONS #100: _ExecPS2 restarts the program with new argv; the kernel forgets threads, semaphores and handlers
+ee_execps2.elf

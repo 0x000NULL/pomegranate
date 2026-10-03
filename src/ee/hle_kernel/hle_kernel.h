@@ -28,6 +28,8 @@
 // root_func), result in $v0.
 #pragma once
 #include <span>
+#include <string>
+#include <vector>
 
 #include "common/scheduler.h"
 #include "common/types.h"
@@ -206,6 +208,37 @@ public:
     /// M6: guest address of the boot argv[0] string (Machine's boot-args
     /// block), copied by SetupThread into the crt0 argument buffer. 0 = none.
     void set_boot_argv0(u32 addr) { boot_argv0_ = addr; }
+
+    // --- program exec (ExecPS2 / LoadExecPS2, DECISIONS #100) ----------------------
+    /// LoadExecPS2's loader: put the ELF that `path` names (e.g.
+    /// "cdrom0:\SLUS_212.40;1") into EE RAM and return its entry, or 0 with
+    /// `err` set. The Machine owns the disc, so it supplies this.
+    using ExecLoadFn = u32 (*)(void* ctx, const std::string& path, std::string* err);
+    /// Construction-time binding (not saved): where the boot-args block and
+    /// the boot stack are, and the LoadExecPS2 loader (null = unsupported).
+    void set_exec(u32 args_addr, u32 stack_top, ExecLoadFn load, void* ctx) {
+        exec_args_addr_ = args_addr;
+        exec_stack_top_ = stack_top;
+        exec_load_ = load;
+        exec_ctx_ = ctx;
+    }
+    /// The boot-args block at set_exec's address: argc, argv[0..argc-1],
+    /// a null pointer, then the strings packed NUL-terminated (each at most
+    /// 240 bytes, at most kMaxExecArgs, the whole block at most
+    /// kExecArgsBytes). Returns the guest address of argv. Also what
+    /// Machine::load_elf boots with (one owner of the layout).
+    u32 write_boot_args(const std::vector<std::string>& argv);
+    /// The kernel side of starting a new program over the running one:
+    /// every thread, semaphore, handler, alarm, frame and syscall override
+    /// is forgotten, the args block rewritten, and thread 1 starts at
+    /// `entry` (gp, sp = the boot stack, a0 = argc, a1 = argv). Kept: the
+    /// IOP and the SIF software registers (ps2sdk sifcmd.c: an already
+    /// initialised IOP SIFCMD is what a new program's SifInitCmd expects),
+    /// OSD config, GS CRT/IMR/H-V parameters, the devices. TODO(verify):
+    /// which of the kept records the ROM kernel also keeps.
+    void exec_program(EeCore& core, u32 entry, u32 gp, const std::vector<std::string>& argv, Site site);
+    static constexpr unsigned kMaxExecArgs = 16;   // ps2sdk crt0 `_args`: char *argv[16]
+    static constexpr u32 kExecArgsBytes = 0x800;
 
     /// pc of the libc fioWrite to intercept (0 = none). Mirrored into
     /// EeState::hook_pc so the core's fetch loop sees it.
@@ -458,6 +491,12 @@ private:
     u32 thread_gp_ = 0;
     u32 fio_hook_pc_ = 0;
     u64 syscalls_seen_ = 0;
+
+    // exec (configuration, not saved)
+    u32 exec_args_addr_ = 0;
+    u32 exec_stack_top_ = 0;
+    ExecLoadFn exec_load_ = nullptr;
+    void* exec_ctx_ = nullptr;
 };
 
 }  // namespace ps2::ee

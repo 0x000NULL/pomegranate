@@ -15,7 +15,7 @@ EE_CFLAGS := -D_EE -O2 -G0 -Wall -Wextra -ffreestanding -nostdlib -fno-builtin \
 EE_LDFLAGS:= -nostdlib -T ee/link.ld -Wl,--gc-sections
 
 EE_TESTS := hello syscalls_probe alu64 muldiv branch loadstore mmi fpu cop0 timer intc \
-            threads sema sleep alarm setsyscall handlers
+            threads sema sleep alarm setsyscall handlers execps2
 # M4: GS test programs (tests/golden/ENABLED; helpers in ee/gs_test.h).
 EE_TESTS += gs_clear gs_tri gs_tex gs_clut gs_blend gs_fmt
 EE_ELFS  := $(addprefix bin/ee_,$(addsuffix .elf,$(EE_TESTS)))

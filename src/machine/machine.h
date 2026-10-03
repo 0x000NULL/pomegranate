@@ -64,6 +64,7 @@
 namespace ps2 {
 
 class Stream;
+class ElfFile;
 
 struct MachineConfig {
     ee::Region region = ee::Region::Ntsc;
@@ -322,6 +323,10 @@ private:
     static void dmac_irq_sink(void* self, bool level);
     static void iop_stop_sink(void* self, int code);
     static void sif1_sink(void* self, const sif::Transfer& t);
+    /// PT_LOAD segments of `elf` into host-backed EE memory (load_elf, exec_load).
+    bool load_segments(const ElfFile& elf);
+    /// HleKernel::ExecLoadFn for LoadExecPS2 (DECISIONS #100): a disc path -> loaded, entry.
+    static u32 exec_load(void* self, const std::string& path, std::string* err);
     static void cpcond_sink(void* self, bool level);
     static void vblank_start_hook(void* self, u64 field);
     static void vblank_end_hook(void* self, u64 field);
