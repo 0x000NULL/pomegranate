@@ -14,6 +14,17 @@ Start
   the version, and `ps2emu help` lists every command (headless runs, memory
   card tools, benchmarks).
 
+Your files
+  Settings (ps2emu.toml), memory cards (cards/), save states (states/), the
+  Library's cache (cache/) and screenshots are kept beside the program.
+  `--data DIR` keeps them in DIR instead (created if missing), so they
+  outlive the program's folder:
+    ps2emu --data DIR
+    ps2emu play <image> --data DIR
+  `ps2emu play <image> --slot N` starts the game from save-state slot N
+  (0-9, as numbered on the Save states screen). If that slot is empty or
+  will not load, one line says so and the game starts from boot.
+
 Requirements
   A 64-bit x86 CPU. SSE4.1 and AVX-512 are used when the CPU has them. A
   fast CPU matters: on a Ryzen 9 9950X3D Disgaea runs at full speed, but
