@@ -25,6 +25,7 @@ static int usage() {
         "  ps2emu [gui]            [--data DIR] [--games DIR] [--mute] [--quiet]   (the Library window)\n"
         "  ps2emu play <image>     [--slot N] [--data DIR] [--input F] [--record-input F] [--frames N]\n"
         "                          [--scale N] [--mute] [--wav F] [--boot-elf FILE] [--quiet] [--mc1 F] [--mc2 F]\n"
+        "  (window options: --fullscreen, --exit-on-quit)\n"
 #endif
         ,
         stderr);

@@ -1,0 +1,12 @@
+# gui_exit_on_quit (tests/unit/CMakeLists.txt): `ps2emu play --boot-elf
+# ee_hello.elf --exit-on-quit`. ee_hello stops at once, so Paused opens with
+# Load, Reset and Quit; Quit (confirmed) must end the process. The last line
+# fails if it went to the Library instead.
+wait 3
+expect paused
+key Down
+key Down
+key Return
+key Return
+wait 5
+expect paused

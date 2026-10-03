@@ -2,17 +2,22 @@
 // SDL2 window. Built only with PS2EMU_SDL=ON (the `win` and `check`
 // presets); the headless release build stays the gate.
 //
-//   ps2emu [gui] [--data DIR] [--games DIR] [--ui-script F] [--mute] [--quiet]
+//   ps2emu [gui] [--data DIR] [--fullscreen] [--exit-on-quit] [--games DIR] [--ui-script F]
+//                [--mute] [--quiet]
 //   ps2emu play <image> [--slot N] [--input F | live keyboard/controller] [--record-input F]
 //                       [--frames N] [--scale N] [--mute] [--wav F]
 //                       [--boot-elf FILE] [--quiet] [--no-jit] [--no-vu-jit]
 //                       [--gs-threads N] [--mc1 F] [--mc2 F] [--data DIR] [--games DIR] [--ui-script F]
+//                       [--fullscreen] [--exit-on-quit]
 //
 // --data DIR keeps everything the window writes (ps2emu.toml, cards/,
 // states/, cache/, F12 screenshots) under DIR, created if missing, instead
 // of beside the exe (DECISIONS #101). --slot N (0-9) loads
 // states/<image stem>.s<N>.state before the first frame; an empty or
 // unloadable slot prints one line to stderr and the game boots fresh.
+// --fullscreen opens the window full screen for this run without saving it;
+// --exit-on-quit makes Paused's Quit end the process instead of going to the
+// Library (DECISIONS #102; both for launchers driven by a controller).
 //
 // `gui` (and `ps2emu` with no arguments) opens the Library (src/ui); `play`
 // starts in the named game and goes to the Library when it is left (Esc).
@@ -60,6 +65,8 @@ int usage() {
         "--data DIR: settings, memory cards, save states, cache and screenshots go in DIR\n"
         "      (created if missing) instead of beside the program.\n"
         "--slot N: start from save-state slot N (0-9); an empty or unloadable slot boots normally.\n"
+        "--fullscreen: full screen for this run (not saved). --exit-on-quit: Quit in the pause\n"
+        "      menu closes ps2emu instead of going to the Library. Both work with play and gui.\n"
         "keys in game: arrows d-pad, X cross, C circle, Z square, S triangle, Enter start,\n"
         "      Backspace select, Q/W L1/R1, A/D L2/R2, V/B L3/R3, IJKL left stick,\n"
         "      numpad 8462 right stick; F5 save state, F7 load state, F12 screenshot,\n"
@@ -111,6 +118,10 @@ int parse_and_run(int argc, char** argv, bool want_game) {
             s64 n = 0;
             if (!parse_s64(argv[++i], n) || n > 9) return usage();
             opt.slot = int(n);
+        } else if (a == "--fullscreen") {
+            opt.fullscreen = true;
+        } else if (a == "--exit-on-quit") {
+            opt.exit_on_quit = true;
         } else if (a == "--games" && more) {
             opt.games_dir = argv[++i];
         } else if (a == "--ui-script" && more) {

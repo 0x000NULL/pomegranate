@@ -1,0 +1,14 @@
+# gui_fullscreen (tests/unit/CMakeLists.txt): `ps2emu --data <build>/gui_data3
+# --fullscreen`. The window opens full screen; changing another setting
+# (Size, the first row of Settings) saves ps2emu.toml, which must not take
+# full screen with it (tests/ui/windowed.txt runs next, without the flag).
+window fullscreen
+key F2
+wait 2
+expect settings
+key Right
+wait 2
+key Escape
+wait 2
+expect library
+window fullscreen

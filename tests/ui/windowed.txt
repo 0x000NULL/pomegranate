@@ -1,0 +1,4 @@
+# gui_windowed (tests/unit/CMakeLists.txt): the same --data folder as
+# gui_fullscreen, without --fullscreen: ps2emu.toml was saved during that run
+# and still says windowed.
+window windowed

@@ -59,6 +59,23 @@ if(PS2EMU_SDL)
   # A pass regex ignores the exit code: catch sanitizer reports by their text.
   set_tests_properties(gui_slot_load gui_slot_empty gui_slot_bad gui_slot_no_game gui_slot_range
                        PROPERTIES FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error")
+  # --fullscreen (this run only, never saved) and --exit-on-quit (DECISIONS #102).
+  set(GUI_DATA3 ${CMAKE_CURRENT_BINARY_DIR}/gui_data3)
+  set(GUI_LIB ps2emu --data ${GUI_DATA3} --mute --games ${CMAKE_SOURCE_DIR}/tests/ui/games)
+  add_test(NAME gui_data3_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${GUI_DATA3})
+  add_test(NAME gui_fullscreen
+           COMMAND ${GUI_LIB} --fullscreen --ui-script ${CMAKE_SOURCE_DIR}/tests/ui/fullscreen.txt)
+  add_test(NAME gui_windowed COMMAND ${GUI_LIB} --ui-script ${CMAKE_SOURCE_DIR}/tests/ui/windowed.txt)
+  add_test(NAME gui_exit_on_quit
+           COMMAND ps2emu play --boot-elf ${PS2EMU_MIPS_BIN}/ee_hello.elf --mute --quiet --data ${GUI_DATA3}
+                   --exit-on-quit --ui-script ${CMAKE_SOURCE_DIR}/tests/ui/exit_on_quit.txt)
+  set_tests_properties(gui_data3_clean PROPERTIES FIXTURES_SETUP gui_data3_empty)
+  set_tests_properties(gui_fullscreen PROPERTIES FIXTURES_SETUP gui_data3_full FIXTURES_REQUIRED gui_data3_empty)
+  set_tests_properties(gui_windowed PROPERTIES FIXTURES_REQUIRED gui_data3_full)
+  set_tests_properties(gui_exit_on_quit PROPERTIES FIXTURES_REQUIRED gui_data3_full)
+  set_tests_properties(gui_data3_clean gui_fullscreen gui_windowed gui_exit_on_quit
+                       PROPERTIES LABELS gui ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+
   set_tests_properties(gui_data_clean gui_data_save gui_data_files gui_slot_junk gui_slot_load gui_slot_empty
                        gui_slot_bad gui_slot_no_game gui_slot_range gui_data_library gui_data_library_files
                        PROPERTIES LABELS gui ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")

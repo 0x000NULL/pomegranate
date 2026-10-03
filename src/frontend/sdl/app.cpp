@@ -221,6 +221,7 @@ std::optional<ui::InputEv> pad_event(const SDL_ControllerButtonEvent& b) {
 /// iteration (`wait N` holds for N iterations):
 ///   wait N | key NAME (SDL scancode name) | text STRING
 ///   expect library|game|paused|states|settings|cards | shot FILE.png | quit
+///   window fullscreen|windowed (the window's state, for --fullscreen)
 struct UiScript {
     struct Step {
         std::string cmd, arg;
@@ -335,6 +336,7 @@ private:
     ui::Config config_;
     ui::Settings settings_;
     ResolvedKeys keys_;
+    bool toml_fullscreen_ = false;  // what ps2emu.toml says; --fullscreen never changes it
     ui::SettingsModel settings_model_;
     ui::SettingsState settings_state_;
     Screen settings_from_ = Screen::Library;
@@ -442,6 +444,8 @@ bool App::init() {
     std::string cfg_text;
     if (read_text(data_ + "ps2emu.toml", cfg_text)) config_.load(cfg_text);
     settings_.load(config_);
+    toml_fullscreen_ = settings_.fullscreen;
+    if (opt_.fullscreen) settings_.fullscreen = true;  // this run only (DECISIONS #102)
     keys_ = ResolvedKeys::from(settings_.keys);
     // SDL_GameControllerDB (Phase 2 dependency) on top of SDL's own mappings.
     const ui::Blob db = ui::asset("gamecontrollerdb.txt");
@@ -873,7 +877,10 @@ void App::paused_input(const ui::InputEv& ev) {
         if (load_slot(c.slot)) resume_game();
         break;
     case K::Reset: reset_game(); break;
-    case K::Quit: end_game(); break;
+    case K::Quit:
+        end_game();
+        if (opt_.exit_on_quit) running_ = false;  // --exit-on-quit: back to the launcher
+        break;
     case K::States:
         states_state_ = {};
         states_state_.slot = paused_state_.slot;
@@ -917,7 +924,12 @@ void App::apply_settings(const ui::Settings& before) {
     }
     if (s.card[0] != before.card[0] || s.card[1] != before.card[1]) build_library_model();
     // Every change is saved at once, through a temp file and a rename.
-    settings_.save(config_);
+    // Full screen is saved only when the user toggled it, never because
+    // --fullscreen turned it on for this run.
+    if (s.fullscreen != before.fullscreen) toml_fullscreen_ = s.fullscreen;
+    ui::Settings saved = settings_;
+    saved.fullscreen = toml_fullscreen_;
+    saved.save(config_);
     if (!write_atomic(data_ + "ps2emu.toml", config_.save())) toast("CAN'T WRITE PS2EMU.TOML");
 }
 
@@ -1715,6 +1727,10 @@ void App::script_tick() {
                           : screen_ == Screen::Cards ? "cards"
                                                       : "bench";
         if (st.arg != now) return fail(std::string("screen is ") + now);
+    } else if (st.cmd == "window") {
+        const bool full = (SDL_GetWindowFlags(v_.win) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP;
+        const char* now = full ? "fullscreen" : "windowed";
+        if (st.arg != now) return fail(std::string("window is ") + now);
     } else if (st.cmd == "shot") {
         if (!shot(st.arg)) return fail("cannot write the picture");
     } else if (st.cmd == "quit") {

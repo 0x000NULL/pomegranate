@@ -19,6 +19,8 @@ struct AppOptions {
     s64 frames = -1;           // --frames: quit after this many frames of the first game
     s64 scale = 2;             // --scale: initial window size, picture units of 640x480
     bool mute = false;
+    bool fullscreen = false;    // --fullscreen: this run only; never written to ps2emu.toml
+    bool exit_on_quit = false;  // --exit-on-quit: Paused's Quit ends the process, not just the game
 };
 
 /// Runs the window until it is closed. Returns a process exit code.
