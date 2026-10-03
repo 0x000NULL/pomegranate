@@ -57,8 +57,8 @@ struct Settings {
     int volume = 100;         // percent
     int delay_ms = 80;        // 40 / 80 / 120
     KeyMap keys = KeyMap::defaults();
-    std::string card[2];      // "" = <exe dir>/cards/Memory card N.ps2
-    std::string games_dir;    // "" = <exe dir>/roms
+    std::string card[2];      // "" = <data dir>/cards/Memory card N.ps2 (exe dir, or --data)
+    std::string games_dir;    // "" = <exe dir>/roms (not moved by --data)
 
     void load(const Config& c);
     void save(Config& c) const;

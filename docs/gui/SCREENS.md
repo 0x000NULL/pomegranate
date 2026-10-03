@@ -68,7 +68,9 @@ one; alternative: hold SELECT+START for one second). Keys: ✕/Enter select · �
 Not mocked: Load state picks a slot the same way, with *Load* in the bar and the card warning from
 03. Quit asks "Quit Kingdom Hearts II? Unsaved progress since the last save is lost." with ✕ Quit
 / ○ Back. A game that stopped (`StopReason` other than BudgetFrames) opens Paused with the reason
-in the bar (`Stopped: Fatal`) and only Load state / Reset / Quit enabled.
+in the bar (`Stopped: Fatal`) and only Load state / Reset / Quit enabled. Quit ends the game and
+shows the Library; with `--exit-on-quit` it ends the process instead, exit code 0, or 3 after a
+fatal stop (DECISIONS #102, for launchers driven by a controller).
 
 ---
 
@@ -77,7 +79,7 @@ in the bar (`Stopped: Fatal`) and only Load state / Reset / Quit enabled.
 | On screen | Source |
 |---|---|
 | Slots 0–9 (M11 says slots 0–9) | **new** `<states dir>/<image stem>.s<N>.state`. The body is **exists** `Machine::save_state()` unchanged, so `ps2emu run --load-state` reads it. Sidecars: `.s<N>.png` (full last frame, **exists** `gs::encode_png`) and `.s<N>.toml` (frame, play time, saved-at, app version, `StateHeader::kFormatVersion`, inserted cards). |
-| States dir | default: beside the exe, as today (`play.cpp` writes `<exe dir>/<stem>.state`); Settings may move it. |
+| States dir | `<data dir>/states/`: the data dir is the exe's folder, or `--data DIR` (DECISIONS #101), which also holds `ps2emu.toml`, `cards/`, `cache/` and screenshots. `play <image> --slot N` loads slot N before the first frame; an empty or unloadable slot is one stderr line and a fresh boot. |
 | Legacy `<stem>.state` | copied (not moved) to slot 0 the first time, only if slot 0 is empty. |
 | Thumbnails 152×114 / panel 63×47 units | **new** area-average of the PNG to 160×120, scaled. |
 | Loupe | the full-size PNG. |
@@ -97,15 +99,15 @@ Esc Back. Delete is red text, never a red button.
 
 ## 04 Settings (`mockups/04-settings.png`, Paper)
 
-All values live in `ps2emu.toml` (M11 names it). Every setting applies at once and is saved at once
-(atomic write: temp file + rename).
+All values live in `ps2emu.toml` (M11 names it) in the data dir (the exe's folder, or `--data DIR`).
+Every setting applies at once and is saved at once (atomic write: temp file + rename).
 
 | Setting | Values (default first) | Wiring |
 |---|---|---|
 | Picture · Size | Fill the window · Whole multiples | **new** layout maths (pure functions, tested). |
 | Picture · Shape | 4:3 · 16:9 · Stretch | **exists** `aspect_rect` (4:3 only) → generalise. 16:9 is for games with their own widescreen option. |
 | Picture · Edges | Smooth · Sharp | today `SDL_HINT_RENDER_SCALE_QUALITY` = linear. |
-| Picture · Window | Full screen off/on (Alt+Enter) | **new**. |
+| Picture · Window | Full screen off/on (Alt+Enter) | **new**. `--fullscreen` turns it on for one run without saving it; toggling it during that run is saved (DECISIONS #102). |
 | Picture · Pacing | Wait for the display (vsync) off/on | Off = today's audio-clocked pacing. On must not change emulation, only when frames are shown. |
 | Speed · Processor | Fast (recompiler) on/off | **exists** `MachineConfig::jit` and `vu_jit` (`--no-jit`, `--no-vu-jit`). Takes effect at the next boot or state load; say so. |
 | Speed · Drawing | auto (half the logical CPUs, at most 6) · 0–64 | **exists** `MachineConfig::gs_threads`. Same note. |
