@@ -20,7 +20,7 @@ Requirements
   God of War II and Kingdom Hearts II do not yet.
 
 Compatibility
-  This is an early build. Of 30 tested games, 22 reach their title or menu,
+  This is an early build. Of 32 tested games, 24 reach their title or menu,
   15 reach gameplay and 1 (Disgaea) has been played for 10 minutes with a
   save and a load. Expect games that stop, render wrongly, or run slowly.
 
