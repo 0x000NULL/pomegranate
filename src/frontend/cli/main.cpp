@@ -22,9 +22,9 @@ static int usage() {
         "  ps2emu ui-render <screen> [--size WxH] [--scale S] [--crop X,Y,W,H [--zoom K]] --out F.png\n"
         "  ps2emu --version\n"
 #ifdef PS2EMU_HAVE_SDL
-        "  ps2emu [gui]            [--games DIR] [--mute] [--quiet]   (the Library window)\n"
-        "  ps2emu play <image>     [--input F] [--record-input F] [--frames N] [--scale N]\n"
-        "                          [--mute] [--wav F] [--boot-elf FILE] [--quiet] [--mc1 F] [--mc2 F]\n"
+        "  ps2emu [gui]            [--data DIR] [--games DIR] [--mute] [--quiet]   (the Library window)\n"
+        "  ps2emu play <image>     [--slot N] [--data DIR] [--input F] [--record-input F] [--frames N]\n"
+        "                          [--scale N] [--mute] [--wav F] [--boot-elf FILE] [--quiet] [--mc1 F] [--mc2 F]\n"
 #endif
         ,
         stderr);
@@ -54,6 +54,8 @@ int main(int argc, char** argv) {
 #ifdef PS2EMU_HAVE_SDL
     if (!std::strcmp(cmd, "play")) return cmd_play(rest, rest_argv);
     if (!std::strcmp(cmd, "gui")) return cmd_gui(rest, rest_argv);
+    // `ps2emu --data DIR ...`: options with no command are the Library's.
+    if (cmd[0] == '-' && cmd[1] == '-') return cmd_gui(argc - 1, argv + 1);
 #endif
     return usage();
 }

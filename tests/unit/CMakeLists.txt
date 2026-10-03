@@ -23,4 +23,43 @@ if(PS2EMU_SDL)
                    --games ${CMAKE_SOURCE_DIR}/tests/ui/games --ui-script ${CMAKE_SOURCE_DIR}/tests/ui/smoke.txt)
   set_tests_properties(gui_smoke PROPERTIES LABELS gui
                        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+
+  # --data DIR and play --slot N (DECISIONS #101). gui_data starts empty; a
+  # quick save lands in it, then --slot loads it back before the first
+  # frame, an empty slot and a slot holding junk both boot fresh.
+  set(GUI_DATA ${CMAKE_CURRENT_BINARY_DIR}/gui_data)
+  set(GUI_DATA2 ${CMAKE_CURRENT_BINARY_DIR}/gui_data2)
+  set(GUI_PLAY ps2emu play --boot-elf ${PS2EMU_MIPS_BIN}/ee_hello.elf --mute --quiet
+               --games ${CMAKE_SOURCE_DIR}/tests/ui/games --data ${GUI_DATA})
+  set(GUI_WAIT --ui-script ${CMAKE_SOURCE_DIR}/tests/ui/wait.txt)
+  add_test(NAME gui_data_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${GUI_DATA} ${GUI_DATA2})
+  add_test(NAME gui_data_save COMMAND ${GUI_PLAY} --ui-script ${CMAKE_SOURCE_DIR}/tests/ui/data_save.txt)
+  add_test(NAME gui_data_files COMMAND ${CMAKE_COMMAND} -E cat ${GUI_DATA}/states/ee_hello.s0.toml)
+  add_test(NAME gui_slot_junk
+           COMMAND ${CMAKE_COMMAND} -E copy ${PS2EMU_MIPS_BIN}/ee_hello.expected ${GUI_DATA}/states/ee_hello.s8.state)
+  add_test(NAME gui_slot_load COMMAND ${GUI_PLAY} --slot 0 ${GUI_WAIT})
+  add_test(NAME gui_slot_empty COMMAND ${GUI_PLAY} --slot 7 ${GUI_WAIT})
+  add_test(NAME gui_slot_bad COMMAND ${GUI_PLAY} --slot 8 ${GUI_WAIT})
+  add_test(NAME gui_slot_no_game COMMAND ps2emu gui --slot 3)
+  add_test(NAME gui_slot_range COMMAND ${GUI_PLAY} --slot 10)
+  add_test(NAME gui_data_library
+           COMMAND ps2emu --data ${GUI_DATA2} --mute --games ${CMAKE_SOURCE_DIR}/tests/ui/games ${GUI_WAIT})
+  add_test(NAME gui_data_library_files COMMAND ${CMAKE_COMMAND} -E cat ${GUI_DATA2}/cache/library.tsv)
+  set_tests_properties(gui_data_clean PROPERTIES FIXTURES_SETUP gui_data_empty)
+  set_tests_properties(gui_data_save PROPERTIES FIXTURES_SETUP gui_data_saved FIXTURES_REQUIRED gui_data_empty)
+  set_tests_properties(gui_slot_junk PROPERTIES FIXTURES_SETUP gui_data_junk FIXTURES_REQUIRED gui_data_saved)
+  set_tests_properties(gui_data_library PROPERTIES FIXTURES_SETUP gui_data_lib FIXTURES_REQUIRED gui_data_empty)
+  set_tests_properties(gui_data_files gui_slot_load gui_slot_empty PROPERTIES FIXTURES_REQUIRED gui_data_saved)
+  set_tests_properties(gui_slot_bad PROPERTIES FIXTURES_REQUIRED "gui_data_saved;gui_data_junk")
+  set_tests_properties(gui_data_library_files PROPERTIES FIXTURES_REQUIRED gui_data_lib)
+  set_tests_properties(gui_slot_load PROPERTIES PASS_REGULAR_EXPRESSION "toast: SLOT 0 LOADED")
+  set_tests_properties(gui_slot_empty PROPERTIES PASS_REGULAR_EXPRESSION "slot 7: no state at .*; starting from boot")
+  set_tests_properties(gui_slot_bad PROPERTIES PASS_REGULAR_EXPRESSION "slot 8: can't load .*; starting from boot")
+  set_tests_properties(gui_slot_no_game gui_slot_range PROPERTIES PASS_REGULAR_EXPRESSION "usage: ps2emu")
+  # A pass regex ignores the exit code: catch sanitizer reports by their text.
+  set_tests_properties(gui_slot_load gui_slot_empty gui_slot_bad gui_slot_no_game gui_slot_range
+                       PROPERTIES FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error")
+  set_tests_properties(gui_data_clean gui_data_save gui_data_files gui_slot_junk gui_slot_load gui_slot_empty
+                       gui_slot_bad gui_slot_no_game gui_slot_range gui_data_library gui_data_library_files
+                       PROPERTIES LABELS gui ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
 endif()

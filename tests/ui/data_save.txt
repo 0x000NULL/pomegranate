@@ -1,0 +1,6 @@
+# gui_data_save (tests/unit/CMakeLists.txt): `ps2emu play --boot-elf
+# ee_hello.elf --data <build>/gui_data`. Quick save before the first frame
+# runs: slot 0 goes to gui_data/states/, not beside the exe.
+key F5
+wait 3
+expect paused

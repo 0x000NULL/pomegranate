@@ -1,0 +1,4 @@
+# The gui_slot_* and gui_data_library tests (tests/unit/CMakeLists.txt): run
+# a few iterations of the main loop, then quit. What they check is on stderr
+# (the --slot line or toast) or in the --data folder.
+wait 3

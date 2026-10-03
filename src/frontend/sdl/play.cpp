@@ -2,11 +2,17 @@
 // SDL2 window. Built only with PS2EMU_SDL=ON (the `win` and `check`
 // presets); the headless release build stays the gate.
 //
-//   ps2emu [gui] [--games DIR] [--ui-script F] [--mute] [--quiet]
-//   ps2emu play <image> [--input F | live keyboard/controller] [--record-input F]
+//   ps2emu [gui] [--data DIR] [--games DIR] [--ui-script F] [--mute] [--quiet]
+//   ps2emu play <image> [--slot N] [--input F | live keyboard/controller] [--record-input F]
 //                       [--frames N] [--scale N] [--mute] [--wav F]
 //                       [--boot-elf FILE] [--quiet] [--no-jit] [--no-vu-jit]
-//                       [--gs-threads N] [--mc1 F] [--mc2 F] [--games DIR] [--ui-script F]
+//                       [--gs-threads N] [--mc1 F] [--mc2 F] [--data DIR] [--games DIR] [--ui-script F]
+//
+// --data DIR keeps everything the window writes (ps2emu.toml, cards/,
+// states/, cache/, F12 screenshots) under DIR, created if missing, instead
+// of beside the exe (DECISIONS #101). --slot N (0-9) loads
+// states/<image stem>.s<N>.state before the first frame; an empty or
+// unloadable slot prints one line to stderr and the game boots fresh.
 //
 // `gui` (and `ps2emu` with no arguments) opens the Library (src/ui); `play`
 // starts in the named game and goes to the Library when it is left (Esc).
@@ -21,12 +27,13 @@
 // only ever delays between frames; nothing the host clock does reaches the
 // emulation.
 //
-// In game: F5 quick save to a slot (<exe dir>/states/<image stem>.s<N>.state,
+// In game: F5 quick save to a slot (<data dir>/states/<image stem>.s<N>.state,
 // the slot last used, else the first empty one), F7 quick load, F12
-// screenshot to <exe dir>/<image stem>_<frame>.png, Esc (or the pad's Guide,
-// or SELECT+START held for a second) opens Paused.
+// screenshot to <data dir>/<image stem>_<frame>.png, Esc (or the pad's Guide,
+// or SELECT+START held for a second) opens Paused. The data dir is --data,
+// else the exe's folder.
 // Games started from the Library get the default memory cards
-// (<exe dir>/cards/Memory card 1.ps2 and 2, created formatted if missing);
+// (<data dir>/cards/Memory card 1.ps2 and 2, created formatted if missing);
 // `play` inserts only the cards given with --mc1 / --mc2.
 #include <cstdio>
 #include <cstdlib>
@@ -46,10 +53,13 @@ namespace {
 
 int usage() {
     std::fputs(
-        "usage: ps2emu [gui] [--games DIR] [--mute] [--quiet]\n"
-        "       ps2emu play <image> [--input F] [--record-input F] [--frames N] [--scale N]\n"
+        "usage: ps2emu [gui] [--data DIR] [--games DIR] [--mute] [--quiet]\n"
+        "       ps2emu play <image> [--slot N] [--input F] [--record-input F] [--frames N] [--scale N]\n"
         "                   [--mute] [--wav F] [--boot-elf FILE] [--quiet] [--mc1 F] [--mc2 F]\n"
-        "                   [--no-jit] [--no-vu-jit] [--gs-threads N] [--games DIR]\n"
+        "                   [--no-jit] [--no-vu-jit] [--gs-threads N] [--data DIR] [--games DIR]\n"
+        "--data DIR: settings, memory cards, save states, cache and screenshots go in DIR\n"
+        "      (created if missing) instead of beside the program.\n"
+        "--slot N: start from save-state slot N (0-9); an empty or unloadable slot boots normally.\n"
         "keys in game: arrows d-pad, X cross, C circle, Z square, S triangle, Enter start,\n"
         "      Backspace select, Q/W L1/R1, A/D L2/R2, V/B L3/R3, IJKL left stick,\n"
         "      numpad 8462 right stick; F5 save state, F7 load state, F12 screenshot,\n"
@@ -94,6 +104,13 @@ int parse_and_run(int argc, char** argv, bool want_game) {
             if (!parse_s64(argv[++i], opt.game.gs_threads) || opt.game.gs_threads > 64) return usage();
         } else if ((a == "--mc1" || a == "--mc2") && more) {
             opt.game.mc[a[4] - '1'] = argv[++i];
+        } else if (a == "--data" && more) {
+            opt.data_dir = argv[++i];
+            if (opt.data_dir.empty()) return usage();
+        } else if (a == "--slot" && more) {
+            s64 n = 0;
+            if (!parse_s64(argv[++i], n) || n > 9) return usage();
+            opt.slot = int(n);
         } else if (a == "--games" && more) {
             opt.games_dir = argv[++i];
         } else if (a == "--ui-script" && more) {
@@ -108,7 +125,9 @@ int parse_and_run(int argc, char** argv, bool want_game) {
             return usage();
         }
     }
-    if (want_game && opt.game.image.empty() && opt.game.boot_elf.empty()) return usage();
+    const bool has_game = !opt.game.image.empty() || !opt.game.boot_elf.empty();
+    if (want_game && !has_game) return usage();
+    if (opt.slot >= 0 && (!want_game || !has_game)) return usage();  // --slot needs a game
     if (!opt.game.quiet) g_log.enable(LogCh::ee_stdout);
     return sdl::run_app(opt);
 }

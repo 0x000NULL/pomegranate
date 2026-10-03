@@ -295,7 +295,9 @@ private:
     Screen screen_ = Screen::Library;
     bool running_ = true, dirty_ = true;
     int rc_ = kOk;
-    std::string base_, games_dir_, cache_dir_, cards_dir_;
+    // base_: the exe's folder (the default games folder); data_: where every
+    // file the window writes goes (--data, else base_; DECISIONS #101).
+    std::string base_, data_, games_dir_, cache_dir_, cards_dir_;
 
     // Library
     ui::LibraryIndex index_;
@@ -329,7 +331,7 @@ private:
     ui::StatesState states_state_;
     Uint32 hold_since_ = 0;  // SELECT+START held since (0 = not held)
 
-    // Settings (G4): ps2emu.toml beside the exe
+    // Settings (G4): ps2emu.toml in the data folder
     ui::Config config_;
     ui::Settings settings_;
     ResolvedKeys keys_;
@@ -377,6 +379,11 @@ private:
     void refresh_slots();
     bool save_slot(int slot);
     bool load_slot(int slot);
+    enum class LoadFail { None, Read, Backup, State };
+    /// Loads a used slot into the running game; on Backup `err` is the card
+    /// number, on State the load error.
+    LoadFail try_load_slot(int slot, std::string* err);
+    void load_start_slot();
     void open_paused();
     void resume_game();
     void reset_game();
@@ -419,8 +426,21 @@ bool App::init() {
         v_.dpi = std::clamp(std::round(ddpi / 96.0f * 4) / 4, 1.0f, 3.0f);
 #endif
     base_ = exe_dir();
+    data_ = base_;
+    if (!opt_.data_dir.empty()) {
+        // --data: created if missing; nothing is copied from beside the exe.
+        std::error_code ec;
+        fs::path d = fs::absolute(opt_.data_dir, ec);
+        if (!ec) fs::create_directories(d, ec);
+        if (ec || !fs::is_directory(d, ec)) {
+            std::fprintf(stderr, "ps2emu: cannot create data folder %s: %s\n", opt_.data_dir.c_str(),
+                         ec ? ec.message().c_str() : "not a folder");
+            return false;
+        }
+        data_ = (d / "").string();
+    }
     std::string cfg_text;
-    if (read_text(base_ + "ps2emu.toml", cfg_text)) config_.load(cfg_text);
+    if (read_text(data_ + "ps2emu.toml", cfg_text)) config_.load(cfg_text);
     settings_.load(config_);
     keys_ = ResolvedKeys::from(settings_.keys);
     // SDL_GameControllerDB (Phase 2 dependency) on top of SDL's own mappings.
@@ -460,9 +480,9 @@ bool App::init() {
         games_dir_ = base_ + "roms";
         if (!fs::is_directory(games_dir_, ec) && fs::is_directory("roms", ec)) games_dir_ = "roms";
     }
-    cache_dir_ = base_ + "cache";
-    cards_dir_ = base_ + "cards";
-    states_dir_ = base_ + "states";
+    cache_dir_ = data_ + "cache";
+    cards_dir_ = data_ + "cards";
+    states_dir_ = data_ + "states";
     fs::create_directories(fs::path(cache_dir_) / "covers", ec);
     std::string idx;
     if (read_text(cache_dir_ + "/library.tsv", idx)) index_.load(idx);
@@ -573,7 +593,7 @@ bool App::start_game(SessionConfig cfg, bool from_library) {
         return false;
     }
     s_ = std::move(s);
-    ui::migrate_legacy_state(base_, states_dir_, s_->stem());
+    ui::migrate_legacy_state(data_, states_dir_, s_->stem());
     cur_slot_ = -1;
     hold_since_ = 0;
     this_is_first_ = first_session_;
@@ -686,30 +706,66 @@ bool App::save_slot(int slot) {
     return true;
 }
 
-bool App::load_slot(int slot) {
-    if (slot < 0 || slot >= ui::kSlots || !slots_[size_t(slot)].used) return false;
+App::LoadFail App::try_load_slot(int slot, std::string* err) {
     std::vector<u8> st;
-    std::string err;
-    if (!cli::read_whole_file(slots_[size_t(slot)].state_path, st)) {
-        toast("CAN'T READ SLOT " + std::to_string(slot));
-        return false;
-    }
+    if (!cli::read_whole_file(slots_[size_t(slot)].state_path, st)) return LoadFail::Read;
     // The state carries each inserted card's image and writes it back to
     // the card file: keep one backup generation first (DECISIONS #94).
     for (unsigned c = 0; c < 2; ++c)
         if (!s_->card_path(c).empty() && !ui::backup_card(s_->card_path(c))) {
-            toast("CAN'T BACK UP MEMORY CARD " + std::to_string(c + 1) + "; NOT LOADED");
-            return false;
+            *err = std::to_string(c + 1);
+            return LoadFail::Backup;
         }
-    if (!s_->machine().load_state(st, &err)) {
-        toast("CAN'T LOAD SLOT " + std::to_string(slot) + ": " + err);
-        return false;
-    }
+    if (!s_->machine().load_state(st, err)) return LoadFail::State;
     s_->resume();
     s_->note_state_loaded();
     cur_slot_ = slot;
+    return LoadFail::None;
+}
+
+bool App::load_slot(int slot) {
+    if (slot < 0 || slot >= ui::kSlots || !slots_[size_t(slot)].used) return false;
+    std::string err;
+    switch (try_load_slot(slot, &err)) {
+    case LoadFail::Read: toast("CAN'T READ SLOT " + std::to_string(slot)); return false;
+    case LoadFail::Backup: toast("CAN'T BACK UP MEMORY CARD " + err + "; NOT LOADED"); return false;
+    case LoadFail::State: toast("CAN'T LOAD SLOT " + std::to_string(slot) + ": " + err); return false;
+    case LoadFail::None: break;
+    }
     toast("SLOT " + std::to_string(slot) + " LOADED");
     return true;
+}
+
+void App::load_start_slot() {
+    // `play --slot N` (DECISIONS #101): before the first frame. An empty or
+    // unloadable slot is one line on stderr and the game plays from boot.
+    const int slot = opt_.slot;
+    refresh_slots();
+    const std::string path = ui::slot_paths(states_dir_, s_->stem(), slot).state;
+    if (!slots_[size_t(slot)].used) {
+        std::fprintf(stderr, "ps2emu: slot %d: no state at %s; starting from boot\n", slot, path.c_str());
+        return;
+    }
+    std::string err;
+    const LoadFail f = try_load_slot(slot, &err);
+    if (f == LoadFail::None) {
+        toast("SLOT " + std::to_string(slot) + " LOADED");
+        return;
+    }
+    const std::string why = f == LoadFail::Read     ? "cannot read the file"
+                            : f == LoadFail::Backup ? "cannot back up memory card " + err
+                                                    : err;
+    std::fprintf(stderr, "ps2emu: slot %d: can't load %s: %s; starting from boot\n", slot, path.c_str(),
+                 why.c_str());
+    // A load that failed partway may have overwritten part of the machine:
+    // boot it again, still as the first session (--record-input, --frames).
+    if (f != LoadFail::State) return;
+    s_.reset();
+    first_session_ = true;
+    if (!start_game(opt_.game, false)) {
+        running_ = false;
+        rc_ = kHostError;
+    }
 }
 
 void App::build_menus() {
@@ -862,7 +918,7 @@ void App::apply_settings(const ui::Settings& before) {
     if (s.card[0] != before.card[0] || s.card[1] != before.card[1]) build_library_model();
     // Every change is saved at once, through a temp file and a rename.
     settings_.save(config_);
-    if (!write_atomic(base_ + "ps2emu.toml", config_.save())) toast("CAN'T WRITE PS2EMU.TOML");
+    if (!write_atomic(data_ + "ps2emu.toml", config_.save())) toast("CAN'T WRITE PS2EMU.TOML");
 }
 
 void App::settings_input(const ui::InputEv& ev) {
@@ -1112,7 +1168,7 @@ void App::library_input(const ui::InputEv& ev) {
 
 void App::game_key(SDL_Scancode k) {
     Machine& m = s_->machine();
-    const std::string base = base_ + s_->stem();
+    const std::string base = data_ + s_->stem();
     if (k == SDL_SCANCODE_ESCAPE) {
         open_paused();
     } else if (k == SDL_SCANCODE_F5) {
@@ -1679,6 +1735,7 @@ int App::run() {
             SDL_Quit();
             return kHostError;
         }
+        if (opt_.slot >= 0) load_start_slot();
     } else {
         SDL_StartTextInput();
     }

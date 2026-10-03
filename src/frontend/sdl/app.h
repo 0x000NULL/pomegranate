@@ -14,6 +14,8 @@ struct AppOptions {
     std::string games_dir;     // Library folder ("" = <exe dir>/roms, else ./roms)
     std::string record_input;  // --record-input (the first session only)
     std::string ui_script;     // --ui-script: scripted events, for gui_smoke
+    std::string data_dir;      // --data: ps2emu.toml, cards/, states/, cache/, screenshots ("" = <exe dir>)
+    int slot = -1;             // --slot: load <data>/states/<stem>.s<N>.state before the first frame
     s64 frames = -1;           // --frames: quit after this many frames of the first game
     s64 scale = 2;             // --scale: initial window size, picture units of 640x480
     bool mute = false;
