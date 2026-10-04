@@ -33,7 +33,10 @@ For launchers
   The Fruit Basket launcher (v1.1.0 and later) shows the Library's cover
   pictures (cache/covers/<serial>.png, or <file name>.png for a disc with
   no serial) and the pictures saved beside your save states
-  (states/<file name>.s<N>.png).
+  (states/<file name>.s<N>.png). It finds a cover by serial only when the
+  serial (e.g. SLUS-20666) is in the disc image's file name; otherwise only
+  the <file name>.png cover can match. ps2emu loads a save only when it is
+  given --slot, so the launcher's Start fresh always boots the game.
 
 Requirements
   A 64-bit x86 CPU. SSE4.1 and AVX-512 are used when the CPU has them. A
