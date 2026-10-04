@@ -30,7 +30,7 @@ mockup in `docs/gui/mockups/` (`ps2emu ui-render <screen> --out F.png`;
 | settings.png | 04-settings.png | 2026-10-01: three groups with tick rows, the controller drawing with its keycaps at the drawing's own positions, file rows, foot; Shape row marked |
 | settings_960.png | 04-settings.png | the minimum window: the form shrinks as one drawing |
 | settings_rebind.png | 04-settings.png | rebinding Circle: its keycap and the sentence in spot |
-| settings_edit.png | (not mocked) | typing a games folder (no file dialog in SDL2), with a game running: the speed note says changes start with the next game |
+| settings_edit.png | (not mocked) | typing a games folder (no file dialog: SDL2 had none, SDL3's is not used yet), with a game running: the speed note says changes start with the next game |
 | cards.png | 05-memory-cards.png | 2026-10-01: both cards with free-space bars, the selected card's saves (chip, icon.sys title lines, folder, size, changed), Copy / Delete |
 | cards_960.png | 05-memory-cards.png | the minimum window: the folder column drops out |
 | cards_running.png | 05-memory-cards.png | a game running: read-only head, no Copy / Delete / New card, a Check result |

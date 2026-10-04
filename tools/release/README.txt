@@ -38,6 +38,8 @@ For launchers
   serial (e.g. SLUS-20666) is in the disc image's file name; otherwise only
   the <file name>.png cover can match. ps2emu loads a save only when it is
   given --slot, so the launcher's Start fresh always boots the game.
+  The launcher lists .chd, .iso and .cue files, as the Library does: a
+  .bin/.cue disc appears once, by its .cue.
 
 Requirements
   A 64-bit x86 CPU. SSE4.1 and AVX-512 are used when the CPU has them. A
