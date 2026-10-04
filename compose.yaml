@@ -22,7 +22,7 @@ services:
     working_dir: /work
     volumes:
       - .:/work
-  # Windows cross build (mingw-w64 + SDL2, DECISIONS #57d): `make win` ->
+  # Windows cross build (mingw-w64 + SDL3, DECISIONS #57d, #107): `make win` ->
   # runs/win/. Its own build volume, so no Linux tree under build/ is ever
   # mixed with mingw objects.
   win:
