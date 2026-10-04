@@ -1,5 +1,5 @@
 // ps2emu command line: info | run | elf | regress | bench | mc | ui-render, plus
-// `play` and `gui` (the SDL2 window; `gui` is also what no arguments opens)
+// `play` and `gui` (the SDL3 window; `gui` is also what no arguments opens)
 // when built with PS2EMU_SDL=ON. Headless by design otherwise.
 #include <cstdio>
 #include <cstring>

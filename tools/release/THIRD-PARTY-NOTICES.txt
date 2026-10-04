@@ -16,6 +16,7 @@ Built into ps2emu (every platform)
 - stb_truetype, stb_image, stb_image_write by Sean Barrett (public domain
   or MIT, at the user's choice; used under the public-domain alternative)
 - SDL_GameControllerDB (zlib)               licenses/SDL_GameControllerDB-LICENSE
+- SDL 3.4.18 (zlib), in the Linux build      see below
 - Fonts, embedded in the program (SIL Open Font License 1.1):
   - Archivo                                 licenses/Archivo-OFL.txt
   - IBM Plex Mono                           licenses/IBMPlexMono-OFL.txt
@@ -23,11 +24,12 @@ Built into ps2emu (every platform)
 
 Shipped beside ps2emu.exe (Windows only)
 ----------------------------------------
-- SDL2.dll, SDL 2.32.10 (zlib)              see below
+- SDL3.dll, SDL 3.4.18 (zlib)               see below
 - libwinpthread-1.dll, mingw-w64 winpthreads (MIT/expat and BSD-3-Clause
   parts)                                    licenses/mingw-w64-copyright.txt
 
-On Linux, SDL2 is not shipped: the system's libSDL2 is used.
+On Linux, SDL3 is linked into ps2emu itself (static); there is no separate
+library file.
 
 
 Zstandard (BSD-3-Clause)
@@ -72,10 +74,10 @@ this software, either in source code form or as a compiled binary, for any
 purpose, commercial or non-commercial, and by any means.
 
 
-SDL2 (zlib)
+SDL3 (zlib)
 -----------
 Simple DirectMedia Layer
-Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
+Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
 
 This software is provided 'as-is', without any express or implied
 warranty.  In no event will the authors be held liable for any damages

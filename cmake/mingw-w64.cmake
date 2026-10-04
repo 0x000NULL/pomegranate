@@ -1,7 +1,7 @@
 # Cross toolchain for the Windows ps2emu.exe (docker/win.Dockerfile). The
 # posix thread model matches the Linux libstdc++ build; libgcc and libstdc++
 # are linked statically, so the only runtime DLLs next to the exe are
-# SDL2.dll and libwinpthread-1.dll (copied by `make win`).
+# SDL3.dll and libwinpthread-1.dll (copied by `make win`).
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 
@@ -10,8 +10,8 @@ set(CMAKE_C_COMPILER ${PS2EMU_MINGW_TRIPLE}-gcc-posix)
 set(CMAKE_CXX_COMPILER ${PS2EMU_MINGW_TRIPLE}-g++-posix)
 set(CMAKE_RC_COMPILER ${PS2EMU_MINGW_TRIPLE}-windres)
 
-# SDL2's mingw development release is unpacked to /opt/sdl2 in the image.
-set(CMAKE_FIND_ROOT_PATH /usr/${PS2EMU_MINGW_TRIPLE} /opt/sdl2)
+# SDL3's mingw development release is unpacked to /opt/sdl3 in the image.
+set(CMAKE_FIND_ROOT_PATH /usr/${PS2EMU_MINGW_TRIPLE} /opt/sdl3)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)

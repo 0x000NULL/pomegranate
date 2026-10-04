@@ -13,7 +13,7 @@ int cmd_mc(int argc, char** argv);
 /// One GUI screen with sample models as a PNG (M11, src/ui).
 int cmd_ui_render(int argc, char** argv);
 #ifdef PS2EMU_HAVE_SDL
-/// SDL2 window (src/frontend/sdl/play.cpp); PS2EMU_SDL=ON builds only.
+/// SDL3 window (src/frontend/sdl/play.cpp); PS2EMU_SDL=ON builds only.
 int cmd_play(int argc, char** argv);
 /// The GUI's Library (M11); also `ps2emu` with no arguments.
 int cmd_gui(int argc, char** argv);

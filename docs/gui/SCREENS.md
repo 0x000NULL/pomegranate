@@ -8,8 +8,8 @@ console's North-American convention (✕ confirm, ○ back), which `pad_map.cpp`
 Built in M11 (2026-10-01; DECISIONS #94, #95; code in `src/ui/screens/` and
 `src/frontend/sdl/app.cpp`). The G0 questions below were settled: a dropped image plays where
 it is, not copied; Guide or SELECT+START held 1 s opens Paused; one `<card>.bak` is kept before
-every state load. Where the build differs from this page: paths are typed in Settings (SDL2 has no
-folder dialog) or dropped on the window; Check card is F5 and New card F9 on 05; Bench shows no hot
+every state load. Where the build differs from this page: paths are typed in Settings (SDL2 had no
+folder dialog; SDL3's is not used yet) or dropped on the window; Check card is F5 and New card F9 on 05; Bench shows no hot
 spots (`bench --pc-sample` does, on Linux); SELECT is Delete on a pad in the menus.
 
 Flow: `ps2emu` (no arguments) → **01 Library** → play → Esc / Guide → **02 Paused** → **03 Save

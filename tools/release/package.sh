@@ -1,8 +1,8 @@
 #!/bin/sh
 # Release archives (DECISIONS #99), run in the build container from /work:
 #   sh tools/release/package.sh <version> <linux ps2emu> <windows dir>
-# <linux ps2emu> is a `make gui` binary (SDL window; system libSDL2), <windows
-# dir> what `make win` left in runs/win (ps2emu.exe, SDL2.dll,
+# <linux ps2emu> is a `make gui` binary (SDL3 linked in statically), <windows
+# dir> what `make win` left in runs/win (ps2emu.exe, SDL3.dll,
 # libwinpthread-1.dll; nothing else is taken from it). Writes
 # runs/release/dist/ps2emu-<v>-{windows-x64.zip,linux-x64.tar.gz} and SHA256SUMS.
 set -eu
@@ -34,7 +34,7 @@ tar -C "$OUT" --owner=0 --group=0 -czf "$L.tar.gz" "ps2emu-$V-linux-x64"
 W=$OUT/ps2emu-$V-windows-x64
 stage "$W" "Windows x64"
 cp tools/release/mingw-w64-copyright.txt "$W/licenses/mingw-w64-copyright.txt"
-cp "$WIN/ps2emu.exe" "$WIN/SDL2.dll" "$WIN/libwinpthread-1.dll" "$W/"
+cp "$WIN/ps2emu.exe" "$WIN/SDL3.dll" "$WIN/libwinpthread-1.dll" "$W/"
 python3 - "$OUT" "ps2emu-$V-windows-x64" <<'EOF'
 import os, sys, zipfile
 out, name = sys.argv[1], sys.argv[2]

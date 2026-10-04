@@ -19,7 +19,7 @@
     },
     {
       "name": "check",
-      "displayName": "Check (clang -O1 ASan/UBSan, asserts on; with the SDL2 window for gui_smoke)",
+      "displayName": "Check (clang -O1 ASan/UBSan, asserts on; with the SDL3 window for gui_smoke)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/check",
       "cacheVariables": {
@@ -54,7 +54,7 @@
     },
     {
       "name": "gui",
-      "displayName": "Linux window (gcc -O3, SDL2; M11)",
+      "displayName": "Linux window (gcc -O3, SDL3; M11)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/gui",
       "cacheVariables": {
@@ -70,7 +70,7 @@
     },
     {
       "name": "win",
-      "displayName": "Windows x64 (mingw-w64 cross, -O3 + LTO, SDL2 window)",
+      "displayName": "Windows x64 (mingw-w64 cross, -O3 + LTO, SDL3 window)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/win",
       "toolchainFile": "${sourceDir}/cmake/mingw-w64.cmake",

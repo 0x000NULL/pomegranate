@@ -2,9 +2,10 @@ ps2emu @VERSION@ (@PLATFORM@)
 A clean-room PlayStation 2 emulator. No BIOS is needed.
 
 Start
-  Windows: run ps2emu.exe (keep SDL2.dll and libwinpthread-1.dll beside it).
-  Linux:   ./ps2emu   (needs the system SDL2: libsdl2-2.0-0 on Debian or
-           Ubuntu, sdl2 on Arch/Fedora; built on Ubuntu 24.04, glibc 2.39).
+  Windows: run ps2emu.exe (keep SDL3.dll and libwinpthread-1.dll beside it).
+  Linux:   ./ps2emu   (SDL3 is built in; the window uses the desktop's X11 or
+           Wayland and PipeWire, PulseAudio or ALSA libraries; built on
+           Ubuntu 24.04, glibc 2.39).
 
   With no arguments ps2emu opens the Library. Set your games folder once in
   Settings (F2), or drop the folder on the window. Games are .chd, .iso or

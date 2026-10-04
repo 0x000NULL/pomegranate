@@ -1,5 +1,5 @@
 // `ps2emu play <image>` and `ps2emu gui` (M6, DECISIONS #57d; M11 #94): the
-// SDL2 window. Built only with PS2EMU_SDL=ON (the `win` and `check`
+// SDL3 window. Built only with PS2EMU_SDL=ON (the `win` and `check`
 // presets); the headless release build stays the gate.
 //
 //   ps2emu [gui] [--data DIR] [--fullscreen] [--exit-on-quit] [--games DIR] [--ui-script F]

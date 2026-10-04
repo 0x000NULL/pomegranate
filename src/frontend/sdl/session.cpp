@@ -18,15 +18,15 @@ constexpr u32 kBytesPerAudioFrame = 4;  // s16 L + s16 R
 
 void SdlAudio::push(const s16* lr, u32 frames) {
     if (tee) tee->push(lr, frames);
-    if (dev && !silent) {
+    if (stream && !silent) {
         if (volume >= 100) {
-            SDL_QueueAudio(dev, lr, frames * kBytesPerAudioFrame);
+            SDL_PutAudioStreamData(stream, lr, int(frames * kBytesPerAudioFrame));
         } else {
             // The Settings volume: a gain on the host's copy only, saturating.
             scaled_.resize(size_t(frames) * 2);
             for (size_t i = 0; i < scaled_.size(); ++i)
                 scaled_[i] = s16(std::clamp(int(lr[i]) * volume / 100, -32768, 32767));
-            SDL_QueueAudio(dev, scaled_.data(), frames * kBytesPerAudioFrame);
+            SDL_PutAudioStreamData(stream, scaled_.data(), int(frames * kBytesPerAudioFrame));
         }
     }
     pushed += frames;
@@ -39,7 +39,7 @@ Session::~Session() {
     wav_.close();
 }
 
-bool Session::start(const SessionConfig& cfg, SDL_AudioDeviceID audio_dev, std::string* err) {
+bool Session::start(const SessionConfig& cfg, SDL_AudioStream* audio, std::string* err) {
     cfg_ = cfg;
     if (!cfg.input.empty()) {
         std::vector<u8> text;
@@ -95,7 +95,7 @@ bool Session::start(const SessionConfig& cfg, SDL_AudioDeviceID audio_dev, std::
         }
         audio_.tee = &wav_;
     }
-    audio_.dev = audio_dev;
+    audio_.stream = audio;
     m_->set_audio_sink(&audio_);
     return true;
 }

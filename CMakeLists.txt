@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(ps2emu VERSION 0.4.0 LANGUAGES C CXX)
+project(ps2emu VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,15 +9,18 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Executables land at the build root (build/<preset>/ps2emu, ps2emu_tests).
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
-option(PS2EMU_SDL "Build the optional SDL2 windowed frontend" OFF)
+option(PS2EMU_SDL "Build the optional SDL3 windowed frontend" OFF)
 option(PS2EMU_CHD "Build CHD image support (vendored libchdr)" ON)
 
 include(cmake/strict.cmake)
 
-# The SDL2 window (`ps2emu play`, src/frontend/sdl) is only built with
-# PS2EMU_SDL=ON - the `win` preset; the headless Linux presets stay the gate.
+# The SDL3 window (`ps2emu play`, src/frontend/sdl; DECISIONS #107) is only
+# built with PS2EMU_SDL=ON - the `win`, `gui` and `check` presets; the
+# headless release build stays the gate. SDL3::SDL3 is SDL's shared library
+# where there is one (Windows: SDL3.dll) and else its static one (the Linux
+# images build SDL3 from source, static only).
 if(PS2EMU_SDL)
-  find_package(SDL2 2.26 REQUIRED CONFIG)
+  find_package(SDL3 3.4 REQUIRED CONFIG)
 endif()
 
 add_subdirectory(third_party)

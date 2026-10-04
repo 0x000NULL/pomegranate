@@ -5,25 +5,25 @@ namespace ps2::sdl {
 namespace {
 
 struct PadButton {
-    SDL_GameControllerButton b;
+    SDL_GamepadButton b;
     const char* button;
 };
 
 constexpr PadButton kPadButtons[] = {
-    {SDL_CONTROLLER_BUTTON_A, "cross"},
-    {SDL_CONTROLLER_BUTTON_B, "circle"},
-    {SDL_CONTROLLER_BUTTON_X, "square"},
-    {SDL_CONTROLLER_BUTTON_Y, "triangle"},
-    {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, "l1"},
-    {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, "r1"},
-    {SDL_CONTROLLER_BUTTON_BACK, "select"},
-    {SDL_CONTROLLER_BUTTON_START, "start"},
-    {SDL_CONTROLLER_BUTTON_LEFTSTICK, "l3"},
-    {SDL_CONTROLLER_BUTTON_RIGHTSTICK, "r3"},
-    {SDL_CONTROLLER_BUTTON_DPAD_UP, "up"},
-    {SDL_CONTROLLER_BUTTON_DPAD_DOWN, "down"},
-    {SDL_CONTROLLER_BUTTON_DPAD_LEFT, "left"},
-    {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, "right"},
+    {SDL_GAMEPAD_BUTTON_SOUTH, "cross"},
+    {SDL_GAMEPAD_BUTTON_EAST, "circle"},
+    {SDL_GAMEPAD_BUTTON_WEST, "square"},
+    {SDL_GAMEPAD_BUTTON_NORTH, "triangle"},
+    {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, "l1"},
+    {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, "r1"},
+    {SDL_GAMEPAD_BUTTON_BACK, "select"},
+    {SDL_GAMEPAD_BUTTON_START, "start"},
+    {SDL_GAMEPAD_BUTTON_LEFT_STICK, "l3"},
+    {SDL_GAMEPAD_BUTTON_RIGHT_STICK, "r3"},
+    {SDL_GAMEPAD_BUTTON_DPAD_UP, "up"},
+    {SDL_GAMEPAD_BUTTON_DPAD_DOWN, "down"},
+    {SDL_GAMEPAD_BUTTON_DPAD_LEFT, "left"},
+    {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, "right"},
 };
 
 constexpr Sint16 kStickDeadZone = 8000;
@@ -33,10 +33,10 @@ void press(input::PadState& st, const char* name) {
     st.buttons = static_cast<u16>(st.buttons & ~input::InputScript::button_bit(name));
 }
 
-bool down(const Uint8* keys, SDL_Scancode s) { return s != SDL_SCANCODE_UNKNOWN && keys[s] != 0; }
+bool down(const bool* keys, SDL_Scancode s) { return s != SDL_SCANCODE_UNKNOWN && keys[s]; }
 
 /// Keyboard stick: -1/0/+1 per axis -> 0x00 / 0x80 / 0xFF.
-u8 key_axis(const Uint8* keys, SDL_Scancode neg, SDL_Scancode pos) {
+u8 key_axis(const bool* keys, SDL_Scancode neg, SDL_Scancode pos) {
     const bool n = down(keys, neg), p = down(keys, pos);
     if (n == p) return 0x80;
     return n ? 0x00 : 0xFF;
@@ -44,8 +44,8 @@ u8 key_axis(const Uint8* keys, SDL_Scancode neg, SDL_Scancode pos) {
 
 /// SDL axis (-32768..32767, up/left negative) -> DS2 byte (0 up/left, 0xFF
 /// down/right); false inside the dead zone.
-bool pad_axis(SDL_GameController* pad, SDL_GameControllerAxis a, u8& out) {
-    const Sint16 v = SDL_GameControllerGetAxis(pad, a);
+bool pad_axis(SDL_Gamepad* pad, SDL_GamepadAxis a, u8& out) {
+    const Sint16 v = SDL_GetGamepadAxis(pad, a);
     if (v > -kStickDeadZone && v < kStickDeadZone) return false;
     out = static_cast<u8>((static_cast<int>(v) + 32768) >> 8);
     return true;
@@ -59,7 +59,7 @@ ResolvedKeys ResolvedKeys::from(const ui::KeyMap& m) {
     return r;
 }
 
-input::PadState poll_pad(const Uint8* keys, SDL_GameController* pad, const ResolvedKeys& map) {
+input::PadState poll_pad(const bool* keys, SDL_Gamepad* pad, const ResolvedKeys& map) {
     using ui::Control;
     input::PadState st;
     auto sc = [&](Control c) { return map.sc[size_t(c)]; };
@@ -72,13 +72,13 @@ input::PadState poll_pad(const Uint8* keys, SDL_GameController* pad, const Resol
     st.ry = key_axis(keys, sc(Control::RUp), sc(Control::RDown));
     if (pad) {
         for (const PadButton& b : kPadButtons)
-            if (SDL_GameControllerGetButton(pad, b.b)) press(st, b.button);
-        if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >= kTriggerPressed) press(st, "l2");
-        if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >= kTriggerPressed) press(st, "r2");
-        pad_axis(pad, SDL_CONTROLLER_AXIS_LEFTX, st.lx);
-        pad_axis(pad, SDL_CONTROLLER_AXIS_LEFTY, st.ly);
-        pad_axis(pad, SDL_CONTROLLER_AXIS_RIGHTX, st.rx);
-        pad_axis(pad, SDL_CONTROLLER_AXIS_RIGHTY, st.ry);
+            if (SDL_GetGamepadButton(pad, b.b)) press(st, b.button);
+        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) >= kTriggerPressed) press(st, "l2");
+        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) >= kTriggerPressed) press(st, "r2");
+        pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTX, st.lx);
+        pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTY, st.ly);
+        pad_axis(pad, SDL_GAMEPAD_AXIS_RIGHTX, st.rx);
+        pad_axis(pad, SDL_GAMEPAD_AXIS_RIGHTY, st.ry);
     }
     st.derive_pressure();
     return st;

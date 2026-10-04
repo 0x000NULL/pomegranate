@@ -17,9 +17,9 @@
 #   make bench    Disgaea 3D-scene / boot speed benchmark (M7)
 #   make mips     rebuild tests/mips/bin/* in the ps2dev container
 #   make image    (re)build the ps2emu-build docker image
-#   make win      Windows ps2emu.exe (mingw-w64 + SDL2 window) in the `win`
-#                 container -> runs/win/ (exe + SDL2.dll + libwinpthread-1.dll)
-#   make gui      the Linux window (SDL2, `gui` preset) -> build/gui/ps2emu (M11)
+#   make win      Windows ps2emu.exe (mingw-w64 + SDL3 window) in the `win`
+#                 container -> runs/win/ (exe + SDL3.dll + libwinpthread-1.dll)
+#   make gui      the Linux window (SDL3, static; `gui` preset) -> build/gui/ps2emu (M11)
 
 .PHONY: all configure build check test info run run1 run2 regress sweep ledger bench mips image clean shell win gui
 
@@ -128,7 +128,8 @@ win:
 	cmake --preset win -B $(WIN)
 	ninja -C $(WIN) ps2emu
 	mkdir -p runs/win
-	cp $(WIN)/ps2emu.exe /opt/sdl2/bin/SDL2.dll runs/win/
+	cp $(WIN)/ps2emu.exe /opt/sdl3/bin/SDL3.dll runs/win/
+	rm -f runs/win/SDL2.dll
 	cp "$$(x86_64-w64-mingw32-g++-posix -print-file-name=libwinpthread-1.dll)" runs/win/ 2>/dev/null || \
 	  cp $(MINGW_SYSROOT)/lib/libwinpthread-1.dll runs/win/
 	x86_64-w64-mingw32-objdump -p runs/win/ps2emu.exe | grep "DLL Name"

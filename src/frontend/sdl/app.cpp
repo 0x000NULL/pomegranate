@@ -1,6 +1,7 @@
 #include "app.h"
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 
 #include <algorithm>
 #include <array>
@@ -10,6 +11,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <deque>
 #include <filesystem>
@@ -57,7 +59,7 @@ constexpr u16 kDeviceSamples = 512;  // the device's own buffer: 10.7 ms at 48 k
 
 /// The Settings delay (40 / 80 / 120 ms) is the whole way from the SPU2 to
 /// the speaker: the device buffer, one emulated frame of samples arriving at
-/// once, and what may wait in SDL's queue. The queue gets what is left, at
+/// once, and what may wait in the SDL audio stream. The stream gets what is left, at
 /// least 16 ms so a slow frame does not empty it (M11's target: <= 80 ms).
 u32 queue_ms(int delay_ms, bool pal) {
     const int device = int(kDeviceSamples * 1000 / kAudioRate);
@@ -65,14 +67,11 @@ u32 queue_ms(int delay_ms, bool pal) {
     return u32(std::max(16, delay_ms - device - frame));
 }
 constexpr u64 kCoverAfterFrames = 1800;  // SCREENS.md: a quit capture becomes the cover after this much play
-constexpr Uint32 kToastMs = 2000;
+constexpr Uint64 kToastMs = 2000;
 
 std::string exe_dir() {
-    char* p = SDL_GetBasePath();
-    if (!p) return {};
-    std::string s = p;
-    SDL_free(p);
-    return s;
+    const char* p = SDL_GetBasePath();  // owned by SDL
+    return p ? std::string(p) : std::string();
 }
 
 bool read_text(const std::string& path, std::string& out) {
@@ -128,7 +127,7 @@ struct Video {
         ren = nullptr;
         win = nullptr;
     }
-    void output(int& w, int& h) const { SDL_GetRendererOutputSize(ren, &w, &h); }
+    void output(int& w, int& h) const { SDL_GetRenderOutputSize(ren, &w, &h); }
     /// Pixels per design px: the backing-store ratio (macOS, Wayland) times
     /// the display's DPI scale where the window is DPI-aware (Windows).
     float scale() const {
@@ -155,7 +154,10 @@ struct Video {
             if (ui) SDL_DestroyTexture(ui);
             ui = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, c.width(), c.height());
             uw = c.width(), uh = c.height();
-            if (ui) SDL_SetTextureBlendMode(ui, SDL_BLENDMODE_BLEND);
+            if (ui) {
+                SDL_SetTextureBlendMode(ui, SDL_BLENDMODE_BLEND);
+                SDL_SetTextureScaleMode(ui, SDL_SCALEMODE_LINEAR);
+            }
         }
         if (ui) SDL_UpdateTexture(ui, nullptr, c.pixels().data(), c.width() * 4);
     }
@@ -166,7 +168,7 @@ struct Video {
 std::optional<ui::InputEv> key_event(const SDL_KeyboardEvent& k) {
     using ui::Act;
     Act a = Act::None;
-    switch (k.keysym.scancode) {
+    switch (k.scancode) {
     case SDL_SCANCODE_UP: a = Act::Up; break;
     case SDL_SCANCODE_DOWN: a = Act::Down; break;
     case SDL_SCANCODE_LEFT: a = Act::Left; break;
@@ -193,23 +195,23 @@ std::optional<ui::InputEv> key_event(const SDL_KeyboardEvent& k) {
     return ui::InputEv{a, ui::Device::Key, {}};
 }
 
-std::optional<ui::InputEv> pad_event(const SDL_ControllerButtonEvent& b) {
+std::optional<ui::InputEv> pad_event(const SDL_GamepadButtonEvent& b) {
     using ui::Act;
     Act a = Act::None;
-    switch (SDL_GameControllerButton(b.button)) {
-    case SDL_CONTROLLER_BUTTON_DPAD_UP: a = Act::Up; break;
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: a = Act::Down; break;
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: a = Act::Left; break;
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: a = Act::Right; break;
-    case SDL_CONTROLLER_BUTTON_A: a = Act::Confirm; break;  // cross
-    case SDL_CONTROLLER_BUTTON_B: a = Act::Back; break;     // circle
-    case SDL_CONTROLLER_BUTTON_X: a = Act::Square; break;
-    case SDL_CONTROLLER_BUTTON_Y: a = Act::Tab; break;  // triangle
-    case SDL_CONTROLLER_BUTTON_START: a = Act::Start; break;
-    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: a = Act::L1; break;
-    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: a = Act::R1; break;
-    case SDL_CONTROLLER_BUTTON_GUIDE: a = Act::Back; break;
-    case SDL_CONTROLLER_BUTTON_BACK: a = Act::Delete; break;  // SELECT
+    switch (SDL_GamepadButton(b.button)) {
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: a = Act::Up; break;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: a = Act::Down; break;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: a = Act::Left; break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: a = Act::Right; break;
+    case SDL_GAMEPAD_BUTTON_SOUTH: a = Act::Confirm; break;  // cross
+    case SDL_GAMEPAD_BUTTON_EAST: a = Act::Back; break;     // circle
+    case SDL_GAMEPAD_BUTTON_WEST: a = Act::Square; break;
+    case SDL_GAMEPAD_BUTTON_NORTH: a = Act::Tab; break;  // triangle
+    case SDL_GAMEPAD_BUTTON_START: a = Act::Start; break;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: a = Act::L1; break;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: a = Act::R1; break;
+    case SDL_GAMEPAD_BUTTON_GUIDE: a = Act::Back; break;
+    case SDL_GAMEPAD_BUTTON_BACK: a = Act::Delete; break;  // SELECT
     default: return std::nullopt;
     }
     return ui::InputEv{a, ui::Device::Pad, {}};
@@ -230,6 +232,7 @@ struct UiScript {
     size_t pc = 0;
     int waiting = 0;
     bool failed = false;
+    std::string pushed_text;  // the pushed text event's characters
 
     bool load(const std::string& path, std::string* err) {
         std::string text;
@@ -291,8 +294,8 @@ public:
 private:
     AppOptions opt_;
     Video v_;
-    SDL_AudioDeviceID audio_ = 0;
-    SDL_GameController* pad_ = nullptr;
+    SDL_AudioStream* audio_ = nullptr;  // bound to the default playback device
+    SDL_Gamepad* pad_ = nullptr;
     Screen screen_ = Screen::Library;
     bool running_ = true, dirty_ = true;
     int rc_ = kOk;
@@ -316,7 +319,7 @@ private:
     unsigned speed_pct_ = 0;
     struct Toast {
         std::string text;
-        Uint32 until = 0;
+        Uint64 until = 0;
     };
     std::deque<Toast> toasts_;
 
@@ -330,7 +333,7 @@ private:
     ui::PausedState paused_state_;
     ui::StatesModel states_;
     ui::StatesState states_state_;
-    Uint32 hold_since_ = 0;  // SELECT+START held since (0 = not held)
+    Uint64 hold_since_ = 0;  // SELECT+START held since (0 = not held)
 
     // Settings (G4): ps2emu.toml in the data folder
     ui::Config config_;
@@ -355,7 +358,7 @@ private:
     Sampler sampler_;
     ui::BenchModel bench_;
     bool bench_paused_ = false, bench_step_ = false;
-    Uint32 bench_drawn_ = 0;
+    Uint64 bench_drawn_ = 0;
     std::deque<ui::BenchFrame> bench_frames_;
     u64 bench_jit0_ = 0, bench_jit_frame_ = 0;
 
@@ -413,19 +416,20 @@ private:
 };
 
 bool App::init() {
+    // SDL3 is per-monitor DPI aware on Windows and filters textures linearly
+    // by default (SDL2 needed hints for both, DECISIONS #107).
     SDL_SetMainReady();
-    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(kDeviceSamples).c_str());
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
         std::fprintf(stderr, "ps2emu: SDL_Init: %s\n", SDL_GetError());
         return false;
     }
 #if defined(_WIN32)
     // DPI-aware on Windows: window sizes are pixels, so the interface scales
-    // by the display's DPI itself (96 = 100 %), in quarter steps.
-    float ddpi = 0;
-    if (SDL_GetDisplayDPI(0, &ddpi, nullptr, nullptr) == 0 && ddpi > 0)
-        v_.dpi = std::clamp(std::round(ddpi / 96.0f * 4) / 4, 1.0f, 3.0f);
+    // by the display's DPI itself (96 = 100 %; SDL3 gives it as the content
+    // scale), in quarter steps.
+    const float content = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+    if (content > 0) v_.dpi = std::clamp(std::round(content * 4) / 4, 1.0f, 3.0f);
 #endif
     base_ = exe_dir();
     data_ = base_;
@@ -449,34 +453,34 @@ bool App::init() {
     keys_ = ResolvedKeys::from(settings_.keys);
     // SDL_GameControllerDB (Phase 2 dependency) on top of SDL's own mappings.
     const ui::Blob db = ui::asset("gamecontrollerdb.txt");
-    if (db.data) SDL_GameControllerAddMappingsFromRW(SDL_RWFromConstMem(db.data, int(db.size)), 1);
+    if (db.data) SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(db.data, db.size), true);
     const bool in_game = !opt_.game.image.empty() || !opt_.game.boot_elf.empty();
     const int ww = in_game ? int(640 * opt_.scale) : int(1280 * v_.dpi);
     const int wh = in_game ? int(480 * opt_.scale) : int(800 * v_.dpi);
-    v_.win = SDL_CreateWindow("ps2emu", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ww, wh,
-                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                                  (settings_.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
+    // Centred by default; full screen with no mode set is the desktop's.
+    v_.win = SDL_CreateWindow("ps2emu", ww, wh,
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                  (settings_.fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
     if (v_.win) {
         SDL_SetWindowMinimumSize(v_.win, int(960 * v_.dpi), int(640 * v_.dpi) / (in_game ? 2 : 1));
-        v_.ren = SDL_CreateRenderer(v_.win, -1, SDL_RENDERER_ACCELERATED);
-        if (!v_.ren) v_.ren = SDL_CreateRenderer(v_.win, -1, SDL_RENDERER_SOFTWARE);
-        if (v_.ren) SDL_RenderSetVSync(v_.ren, settings_.vsync ? 1 : 0);
+        v_.ren = SDL_CreateRenderer(v_.win, nullptr);
+        if (!v_.ren) v_.ren = SDL_CreateRenderer(v_.win, SDL_SOFTWARE_RENDERER);
+        if (v_.ren) SDL_SetRenderVSync(v_.ren, settings_.vsync ? 1 : 0);
     }
     if (!v_.win || !v_.ren) {
         std::fprintf(stderr, "ps2emu: cannot create the window: %s\n", SDL_GetError());
         return false;
     }
     if (!opt_.mute) {
-        SDL_AudioSpec want{}, have{};
-        want.freq = int(kAudioRate);
-        want.format = AUDIO_S16SYS;
-        want.channels = 2;
-        want.samples = kDeviceSamples;
-        audio_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+        // A stream on the default device: SDL converts to the device's own
+        // format; what waits in the stream is SDL2's queue (the device buffer
+        // is kDeviceSamples, by the hint above).
+        const SDL_AudioSpec want{SDL_AUDIO_S16, 2, int(kAudioRate)};
+        audio_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, nullptr, nullptr);
         if (!audio_)
             std::fprintf(stderr, "ps2emu: no audio device (%s); pacing by the timer\n", SDL_GetError());
         else
-            SDL_PauseAudioDevice(audio_, 0);
+            SDL_ResumeAudioStreamDevice(audio_);
     }
     std::error_code ec;
     games_dir_ = opt_.games_dir.empty() ? settings_.games_dir : opt_.games_dir;
@@ -604,8 +608,8 @@ bool App::start_game(SessionConfig cfg, bool from_library) {
     first_session_ = false;
     lib_.notice.clear();
     screen_ = Screen::Game;
-    SDL_StopTextInput();
-    if (audio_) SDL_ClearQueuedAudio(audio_);
+    SDL_StopTextInput(v_.win);
+    if (audio_) SDL_ClearAudioStream(audio_);
     ran_ = 0;
     deadline_ = speed_t0_ = SDL_GetPerformanceCounter();
     speed_frames_ = 0;
@@ -646,11 +650,11 @@ void App::end_game() {
     if (s_->halted() && (s_->last().reason == StopReason::Fatal || s_->last().reason == StopReason::Trampoline))
         rc_ = kFatal;
     s_.reset();
-    if (audio_) SDL_ClearQueuedAudio(audio_);
+    if (audio_) SDL_ClearAudioStream(audio_);
     toasts_.clear();
     screen_ = Screen::Library;
     SDL_SetWindowTitle(v_.win, "ps2emu");
-    SDL_StartTextInput();
+    SDL_StartTextInput(v_.win);
     scan();
 }
 
@@ -826,7 +830,7 @@ void App::build_menus() {
 void App::open_paused() {
     paused_frame_ = to_image(s_->machine().last_frame());  // a copy; the core's frame is never touched
     s_->mute(true);
-    if (audio_) SDL_ClearQueuedAudio(audio_);
+    if (audio_) SDL_ClearAudioStream(audio_);
     refresh_slots();
     paused_state_ = {};
     paused_state_.slot = cur_slot_ >= 0 ? cur_slot_ : std::max(0, ui::newest_slot(slots_));
@@ -838,7 +842,7 @@ void App::open_paused() {
 
 void App::resume_game() {
     s_->mute(false);
-    if (audio_) SDL_ClearQueuedAudio(audio_);
+    if (audio_) SDL_ClearAudioStream(audio_);
     deadline_ = speed_t0_ = SDL_GetPerformanceCounter();
     speed_frames_ = 0;
     screen_ = Screen::Game;
@@ -854,7 +858,7 @@ void App::reset_game() {
         std::fprintf(stderr, "ps2emu: reset: %s\n", err.c_str());
         lib_.notice = "Reset failed: " + err;
         screen_ = Screen::Library;
-        SDL_StartTextInput();
+        SDL_StartTextInput(v_.win);
         scan();
         return;
     }
@@ -907,15 +911,15 @@ void App::open_settings() {
     settings_from_ = screen_;
     settings_state_ = {};
     screen_ = Screen::Settings;
-    SDL_StartTextInput();
+    SDL_StartTextInput(v_.win);
     dirty_ = true;
 }
 
 void App::apply_settings(const ui::Settings& before) {
     const ui::Settings& s = settings_;
     if (s.fullscreen != before.fullscreen)
-        SDL_SetWindowFullscreen(v_.win, s.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-    if (s.vsync != before.vsync) SDL_RenderSetVSync(v_.ren, s.vsync ? 1 : 0);
+        SDL_SetWindowFullscreen(v_.win, s.fullscreen);
+    if (s.vsync != before.vsync) SDL_SetRenderVSync(v_.ren, s.vsync ? 1 : 0);
     if (!(s.keys.keys == before.keys.keys)) keys_ = ResolvedKeys::from(s.keys);
     if (s_) s_->set_volume(s.volume);
     if (s.games_dir != before.games_dir && opt_.games_dir.empty()) {
@@ -944,7 +948,7 @@ void App::settings_input(const ui::InputEv& ev) {
         break;
     case ui::SettingsCmd::Back:
         screen_ = settings_from_;
-        if (screen_ != Screen::Library) SDL_StopTextInput();
+        if (screen_ != Screen::Library) SDL_StopTextInput(v_.win);
         break;
     case ui::SettingsCmd::None: break;
     }
@@ -958,7 +962,7 @@ void App::open_cards() {
     cards_.notice.clear();
     build_cards();
     screen_ = Screen::Cards;
-    SDL_StartTextInput();
+    SDL_StartTextInput(v_.win);
     dirty_ = true;
 }
 
@@ -1011,7 +1015,7 @@ void App::cards_input(const ui::InputEv& ev) {
     switch (c.kind) {
     case K::Back:
         screen_ = cards_from_;
-        if (screen_ != Screen::Library) SDL_StopTextInput();
+        if (screen_ != Screen::Library) SDL_StopTextInput(v_.win);
         if (screen_ == Screen::Library) build_library_model();
         return;
     case K::Check: {
@@ -1127,7 +1131,7 @@ void App::frame_menu() {
     }
     v_.upload_ui(canvas_);
     SDL_RenderClear(v_.ren);
-    SDL_RenderCopy(v_.ren, v_.ui, nullptr, nullptr);
+    SDL_RenderTexture(v_.ren, v_.ui, nullptr, nullptr);
     SDL_RenderPresent(v_.ren);
 }
 
@@ -1217,27 +1221,23 @@ void App::game_key(SDL_Scancode k) {
 
 void App::handle(const SDL_Event& e) {
     switch (e.type) {
-    case SDL_QUIT:
+    case SDL_EVENT_QUIT:
         running_ = false;
         return;
-    case SDL_WINDOWEVENT:
-        dirty_ = true;
-        return;
-    case SDL_CONTROLLERDEVICEADDED:
+    case SDL_EVENT_GAMEPAD_ADDED:
         if (!pad_) {
-            pad_ = SDL_GameControllerOpen(e.cdevice.which);
+            pad_ = SDL_OpenGamepad(e.gdevice.which);
             if (pad_ && screen_ == Screen::Game) toast("CONTROLLER CONNECTED");
         }
         return;
-    case SDL_CONTROLLERDEVICEREMOVED:
-        if (pad_ && e.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad_))) {
-            SDL_GameControllerClose(pad_);
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        if (pad_ && e.gdevice.which == SDL_GetGamepadID(pad_)) {
+            SDL_CloseGamepad(pad_);
             pad_ = nullptr;
         }
         return;
-    case SDL_DROPFILE: {
-        const std::string path = e.drop.file ? e.drop.file : "";
-        SDL_free(e.drop.file);
+    case SDL_EVENT_DROP_FILE: {
+        const std::string path = e.drop.data ? e.drop.data : "";  // owned by SDL
         std::error_code ec;
         if (fs::is_directory(path, ec)) {
             if (screen_ == Screen::Game) end_game();
@@ -1254,11 +1254,15 @@ void App::handle(const SDL_Event& e) {
         return;
     }
     default:
+        if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST) {
+            dirty_ = true;
+            return;
+        }
         break;
     }
     // Alt+Enter: full screen, on every screen (saved like any setting).
-    if (e.type == SDL_KEYDOWN && !e.key.repeat && (e.key.keysym.mod & KMOD_ALT) &&
-        (e.key.keysym.scancode == SDL_SCANCODE_RETURN || e.key.keysym.scancode == SDL_SCANCODE_KP_ENTER)) {
+    if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && (e.key.mod & SDL_KMOD_ALT) &&
+        (e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER)) {
         const ui::Settings before = settings_;
         settings_.fullscreen = !settings_.fullscreen;
         apply_settings(before);
@@ -1267,56 +1271,56 @@ void App::handle(const SDL_Event& e) {
     }
     if (screen_ == Screen::Bench) {
         std::optional<ui::InputEv> ev;
-        if (e.type == SDL_KEYDOWN && !e.key.repeat) ev = key_event(e.key);
-        else if (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE)
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) ev = key_event(e.key);
+        else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)
             ev = ui::InputEv{ui::Act::Back, ui::Device::Pad, {}};
         if (ev) bench_input(*ev);
         return;
     }
     if (screen_ == Screen::Cards) {
-        if (e.type == SDL_KEYDOWN) {
+        if (e.type == SDL_EVENT_KEY_DOWN) {
             if (auto ev = key_event(e.key)) cards_input(*ev);
-        } else if (e.type == SDL_TEXTINPUT && cards_state_.naming) {
+        } else if (e.type == SDL_EVENT_TEXT_INPUT && cards_state_.naming) {
             cards_input({ui::Act::Text, ui::Device::Key, e.text.text});
-        } else if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-            if (auto ev = pad_event(e.cbutton)) cards_input(*ev);
+        } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            if (auto ev = pad_event(e.gbutton)) cards_input(*ev);
         }
         return;
     }
     if (screen_ == Screen::Settings) {
-        if (settings_state_.rebinding && e.type == SDL_KEYDOWN && !e.key.repeat) {
+        if (settings_state_.rebinding && e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
             // The next key is the new binding; Esc keeps the old one.
-            if (e.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
+            if (e.key.scancode == SDL_SCANCODE_ESCAPE)
                 settings_input({ui::Act::Back, ui::Device::Key, {}});
             else
-                settings_input({ui::Act::Text, ui::Device::Key, SDL_GetScancodeName(e.key.keysym.scancode)});
-        } else if (e.type == SDL_KEYDOWN) {
+                settings_input({ui::Act::Text, ui::Device::Key, SDL_GetScancodeName(e.key.scancode)});
+        } else if (e.type == SDL_EVENT_KEY_DOWN) {
             if (auto ev = key_event(e.key)) settings_input(*ev);
-        } else if (e.type == SDL_TEXTINPUT && settings_state_.editing) {
+        } else if (e.type == SDL_EVENT_TEXT_INPUT && settings_state_.editing) {
             settings_input({ui::Act::Text, ui::Device::Key, e.text.text});
-        } else if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-            if (auto ev = pad_event(e.cbutton)) settings_input(*ev);
+        } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            if (auto ev = pad_event(e.gbutton)) settings_input(*ev);
         }
         return;
     }
     if (screen_ == Screen::Library) {
-        if (e.type == SDL_KEYDOWN) {
+        if (e.type == SDL_EVENT_KEY_DOWN) {
             if (auto ev = key_event(e.key)) library_input(*ev);
-        } else if (e.type == SDL_TEXTINPUT) {
+        } else if (e.type == SDL_EVENT_TEXT_INPUT) {
             library_input({ui::Act::Text, ui::Device::Key, e.text.text});
-        } else if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-            if (auto ev = pad_event(e.cbutton)) library_input(*ev);
+        } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            if (auto ev = pad_event(e.gbutton)) library_input(*ev);
         }
     } else if (screen_ == Screen::Paused || screen_ == Screen::States) {
         std::optional<ui::InputEv> ev;
-        if (e.type == SDL_KEYDOWN) ev = key_event(e.key);
-        else if (e.type == SDL_CONTROLLERBUTTONDOWN) ev = pad_event(e.cbutton);
+        if (e.type == SDL_EVENT_KEY_DOWN) ev = key_event(e.key);
+        else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) ev = pad_event(e.gbutton);
         if (!ev) return;
         if (screen_ == Screen::Paused) paused_input(*ev);
         else states_input(*ev);
     } else {
-        if (e.type == SDL_KEYDOWN && !e.key.repeat) game_key(e.key.keysym.scancode);
-        if (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE) open_paused();
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) game_key(e.key.scancode);
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) open_paused();
     }
 }
 
@@ -1332,7 +1336,7 @@ void App::frame_library() {
     v_.upload_ui(canvas_);
     SDL_SetRenderDrawColor(v_.ren, 0, 0, 0, 255);
     SDL_RenderClear(v_.ren);
-    SDL_RenderCopy(v_.ren, v_.ui, nullptr, nullptr);
+    SDL_RenderTexture(v_.ren, v_.ui, nullptr, nullptr);
     SDL_RenderPresent(v_.ren);
 }
 
@@ -1347,9 +1351,10 @@ void App::present_game(bool draw_overlay) {
     const ui::Rect pic = ui::picture_rect({0, 0, float(ow), float(oh)}, settings_.size, settings_.shape,
                                           int(fr.width), int(fr.height));
     if (v_.game) {
-        const SDL_Rect dst{int(pic.x), int(pic.y), int(pic.w), int(pic.h)};
-        SDL_SetTextureScaleMode(v_.game, settings_.sharp ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
-        SDL_RenderCopy(v_.ren, v_.game, nullptr, &dst);
+        // Whole pixels, as SDL2's integer rectangle had them.
+        const SDL_FRect dst{std::trunc(pic.x), std::trunc(pic.y), std::trunc(pic.w), std::trunc(pic.h)};
+        SDL_SetTextureScaleMode(v_.game, settings_.sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+        SDL_RenderTexture(v_.ren, v_.game, nullptr, &dst);
     }
     if (draw_overlay) {
         // Toasts: one-line panels at picture units (24, 436), newest lowest.
@@ -1372,14 +1377,14 @@ void App::present_game(bool draw_overlay) {
             y -= 34;
         }
         v_.upload_ui(canvas_);
-        SDL_RenderCopy(v_.ren, v_.ui, nullptr, nullptr);
+        SDL_RenderTexture(v_.ren, v_.ui, nullptr, nullptr);
     }
     SDL_RenderPresent(v_.ren);
 }
 
 void App::frame_game() {
-    const Uint32 now_ms = SDL_GetTicks();
-    while (!toasts_.empty() && SDL_TICKS_PASSED(now_ms, toasts_.front().until)) toasts_.pop_front();
+    const Uint64 now_ms = SDL_GetTicks();
+    while (!toasts_.empty() && now_ms >= toasts_.front().until) toasts_.pop_front();
     if (s_->halted()) {
         present_game(!toasts_.empty());
         SDL_Delay(16);
@@ -1390,7 +1395,7 @@ void App::frame_game() {
     namespace btn = iop::sio2::pad::button;
     if (pad_ && pad.pressed(btn::SELECT) && pad.pressed(btn::START)) {
         if (!hold_since_) hold_since_ = SDL_GetTicks() | 1;
-        if (SDL_TICKS_PASSED(SDL_GetTicks(), hold_since_ + 1000)) {
+        if (SDL_GetTicks() >= hold_since_ + 1000) {
             open_paused();
             return;
         }
@@ -1424,7 +1429,7 @@ void App::pace() {
     const u32 high_water = kAudioRate * kBytesPerAudioFrame * queue_ms(settings_.delay_ms, s_->pal()) / 1000u;
     const bool audio_paced = audio_ && s_->take_audio() > 0;
     if (audio_paced) {
-        while (SDL_GetQueuedAudioSize(audio_) > high_water) SDL_Delay(1);
+        while (u32(std::max(0, SDL_GetAudioStreamQueued(audio_))) > high_water) SDL_Delay(1);
         deadline_ = SDL_GetPerformanceCounter();
     } else if (scripted_) {
         // --ui-script (gui_smoke runs muted): no timer pacing.
@@ -1550,7 +1555,7 @@ void App::build_bench() {
                        {"STUB lines", g_counters.ranked(Cat::stub).size()},
                        {"IMPORT-MISSING", g_counters.ranked(Cat::iop_import).size()},
                        {"JIT blocks this frame", bench_jit_frame_},
-                       {"audio queued (ms)", audio_ ? u64(SDL_GetQueuedAudioSize(audio_)) * 1000u / (kAudioRate * kBytesPerAudioFrame) : 0}};
+                       {"audio queued (ms)", audio_ ? u64(std::max(0, SDL_GetAudioStreamQueued(audio_))) * 1000u / (kAudioRate * kBytesPerAudioFrame) : 0}};
     bench_.paused = bench_paused_;
 }
 
@@ -1561,7 +1566,7 @@ void App::bench_input(const ui::InputEv& ev) {
     case ui::BenchCmd::Pause:
         bench_paused_ = !bench_paused_;
         s_->mute(bench_paused_);
-        if (audio_) SDL_ClearQueuedAudio(audio_);
+        if (audio_) SDL_ClearAudioStream(audio_);
         break;
     case ui::BenchCmd::Step:
         if (bench_paused_) bench_step_ = true;
@@ -1603,7 +1608,7 @@ void App::bench_input(const ui::InputEv& ev) {
 }
 
 void App::frame_bench() {
-    const Uint32 now_ms = SDL_GetTicks();
+    const Uint64 now_ms = SDL_GetTicks();
     if (!s_->halted() && (!bench_paused_ || bench_step_)) {
         bench_step_ = false;
         const u64 t0 = SDL_GetPerformanceCounter();
@@ -1637,7 +1642,7 @@ void App::frame_bench() {
     const ui::ScreenFrame f = ui::screen_frame(ow, oh, v_.scale());
     const u64 p0 = SDL_GetPerformanceCounter();
     // The screen itself twice a second (or after a key); the picture every frame.
-    if (dirty_ || SDL_TICKS_PASSED(now_ms, bench_drawn_ + 500)) {
+    if (dirty_ || now_ms >= bench_drawn_ + 500) {
         dirty_ = false;
         bench_drawn_ = now_ms;
         build_bench();
@@ -1655,11 +1660,12 @@ void App::frame_bench() {
     if (v_.game) {
         const ui::Rect pic = ui::picture_rect({pd.x * f.scale, pd.y * f.scale, pd.w * f.scale, pd.h * f.scale},
                                               ui::PicSize::Fill, ui::PicShape::R4x3, int(fr.width), int(fr.height));
-        const SDL_Rect dst{int(pic.x), int(pic.y), int(pic.w), int(pic.h)};
-        SDL_SetTextureScaleMode(v_.game, settings_.sharp ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
-        SDL_RenderCopy(v_.ren, v_.game, nullptr, &dst);
+        // Whole pixels, as SDL2's integer rectangle had them.
+        const SDL_FRect dst{std::trunc(pic.x), std::trunc(pic.y), std::trunc(pic.w), std::trunc(pic.h)};
+        SDL_SetTextureScaleMode(v_.game, settings_.sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+        SDL_RenderTexture(v_.ren, v_.game, nullptr, &dst);
     }
-    if (v_.ui) SDL_RenderCopy(v_.ren, v_.ui, nullptr, nullptr);
+    if (v_.ui) SDL_RenderTexture(v_.ren, v_.ui, nullptr, nullptr);
     SDL_RenderPresent(v_.ren);
     if (bench_paused_) {
         SDL_Delay(16);
@@ -1674,10 +1680,17 @@ void App::frame_bench() {
 bool App::shot(const std::string& path) {
     int ow = 0, oh = 0;
     v_.output(ow, oh);
+    SDL_Surface* got = SDL_RenderReadPixels(v_.ren, nullptr);
+    SDL_Surface* abgr = got ? SDL_ConvertSurface(got, SDL_PIXELFORMAT_ABGR8888) : nullptr;
+    SDL_DestroySurface(got);
+    if (!abgr) return false;
     gs::Frame f;
-    f.width = u32(ow), f.height = u32(oh);
-    f.rgba.resize(size_t(ow) * size_t(oh));
-    if (SDL_RenderReadPixels(v_.ren, nullptr, SDL_PIXELFORMAT_ABGR8888, f.rgba.data(), ow * 4) != 0) return false;
+    f.width = u32(abgr->w), f.height = u32(abgr->h);
+    f.rgba.resize(size_t(abgr->w) * size_t(abgr->h));
+    for (int y = 0; y < abgr->h; ++y)
+        std::memcpy(&f.rgba[size_t(y) * size_t(abgr->w)], static_cast<const u8*>(abgr->pixels) + size_t(y) * size_t(abgr->pitch),
+                    size_t(abgr->w) * 4);
+    SDL_DestroySurface(abgr);
     std::vector<u8> png;
     return gs::encode_png(f, png) && cli::write_whole_file(path, png.data(), png.size());
 }
@@ -1705,18 +1718,21 @@ void App::script_tick() {
         const SDL_Scancode sc = SDL_GetScancodeFromName(st.arg.c_str());
         if (sc == SDL_SCANCODE_UNKNOWN) return fail("unknown key");
         SDL_Event e{};
-        e.type = SDL_KEYDOWN;
-        e.key.keysym.scancode = sc;
-        e.key.keysym.sym = SDL_GetKeyFromScancode(sc);
-        e.key.state = SDL_PRESSED;
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.scancode = sc;
+        e.key.key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, true);
+        e.key.down = true;
         SDL_PushEvent(&e);
-        e.type = SDL_KEYUP;
-        e.key.state = SDL_RELEASED;
+        e.type = SDL_EVENT_KEY_UP;
+        e.key.down = false;
         SDL_PushEvent(&e);
     } else if (st.cmd == "text") {
+        // SDL3 events point at their text: it lives in the script until
+        // the next command, and the event is handled before that.
+        script_.pushed_text = st.arg;
         SDL_Event e{};
-        e.type = SDL_TEXTINPUT;
-        std::snprintf(e.text.text, sizeof e.text.text, "%s", st.arg.c_str());
+        e.type = SDL_EVENT_TEXT_INPUT;
+        e.text.text = script_.pushed_text.c_str();
         SDL_PushEvent(&e);
     } else if (st.cmd == "expect") {
         const char* now = screen_ == Screen::Library  ? "library"
@@ -1728,7 +1744,8 @@ void App::script_tick() {
                                                       : "bench";
         if (st.arg != now) return fail(std::string("screen is ") + now);
     } else if (st.cmd == "window") {
-        const bool full = (SDL_GetWindowFlags(v_.win) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP;
+        SDL_SyncWindow(v_.win);  // SDL3 applies full screen asynchronously
+        const bool full = (SDL_GetWindowFlags(v_.win) & SDL_WINDOW_FULLSCREEN) != 0;
         const char* now = full ? "fullscreen" : "windowed";
         if (st.arg != now) return fail(std::string("window is ") + now);
     } else if (st.cmd == "shot") {
@@ -1753,7 +1770,7 @@ int App::run() {
         }
         if (opt_.slot >= 0) load_start_slot();
     } else {
-        SDL_StartTextInput();
+        SDL_StartTextInput(v_.win);
     }
     while (running_) {
         script_tick();
@@ -1773,8 +1790,8 @@ int App::run() {
             frame_menu();
     }
     if (s_) end_game();
-    if (audio_) SDL_CloseAudioDevice(audio_);
-    if (pad_) SDL_GameControllerClose(pad_);
+    if (audio_) SDL_DestroyAudioStream(audio_);  // closes its device too
+    if (pad_) SDL_CloseGamepad(pad_);
     const bool failed = script_.failed;
     v_.destroy();
     SDL_Quit();

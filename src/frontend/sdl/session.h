@@ -3,7 +3,7 @@
 // (cli::boot_from_image + attach_disc + load_elf); a Session never reads the
 // host clock (pacing is the App's).
 #pragma once
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #include <memory>
 #include <string>
@@ -27,11 +27,11 @@ struct SessionConfig {
     s64 gs_threads = -1;  // -1: half the logical CPUs, at most 6
 };
 
-/// Tees SPU2 output to the SDL queue and an optional WAV. Never feeds
+/// Tees SPU2 output to the SDL audio stream and an optional WAV. Never feeds
 /// anything back into the emulation.
 class SdlAudio final : public AudioSink {
 public:
-    SDL_AudioDeviceID dev = 0;
+    SDL_AudioStream* stream = nullptr;
     AudioSink* tee = nullptr;
     u64 pushed = 0;  ///< frames seen since the last take_pushed()
     bool silent = false;  ///< drop samples (a menu is open)
@@ -55,7 +55,7 @@ public:
     ~Session();
 
     /// Boots; on failure `err` says why and the session is unusable.
-    bool start(const SessionConfig& cfg, SDL_AudioDeviceID audio_dev, std::string* err);
+    bool start(const SessionConfig& cfg, SDL_AudioStream* audio, std::string* err);
     Machine& machine() { return *m_; }
     const Machine& machine() const { return *m_; }
 
