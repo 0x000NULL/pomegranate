@@ -531,6 +531,33 @@ UpperFn upper_fast_fn(const UpperDecoded& d) {
     }
 }
 
+FmacForm fmac_form(u32 w) {
+    const UOp u = decode(w);
+    FmacForm f;
+    switch (u.kind) {
+        case Kind::Add: f.op = FmacForm::Add; break;
+        case Kind::Sub: f.op = FmacForm::Sub; break;
+        case Kind::Mul: f.op = FmacForm::Mul; break;
+        case Kind::Madd: f.op = FmacForm::Madd; break;
+        case Kind::Msub: f.op = FmacForm::Msub; break;
+        default: return f;
+    }
+    switch (u.src) {
+        case Src::Ft: f.b = FmacForm::Ft; break;
+        case Src::Bc: f.b = FmacForm::Bc; break;
+        case Src::I: f.b = FmacForm::I; break;
+        case Src::Q: f.b = FmacForm::Q; break;
+        default: return f;
+    }
+    f.ok = true;
+    f.bc = static_cast<u8>(dec::bc(w));
+    f.fs = static_cast<u8>(dec::fs(w));
+    f.ft = static_cast<u8>(dec::ft(w));
+    f.fd = static_cast<u8>(u.acc ? kAcc : dec::fd(w));
+    f.dest = static_cast<u8>(dec::dest(w));
+    return f;
+}
+
 void disasm_upper(u32 w, char* buf, unsigned n) {
     if (!buf || n == 0) return;
     const UOp u = decode(w);

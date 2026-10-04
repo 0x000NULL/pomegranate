@@ -106,6 +106,20 @@ UpperDecoded decode_upper(u32 op);
 /// ps2f::avx512::enabled() at that time, else SSE2).
 using UpperFn = void (*)(Vu& vu, u32 op, UpperOut& out);
 UpperFn upper_fast_fn(const UpperDecoded& d);
+/// Speed III (DECISIONS #104): an upper word's FMAC shape, for the JITs that
+/// emit ADD/SUB/MUL/MADD/MSUB inline. ok is false for every other op.
+struct FmacForm {
+    enum Op : u8 { Add, Sub, Mul, Madd, Msub };
+    enum B : u8 { Ft, Bc, I, Q };  ///< the second operand
+    bool ok = false;
+    Op op = Add;
+    B b = Ft;
+    u8 bc = 0;    ///< the broadcast lane (b == Bc)
+    u8 fs = 0, ft = 0;
+    u8 fd = 0;    ///< kAcc for the A forms
+    u8 dest = 0;  ///< x = bit 3
+};
+FmacForm fmac_form(u32 w);
 /// True if the lower word `op` has no effect at all (MOVE / MR32 to vf0 or
 /// with an empty dest, which is how assemblers encode the lower NOP): the
 /// core may skip exec_lower and commit_lower for it.

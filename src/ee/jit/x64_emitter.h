@@ -37,6 +37,18 @@ struct Mem {
 inline Mem mem(Reg base, s32 disp = 0) { return Mem{base, 0xFF, 1, disp}; }
 inline Mem mem(Reg base, Reg index, u8 scale, s32 disp = 0) { return Mem{base, index, scale, disp}; }
 
+/// An xmm register number, 0-15 (the zmm of the same number for the EVEX
+/// forms; their upper lanes are scratch).
+using Xmm = u8;
+
+/// VEX.128.66.0F integer ops of the form d = a op b (the opcode byte).
+enum VOp : u8 {
+    VPAND = 0xDB, VPANDN = 0xDF, VPOR = 0xEB, VPXOR = 0xEF,
+    VPADDD = 0xFE, VPSUBD = 0xFA, VPCMPEQD = 0x76, VPCMPGTD = 0x66,
+};
+/// VEX.128.66.0F 72 /n ib: d = s shifted by an immediate (32-bit lanes).
+enum VShift : u8 { VPSRLD = 2, VPSRAD = 4, VPSLLD = 6 };
+
 /// ALU group-1 operation numbers (the /n of 81 /n and the base opcodes).
 enum Alu : u8 { ADD = 0, OR = 1, AND = 4, SUB = 5, XOR = 6, CMP = 7 };
 /// Shift group-2 operation numbers.
@@ -198,6 +210,56 @@ public:
     /// movsx r32, word [m] (M9)
     void movsx16_32(Reg d, const Mem& m) { rm2(0x0F, 0xBF, d, m, false); }
 
+    // --- AVX (VEX.128) and AVX-512 (EVEX.512) -------------------------------------------
+    // Speed III (DECISIONS #104): the VU FMAC emitted inline. Callers check
+    // ps2f::avx512::enabled() before emitting any of these.
+    void vmovdqu_load(Xmm d, const Mem& m) { vrm(kF3, 1, 0x6F, d, 0, m); }
+    void vmovdqu_store(const Mem& m, Xmm s) { vrm(kF3, 1, 0x7F, s, 0, m); }
+    void vmovdqa(Xmm d, Xmm s) {
+        if (s >= 8 && d < 8)
+            vrr(k66, 1, 0x7F, s, 0, d);  // the store form keeps the 2-byte VEX
+        else
+            vrr(k66, 1, 0x6F, d, 0, s);
+    }
+    /// d = a op b
+    void vop(VOp op, Xmm d, Xmm a, Xmm b) { vrr(k66, 1, op, d, a, b); }
+    /// d = a op [m] (16 bytes; no alignment needed)
+    void vop(VOp op, Xmm d, Xmm a, const Mem& m) { vrm(k66, 1, op, d, a, m); }
+    void vshift(VShift op, Xmm d, Xmm s, u8 n) {
+        vrr(k66, 1, 0x72, op, d, s);
+        byte(n);
+    }
+    void vpshufd(Xmm d, Xmm s, u8 imm) {
+        vrr(k66, 1, 0x70, d, 0, s);
+        byte(imm);
+    }
+    /// d = mask ? b : a, byte by byte (mask's top bit per byte).
+    void vpblendvb(Xmm d, Xmm a, Xmm b, Xmm mask) {
+        vrr(k66, 3, 0x4C, d, a, b);
+        byte(static_cast<u32>(mask) << 4);
+    }
+    /// d = all four lanes of the dword at [m]
+    void vpbroadcastd(Xmm d, const Mem& m) { vrm(k66, 2, 0x58, d, 0, m); }
+    /// d = all four lanes of s's lane 0
+    void vpbroadcastd(Xmm d, Xmm s) { vrr(k66, 2, 0x58, d, 0, s); }
+    /// r32 = the four lanes' sign bits
+    void vmovmskps(Reg d, Xmm s) { vrr(kNone, 1, 0x50, d, 0, s); }
+    /// r32 = the sixteen bytes' sign bits
+    void vpmovmskb(Reg d, Xmm s) { vrr(k66, 1, 0xD7, d, 0, s); }
+    /// ZF = (a & b) == 0
+    void vptest(Xmm a, Xmm b) { vrr(k66, 2, 0x17, a, 0, b); }
+    void vmovd_to(Reg d, Xmm s) { vrr(k66, 1, 0x7E, s, 0, d); }
+    void vmovd_from(Xmm d, Reg s) { vrr(k66, 1, 0x6E, d, 0, s); }
+    void vzeroupper() {
+        byte(0xC5);
+        byte(0xF8);
+        byte(0x77);
+    }
+    /// zmm d = zmm a + zmm b, rounded toward zero, no exceptions ({rz-sae}).
+    void vaddps_rz(Xmm d, Xmm a, Xmm b) { evex_rz(0x58, d, a, b); }
+    /// zmm d = zmm a * zmm b, {rz-sae}.
+    void vmulps_rz(Xmm d, Xmm a, Xmm b) { evex_rz(0x59, d, a, b); }
+
     // --- control flow ------------------------------------------------------------------
     void jcc(Cond c, Label l) {
         byte(0x0F);
@@ -309,6 +371,43 @@ private:
         }
         if (mod == 1) byte(static_cast<u32>(m.disp));
         if (mod == 2) d32(static_cast<u32>(m.disp));
+    }
+
+    // VEX: pp selects the implied prefix, map the opcode map (1 = 0F,
+    // 2 = 0F38, 3 = 0F3A); R, X, B and vvvv are stored inverted. The
+    // two-byte C5 form covers map 0F with W0 and no X or B extension.
+    static constexpr u8 kNone = 0, k66 = 1, kF3 = 2;
+    void vex(u32 r, u32 x, u32 b, u8 map, u32 v, u8 pp) {
+        const u32 nr = (~r >> 3) & 1u, nx = (~x >> 3) & 1u, nb = (~b >> 3) & 1u;
+        const u32 last = ((~v & 15u) << 3) | pp;  // W0, L0 (128-bit)
+        if (map == 1 && nx && nb) {
+            byte(0xC5);
+            byte((nr << 7) | last);
+        } else {
+            byte(0xC4);
+            byte((nr << 7) | (nx << 6) | (nb << 5) | map);
+            byte(last);
+        }
+    }
+    void vrr(u8 pp, u8 map, u8 op, u32 r, u32 v, u32 b) {
+        vex(r, 0, b, map, v, pp);
+        byte(op);
+        byte(0xC0u | ((r & 7u) << 3) | (b & 7u));
+    }
+    void vrm(u8 pp, u8 map, u8 op, u32 r, u32 v, const Mem& m) {
+        vex(r, m.index == 0xFF ? 0u : m.index, m.base, map, v, pp);
+        byte(op);
+        modrm(r, m);
+    }
+    /// EVEX.512.0F.W0 op /r with EVEX.b on a register form: embedded
+    /// rounding, L'L = 11 = toward zero, all exceptions suppressed.
+    void evex_rz(u8 op, u32 d, u32 a, u32 b) {
+        byte(0x62);
+        byte((((~d >> 3) & 1u) << 7) | 0x40u | (((~b >> 3) & 1u) << 5) | 0x10u | 0x01u);
+        byte(((~a & 15u) << 3) | 0x04u);
+        byte(0x78u);  // z0, L'L 11 (RZ), b1, V'1 (inverted 0), aaa 000
+        byte(op);
+        byte(0xC0u | ((d & 7u) << 3) | (b & 7u));
     }
 
     struct Extern {

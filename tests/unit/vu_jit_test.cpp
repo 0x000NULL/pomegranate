@@ -25,14 +25,27 @@ using namespace ps2::vu::test;
 
 namespace {
 
-void run_jit_lockstep(u64 seed, unsigned slices, bool short_slices) {
+/// Speed III: a float whose exponent sits on one of the inline FMAC's
+/// boundaries (zero / denormal, the add gap of 63-64, the product's
+/// [128, 380] sum window, 253-255, +-MAX), with a random sign and mantissa.
+u32 edge_value(Rng& r) {
+    static constexpr u32 kExp[] = {0, 0, 1, 2, 63, 64, 65, 66, 100, 126, 127, 128, 129, 189, 190, 191,
+                                   192, 193, 252, 253, 254, 255, 255};
+    const u32 e = r.chance(25) ? r.below(256) : kExp[r.below(sizeof kExp / sizeof kExp[0])];
+    const u32 k = r.below(4);
+    const u32 m = k == 0 ? 0u : (k == 1 ? 0x7FFFFFu : (r.next() & 0x7FFFFFu));
+    return (r.chance(50) ? 0x80000000u : 0u) | (e << 23) | m;
+}
+
+void run_jit_lockstep(u64 seed, unsigned slices, bool short_slices, bool edge = false) {
     Rng r{seed};
     Rig a(true, true, true), b(false, false);
     REQUIRE(a.vu1.jit());
     REQUIRE(!b.vu1.jit());
     const u32 pcs = a.vu1.micro_size() / 8u;
     for (u32 i = 0; i < a.vu1.data_size() / 4u; ++i) {
-        const u32 v = r.chance(50) ? r.below(0x400) : (0x3F000000u + (r.next() & 0x01FFFFFFu));
+        u32 v = r.chance(50) ? r.below(0x400) : (0x3F000000u + (r.next() & 0x01FFFFFFu));
+        if (edge && r.chance(70)) v = edge_value(r);
         std::memcpy(a.data(1) + i * 4, &v, 4);
         std::memcpy(b.data(1) + i * 4, &v, 4);
     }
@@ -118,6 +131,66 @@ TEST_CASE("VU JIT: the SSE2 FMAC handlers (AVX-512 off) also match") {
     ps2f::avx512::set_enabled(false);
     for (u64 seed = 1; seed <= 6; ++seed) run_jit_lockstep(seed * 0xBF58476D1CE4E5B9ull, 400, false);
     ps2f::avx512::set_enabled(was);
+}
+
+TEST_CASE("VU JIT: FMAC edge operands (inline fast path and its cold path) match") {
+    for (u64 seed = 1; seed <= 12; ++seed) run_jit_lockstep(0xED6E0000u + seed, 1500, seed & 1u, true);
+}
+
+TEST_CASE("VU JIT: every inline FMAC form on edge operands matches, operand by operand") {
+    // vf1, vf2, vf3 <- edge values; ACC <- vf3 (ADDA with vf0); then each
+    // FMAC form once, with a full and a partial dest, and the I forms.
+    constexpr u32 ADD = 0x28, MADD = 0x29, MUL = 0x2A, SUB = 0x2C, MSUB = 0x2D, MULi = 0x1E, ADDi = 0x22;
+    constexpr u32 MSUBi = 0x27, ADDA = 0x2BC, MULbc = 0x18, MADDbc = 0x08, SUBbc = 0x04;
+    auto LQ = [](unsigned ft, u32 imm) { return (XYZW << 21) | (ft << 16) | imm; };
+    const u32 prog[][2] = {
+        {NOPU, LQ(1, 0)},
+        {NOPU, LQ(2, 1)},
+        {NOPU, LQ(3, 2)},
+        {up11(ADDA, XYZW, 3, 0), NOPL},
+        {up6(ADD, XYZW, 4, 1, 2), NOPL},
+        {up6(SUB, XYZW, 5, 1, 2), NOPL},
+        {up6(MUL, XYZW, 6, 1, 2), NOPL},
+        {up6(MADD, XYZW, 7, 1, 2), NOPL},
+        {up6(MSUB, XYZW, 8, 1, 2), NOPL},
+        {up6(MULbc | 1, 0xA, 9, 1, 2), NOPL},
+        {up6(MADDbc | 2, 0x5, 10, 2, 1), NOPL},
+        {up6(SUBbc | 3, 0x9, 11, 3, 1), NOPL},
+        {NOPU | (1u << 31), 0},  // I bit: the lower word (an edge value) is I
+        {up6(MULi, XYZW, 12, 1, 0), NOPL},
+        {up6(ADDi, 0x6, 13, 2, 0), NOPL},
+        {up6(MSUBi, XYZW, 14, 3, 0), NOPL},
+        {up6(ADD, XYZW, 0, 1, 2), NOPL},  // fd = vf0: flags only
+        {NOPU | EB, NOPL},
+        {NOPU, NOPL},
+    };
+    Rng r{0xF3AC0001u};
+    Rig a(true, true, true), b(false, false);
+    Cycles t = 100;
+    for (unsigned it = 0; it < 4000; ++it) {
+        for (u32 pc = 0; pc < sizeof prog / sizeof prog[0]; ++pc) {
+            u32 up = prog[pc][0], lo = prog[pc][1];
+            if (pc == 12) lo = edge_value(r);  // the I-bit pair
+            put_pair(a, 1, pc, up, lo);
+            put_pair(b, 1, pc, up, lo);
+        }
+        for (u32 i = 0; i < 12; ++i) {
+            const u32 v = edge_value(r);
+            std::memcpy(a.data(1) + i * 4, &v, 4);
+            std::memcpy(b.data(1) + i * 4, &v, 4);
+        }
+        a.vu1.start(0);
+        b.vu1.start(0);
+        t += 200;
+        a.vu1.run_to(t);
+        b.vu1.run_to(t);
+        INFO("iteration " << it);
+        const bool same = state_of(a, 1) == state_of(b, 1);
+        CHECK(same);
+        if (!same) break;
+    }
+    CHECK(a.vu1.jit_stats()->blocks_run > 0);
+    g_counters.clear();
 }
 
 TEST_CASE("VU JIT: a counted transform loop matches and runs compiled") {

@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <cstring>
 
+#include "common/ps2float_avx512.h"
 #include "ee/jit/x64_emitter.h"
+#include "vu/jit/fmac_emit.h"
 #include "vu/vu.h"
 #include "vu/vu_ops.h"
 #include "vu/vu_regs.h"
@@ -308,12 +310,45 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         }
     }
 
-    // The upper op (the pair cache's handler, or exec_upper).
+    // The upper op: ADD/SUB/MUL/MADD/MSUB with ft, bc or I inline on
+    // AVX-512 hosts (the handler as the cold path for unsafe lanes), else
+    // the pair cache's handler or exec_upper.
+    const FmacForm fm = fmac_form(upper);
+    const bool inline_fmac = !d.up.nop && fm.ok && fm.b != FmacForm::Q && ps2f::avx512::enabled();
+    X64::Label upper_done = 0;
+    if (inline_fmac) {
+        const X64::Label cold = a_.new_label();
+        upper_done = a_.new_label();
+        if (upper_calls_) {
+            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 2 + 1));
+            a_.alu_imm(ADD, mem(RAX), 1, true);
+        }
+        const Mem acc = mem(R14, static_cast<s32>(offsetof(VuRegs, acc)));
+        a_.vmovdqu_load(0, vf(fm.fs, 0));
+        switch (fm.b) {
+            case FmacForm::Ft: a_.vmovdqu_load(1, vf(fm.ft, 0)); break;
+            case FmacForm::Bc: a_.vpbroadcastd(1, vf(fm.ft, fm.bc)); break;
+            default: a_.vpbroadcastd(1, mem(R14, static_cast<s32>(offsetof(VuRegs, i)))); break;
+        }
+        emit_fmac_fast(a_, fm.op, acc, cold);
+        const bool to_acc = fm.fd == kAcc;
+        emit_fmac_store(a_, fm.dest, to_acc || fm.fd != 0, to_acc ? acc : vf(fm.fd, 0),
+                        mem(R14, static_cast<s32>(offsetof(VuRegs, mac))),
+                        mem(R14, static_cast<s32>(offsetof(VuRegs, status))));
+        if (!to_acc && fm.fd != 0 && fm.dest != 0) {
+            a_.lea(RCX, mem(R12, 4));
+            a_.store64(mem(RBX, static_cast<s32>(o_.vf_ready + 8 * fm.fd)), RCX);
+        }
+        a_.alu_imm(OR, RBP, 1, false);  // flags_written
+        a_.jmp(upper_done);
+        a_.bind(cold);
+        a_.vzeroupper();
+    }
     if (!d.up.nop) {
         flush_clock();  // Q-source ops read q_visible()
         a_.store32_imm(mem(RSP, kUo), 0xFFFFFFFFu);  // vf_written = -1
         a_.store32_imm(mem(RSP, kUo + 4), 0);        // acc / flags / clip written = false
-        if (upper_calls_) {
+        if (upper_calls_ && !inline_fmac) {
             a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 2 + (d.upfn ? 1 : 0)));
             a_.alu_imm(ADD, mem(RAX), 1, true);
         }
@@ -333,6 +368,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         a_.movzx8(RAX, mem(RSP, kUo + 6));
         a_.alu(OR, RBP, RAX, false);
     }
+    if (inline_fmac) a_.bind(upper_done);
 
     // The lower op after the upper op, and its commit (Vu::step_body order:
     // integer-branch bookkeeping, VF write, VI write, flags).
