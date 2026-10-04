@@ -30,6 +30,10 @@ For launchers
   Settings choice is left as it is. `--exit-on-quit` makes Quit in the pause
   menu (Esc, or the controller's Guide button) close ps2emu instead of going
   back to the Library. Both work with `ps2emu play <image>` and `ps2emu`.
+  The Fruit Basket launcher (v1.1.0 and later) shows the Library's cover
+  pictures (cache/covers/<serial>.png, or <file name>.png for a disc with
+  no serial) and the pictures saved beside your save states
+  (states/<file name>.s<N>.png).
 
 Requirements
   A 64-bit x86 CPU. SSE4.1 and AVX-512 are used when the CPU has them. A
