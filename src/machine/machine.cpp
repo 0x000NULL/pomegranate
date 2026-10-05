@@ -146,23 +146,29 @@ Machine::Machine(const MachineConfig& cfg)
     dmac_.attach_sink(ee::dmac::CH_TO_IPU, &ipu_);
     dmac_.attach_source(ee::dmac::CH_FROM_IPU, &ipu_);
     ipu_.set_dmac(&dmac_);
-    // M7 (lane T): GS memory work on a GS thread + raster workers.
-    if (cfg_.gs_threads > 0) {
-        gs_thread_ = std::make_unique<gs::GsThread>(gs_mem_, raster_, cfg_.gs_threads);
-        gs_.set_async(gs_thread_.get());
+    // M7 (lane T): GS memory work on a GS thread + raster workers; M12: or
+    // another backend (gs_backend.h).
+    if (cfg_.gs == MachineConfig::GsKind::Null) {
+        gs_backend_ = std::make_unique<gs::GsNull>();
+    } else if (cfg_.gs_threads > 0) {
+        auto t = std::make_unique<gs::GsThread>(gs_mem_, raster_, cfg_.gs_threads);
+        gs_thread_ = t.get();
+        gs_backend_ = std::move(t);
     }
+    gs_.set_async(gs_backend_.get());
     reset();
 }
 
 Machine::~Machine() {
     gs_.set_async(nullptr);
-    gs_thread_.reset();  // finishes the queued work, joins the threads
+    gs_thread_ = nullptr;
+    gs_backend_.reset();  // finishes the queued work, joins the threads
     g_log.set_clock(nullptr);
 }
 
 void Machine::gs_sync() {
-    if (!gs_thread_) return;
-    gs_thread_->sync();
+    if (!gs_backend_) return;
+    gs_backend_->sync();
     retire_captures();
 }
 
@@ -170,13 +176,13 @@ void Machine::retire_captures() {
     gs::Frame f;
     u64 index = 0;
     for (;;) {
-        while (gs_thread_->take_capture(f, index)) {
+        while (gs_backend_->take_capture(f, index)) {
             frame_ = std::move(f);
             frame_index_ = index;
             frame_captured();
         }
-        if (gs_thread_->captures_in_flight() <= kCaptureLag) return;
-        gs_thread_->wait_capture();
+        if (gs_backend_->captures_in_flight() <= kCaptureLag) return;
+        gs_backend_->wait_capture();
     }
 }
 
@@ -222,11 +228,11 @@ void Machine::vblank_start_hook(void* self, u64 field) {
         for (unsigned p = 0; p < input::kPorts; ++p) m->sio2_.pad(p).set_state(m->input_->at(m->vblank_.frames(), p));
     }
     m->gs_.on_vblank_start(field);
-    if (m->gs_thread_) {
-        // Captured by the GS thread in command order; collected (frame_,
+    if (m->gs_backend_) {
+        // Captured by the GS backend in command order; collected (frame_,
         // the counters, the frame sink) up to kCaptureLag frames later and at
         // every gs_sync - in the same order, with the same index.
-        m->gs_thread_->capture(m->gs_.priv(), (field & 1u) != 0, m->vblank_.frames());
+        m->gs_backend_->capture(m->gs_.priv(), (field & 1u) != 0, m->vblank_.frames());
         m->retire_captures();
         return;
     }

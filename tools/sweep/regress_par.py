@@ -3,7 +3,7 @@
 
     python3 tools/sweep/regress_par.py --ps2emu build/release/ps2emu
         [--regress tests/regress] [--roms roms] [--jobs 12] [--gs-threads 2]
-        [--timeout 3600] [--plain] [--only ID ...] [--log-dir runs/regress]
+        [--timeout 3600] [--plain] [--only ID ...] [--log-dir runs/regress] [--max-frames N]
 
 Games are independent machines, so running them side by side cannot change
 any result; each gets its own log under --log-dir. --jit and the GS thread
@@ -13,6 +13,7 @@ a failure (a hang). Exit code 0 only if every game passed.
 """
 import argparse
 import concurrent.futures as cf
+import json
 import os
 import subprocess
 import sys
@@ -51,12 +52,22 @@ def main():
     ap.add_argument('--plain', action='store_true')
     ap.add_argument('--only', nargs='*', default=[])
     ap.add_argument('--log-dir', default='runs/regress')
+    ap.add_argument('--max-frames', type=int, default=0,
+                    help='only the games whose last checkpoint is at most this frame '
+                         '(the quick tier, DECISIONS #111); 0 = all')
     args = ap.parse_args()
 
     ids = sorted(d for d in os.listdir(args.regress)
                  if os.path.exists(os.path.join(args.regress, d, 'checkpoints.json')))
     if args.only:
         ids = [i for i in ids if i in args.only]
+    if args.max_frames:
+        def last_frame(gid):
+            with open(os.path.join(args.regress, gid, 'checkpoints.json'), encoding='utf-8') as f:
+                return max((c['frame'] for c in json.load(f).get('checkpoints', [])), default=0)
+        kept = [i for i in ids if last_frame(i) <= args.max_frames]
+        print(f'regress: {len(ids) - len(kept)} games past frame {args.max_frames} skipped (quick tier)')
+        ids = kept
     os.makedirs(args.log_dir, exist_ok=True)
     bad = 0
     with cf.ThreadPoolExecutor(max_workers=args.jobs) as ex:

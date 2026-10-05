@@ -12,7 +12,7 @@
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
 #include "gs/gs_raster.h"
-#include "gs/gs_thread.h"
+#include "gs/gs_backend.h"
 
 namespace ps2::gs {
 
@@ -133,6 +133,7 @@ void Gs::write_reg(u32 reg, u64 value) {
                 reg - R::TEX0_1 + 1, static_cast<unsigned long long>(value), f::tex0_tbp0(value),
                 f::tex0_tbw(value), f::tex0_psm(value), f::tex0_tw(value), f::tex0_th(value), f::tex0_cbp(value),
                 f::tex0_cpsm(value), f::tex0_csm(value), f::tex0_cld(value));
+            ++traffic_.tex0_writes;
             if (async_)
                 async_->clut_load(value, regs_.r[R::TEXCLUT]);
             else
@@ -148,6 +149,7 @@ void Gs::write_reg(u32 reg, u64 value) {
             LOG(gs, "TEX2_%u %016llx -> TEX0 PSM %02x CBP %04x CPSM %x CLD %u", reg - R::TEX2_1 + 1,
                 static_cast<unsigned long long>(value), f::tex0_psm(merged), f::tex0_cbp(merged),
                 f::tex0_cpsm(merged), f::tex0_cld(merged));
+            ++traffic_.tex0_writes;
             if (async_)
                 async_->clut_load(merged, regs_.r[R::TEXCLUT]);
             else
@@ -165,6 +167,8 @@ void Gs::write_reg(u32 reg, u64 value) {
                                              regs_.r[R::TRXREG])) {
                         LOG_ONCE(gs, "GS host->local transfer rejected (invalid PSM or empty region)");
                         g_counters.bump(Cat::gs_reg, kIdTrxBegin, "gs: TRXDIR 0 begin failed");
+                    } else {
+                        ++traffic_.images;
                     }
                     return;
                 case 1:
@@ -173,10 +177,13 @@ void Gs::write_reg(u32 reg, u64 value) {
                                              regs_.r[R::TRXREG])) {
                         LOG_ONCE(gs, "GS local->host transfer rejected (invalid PSM or empty region)");
                         g_counters.bump(Cat::gs_reg, kIdTrxBegin, "gs: TRXDIR 1 begin failed");
+                    } else {
+                        ++traffic_.downloads;
                     }
                     return;
                 case 2:
                     trx_ = GsMemory::Trx{};
+                    ++traffic_.copies;
                     if (async_)
                         async_->copy_local(regs_.r[R::BITBLTBUF], regs_.r[R::TRXPOS], regs_.r[R::TRXREG]);
                     else
@@ -283,15 +290,23 @@ size_t Gs::image_write(std::span<const u8> bytes) {
         const GsMemory::Trx before = trx_;
         const size_t n = mem_.trx_write(trx_, bytes, false);
         async_->image(before, trx_, bytes.first(n));
+        traffic_.image_bytes += n;
         return n;
     }
-    return mem_.trx_write(trx_, bytes);
+    const size_t n = mem_.trx_write(trx_, bytes);
+    traffic_.image_bytes += n;
+    return n;
 }
 
 size_t Gs::image_read(std::span<u8> out) {
     if (!download_active()) return 0;
     if (async_) async_->sync(phase::GsWaitDownload);  // the download reads memory: every earlier command first
-    return mem_.trx_read(trx_, out);
+    const size_t n = mem_.trx_read(trx_, out);
+    if (n) {
+        ++traffic_.download_reads;
+        traffic_.download_bytes += n;
+    }
+    return n;
 }
 
 bool Gs::bus_to_host() const { return (priv_.busdir & G::BUSDIR_DIR) != 0; }

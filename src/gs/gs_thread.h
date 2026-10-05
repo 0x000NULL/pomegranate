@@ -72,6 +72,7 @@
 
 #include "common/phase.h"
 #include "common/types.h"
+#include "gs/gs_backend.h"
 #include "gs/gs_crtc.h"
 #include "gs/gs_mem.h"
 #include "gs/gs_raster.h"
@@ -80,7 +81,7 @@
 
 namespace ps2::gs {
 
-class GsThread {
+class GsThread final : public GsBackend {
 public:
     /// log2 of the rows per block dealt round-robin to the workers.
     static constexpr u32 kRowShift = 3;
@@ -89,43 +90,29 @@ public:
 
     /// Starts the front thread and `workers` (>= 1) raster workers drawing
     /// into `mem`; `raster.stats` receives the statistics (only read it
-    /// after sync()).
     /// after sync()). `cmd_ring` / `byte_ring`: the hand-over ring sizes in
     /// commands / image bytes (tests shrink them to exercise wrap-around).
     GsThread(GsMemory& mem, Rasterizer& raster, unsigned workers, u64 cmd_ring = 16384, u64 byte_ring = u64{8} << 20);
     /// sync(), then joins every thread.
-    ~GsThread();
+    ~GsThread() override;
     GsThread(const GsThread&) = delete;
     GsThread& operator=(const GsThread&) = delete;
 
-    // --- emulation thread: commands in program order ------------------------------------
+    // --- emulation thread: commands in program order (gs_backend.h) ----------------------
 
-    /// A drawing kick; `ok` = Rasterizer::precheck's verdict (false: only
-    /// counted in stats.prims). Counts stats.prims here.
-    void draw(const Prim& p, const GsRegs& regs, bool ok);
-    /// A TEX0/TEX2 write (GsMemory::clut_maybe_load).
-    void clut_load(u64 tex0, u64 texclut);
-    /// TRXDIR 2 (GsMemory::copy_local).
-    void copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg);
-    /// Host->local bytes: `before` is the transfer as it was before the
-    /// caller advanced it over exactly `bytes`, `after` as it is now.
-    void image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::span<const u8> bytes);
-    /// A CRTC readback of the memory as of this point (Crtc::readback with
-    /// `priv`); collected in order with take_capture().
-    void capture(const GsPriv& priv, bool odd_field, u64 index);
-    /// Returns when every command so far is done: GS memory, the CLUT, the
-    /// page classes, cross-format counters and raster.stats are final and
-    /// the GS threads are idle until the next command. Prints the deferred
-    /// gs log lines.
-    /// `wait_tag` is the bench phase tag (common/phase.h) shown while waiting.
-    void sync(u8 wait_tag = phase::GsWaitSync);
+    /// Also counts stats.prims.
+    void draw(const Prim& p, const GsRegs& regs, bool ok) override;
+    void clut_load(u64 tex0, u64 texclut) override;
+    void copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) override;
+    void image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::span<const u8> bytes) override;
+    void capture(const GsPriv& priv, bool odd_field, u64 index) override;
+    /// Also leaves the GS threads idle until the next command and prints the
+    /// deferred gs log lines.
+    void sync(u8 wait_tag = phase::GsWaitSync) override;
 
-    /// The oldest finished capture, if any.
-    bool take_capture(Frame& out, u64& index);
-    /// Captures handed over and not yet taken.
-    u64 captures_in_flight() const { return caps_issued_ - caps_taken_; }
-    /// Blocks until the oldest capture in flight is finished.
-    void wait_capture();
+    bool take_capture(Frame& out, u64& index) override;
+    u64 captures_in_flight() const override { return caps_issued_ - caps_taken_; }
+    void wait_capture() override;
 
     unsigned workers() const { return static_cast<unsigned>(threads_.size()); }
 

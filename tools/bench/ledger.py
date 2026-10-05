@@ -2,7 +2,7 @@
 """Determinism ledger (M7): every speed change must reproduce these state
 hashes bit for bit.
 
-    python3 tools/bench/ledger.py --ps2emu build/release/ps2emu [--record] [--jobs 4] [--extra '--jit']
+    python3 tools/bench/ledger.py --ps2emu build/release/ps2emu [--record] [--jobs 4] [--extra '--jit'] [--max-frames N]
 
 tests/determinism/ledger.txt rows:  <rom file> | <input script or -> | <frames> | <state_hash or ?> [| mc1=fresh]
 The optional fifth column boots with a freshly formatted memory card in slot 1
@@ -44,14 +44,22 @@ def main():
     ap.add_argument('--record', action='store_true')
     ap.add_argument('--jobs', type=int, default=4)
     ap.add_argument('--extra', default='', help="extra run flags, e.g. '--jit' or '--gs-threads 4'")
+    ap.add_argument('--max-frames', type=int, default=0,
+                    help='only the rows of at most this many frames (the quick tier, DECISIONS #111); 0 = all')
     args = ap.parse_args()
     lines = open(LEDGER, encoding='utf-8').read().splitlines()
     rows = []
+    skipped = 0
     for i, line in enumerate(lines):
         if not line.strip() or line.lstrip().startswith('#'):
             continue
         parts = [p.strip() for p in line.split('|')]
+        if args.max_frames and int(parts[2]) > args.max_frames:
+            skipped += 1
+            continue
         rows.append((i, parts))
+    if skipped:
+        print(f'ledger: {skipped} rows over {args.max_frames} frames skipped (quick tier)')
     with cf.ThreadPoolExecutor(max_workers=args.jobs) as ex:
         results = list(ex.map(lambda r: run_row(args, r[1]), rows))
     bad = 0

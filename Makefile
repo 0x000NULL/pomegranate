@@ -14,6 +14,9 @@
 #   make regress  replay tests/regress/* (one process per game, in parallel) and diff frame hashes
 #   make sweep    boot every ROM headless for 1800 frames -> runs/sweep/SUMMARY.md, COMPAT.md
 #   make ledger   recompute the determinism ledger hashes (M7: must stay identical)
+#   make quick    the per-commit gate (DECISIONS #111): check, then the ledger rows and
+#                 regress games of at most QUICK_FRAMES frames under --jit; the full
+#                 ledger and regress run at every stage close and before a tag
 #   make bench    Disgaea 3D-scene / boot speed benchmark (M7)
 #   make mips     rebuild tests/mips/bin/* in the ps2dev container
 #   make image    (re)build the ps2emu-build docker image
@@ -21,12 +24,12 @@
 #                 container -> runs/win/ (exe + SDL3.dll + libwinpthread-1.dll)
 #   make gui      the Linux window (SDL3, static; `gui` preset) -> build/gui/ps2emu (M11)
 
-.PHONY: all configure build check test info run run1 run2 regress sweep ledger bench mips image clean shell win gui
+.PHONY: all configure build check test info run run1 run2 regress sweep ledger bench mips image clean shell win gui quick ledger-quick regress-quick
 
 ifeq ($(PS2EMU_IN_CONTAINER),)
 # ---------------------------------------------------------------- host side
 COMPOSE := docker compose
-all build configure check test info run1 run2 regress sweep ledger bench clean gui:
+all build configure check test info run1 run2 regress sweep ledger bench clean gui quick ledger-quick regress-quick:
 	$(COMPOSE) run --rm build make $@
 run:
 	$(COMPOSE) run --rm build make run ID="$(ID)" FRAMES="$(FRAMES)" RUNFLAGS="$(RUNFLAGS)"
@@ -100,8 +103,18 @@ regress: build
 
 # M7: determinism ledger (tests/determinism/ledger.txt); M9: the speed bench
 # (Disgaea 3D, God of War II, Kingdom Hearts II scenes; DECISIONS #84).
+LEDGER_JOBS ?= 12
 ledger: build
-	python3 tools/bench/ledger.py --ps2emu $(PS2EMU) --jobs 4
+	python3 tools/bench/ledger.py --ps2emu $(PS2EMU) --jobs $(LEDGER_JOBS)
+
+# M12 G0 (DECISIONS #111): the per-commit tier. The full ledger (plain
+# interpreter) and regress stay the gate at each stage close and before a tag.
+QUICK_FRAMES ?= 10000
+ledger-quick: build
+	python3 tools/bench/ledger.py --ps2emu $(PS2EMU) --jobs $(LEDGER_JOBS) --max-frames $(QUICK_FRAMES) --extra "--jit --gs-threads 2"
+regress-quick: build
+	python3 tools/sweep/regress_par.py --ps2emu $(PS2EMU) --jobs $(REGRESS_JOBS) --max-frames $(QUICK_FRAMES)
+quick: check ledger-quick regress-quick
 bench: build
 	sh tools/bench/scenes.sh $(PS2EMU)
 

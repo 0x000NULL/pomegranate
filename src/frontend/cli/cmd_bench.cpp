@@ -3,7 +3,12 @@
 //   ps2emu bench <image> [--frames N] [--warmup W] [--input F]
 //                        [--load-state S] [--save-state S] [--mc1 F] [--mc2 F]
 //                        [--jit] [--gs-threads N] [--phases] [--vu-sync-stats] [--frame-sync]
-//                        [--gs-stats] [--jit-stats]
+//                        [--gs-stats] [--jit-stats] [--gs soft|null]
+//
+// M12 G0: --gs null drops every GS memory command (gs/gs_null.h), so the
+// numbers are the emulation thread's alone - the ceiling a faster GS could
+// reach. The game may take another path than with a real GS (downloads read
+// stale memory); a diagnostic, refused with --save-state.
 //
 // Boots like `run`, optionally loads a state, runs W untimed warm-up frames,
 // then times N frames and reports emulated frames per second, % of real
@@ -59,7 +64,7 @@ int usage() {
         "usage: ps2emu bench <image> [--frames N] [--warmup W] [--input F] [--load-state S]\n"
         "                    [--save-state S] [--mc1 F] [--mc2 F] [--jit] [--no-vu-jit]\n"
         "                    [--gs-threads N] [--phases] [--pc-sample F] [--vu-sync-stats]\n"
-        "                    [--frame-sync]\n",
+        "                    [--frame-sync] [--gs-stats] [--jit-stats] [--gs soft|null]\n",
         stderr);
     return 2;
 }
@@ -168,6 +173,7 @@ int cmd_bench(int argc, char** argv) {
     bool gs_stats = false, jit_stats = false;
     std::string pc_sample;  // M9: --pc-sample FILE (Linux, pc_sample.h)
     unsigned gs_threads = 0;
+    MachineConfig::GsKind gs_kind = MachineConfig::GsKind::Soft;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--frames" && i + 1 < argc) {
@@ -202,6 +208,15 @@ int cmd_bench(int argc, char** argv) {
             s64 n = 0;
             if (!parse_s64(argv[++i], n) || n > 64) return usage();
             gs_threads = static_cast<unsigned>(n);
+        } else if ((a == "--gs" && i + 1 < argc) || a.rfind("--gs=", 0) == 0) {
+            // M12 G0: soft (default) or null (gs_null.h: no GS cost at all).
+            const std::string k = a == "--gs" ? std::string(argv[++i]) : a.substr(5);
+            if (k == "soft")
+                gs_kind = MachineConfig::GsKind::Soft;
+            else if (k == "null")
+                gs_kind = MachineConfig::GsKind::Null;
+            else
+                return usage();
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (image.empty()) {
@@ -211,6 +226,11 @@ int cmd_bench(int argc, char** argv) {
         }
     }
     if (image.empty()) return usage();
+    if (gs_kind == MachineConfig::GsKind::Null && !save_state.empty()) {
+        // GS memory never changes under --gs null: the state would be wrong.
+        std::fputs("ps2emu: --save-state cannot be used with --gs null\n", stderr);
+        return 2;
+    }
 
     cli::Boot boot;
     std::string err;
@@ -229,6 +249,7 @@ int cmd_bench(int argc, char** argv) {
     cfg.jit = jit;
     cfg.vu_jit = vu_jit;
     cfg.gs_threads = gs_threads;
+    cfg.gs = gs_kind;
     cfg.vu_sync_probe = sync_stats;
     Machine m(cfg);
     std::unique_ptr<disc::BlockDevice> dev = disc::open_image(image, &err);
@@ -260,6 +281,8 @@ int cmd_bench(int argc, char** argv) {
     const u64 f0 = m.frames(), ee0 = m.core().s.instructions, iop0 = m.iop_core().s.instructions;
     const u64 vu0 = m.vu(1).pairs(), px0 = m.raster().stats.pixels;
     const gs::GsThread::Diag gd0 = m.gs_thread_diag();
+    const gs::Gs::Traffic tr0 = m.gs().traffic();
+    const u64 clut0 = m.gs_mem().clut_generation();
     const ee::jit::EeJit& jt = m.core().jit;
     const u64 jc0 = jt.blocks_compiled, jr0 = jt.blocks_run, jf0 = jt.fallbacks, je0 = jt.evictions, js0 = jt.stale,
               ja0 = jt.arena_resets;
@@ -398,6 +421,17 @@ int cmd_bench(int argc, char** argv) {
         }
     }
     if (gs_stats) {
+        // M12 G0: GS memory traffic per timed frame (gs.h Gs::Traffic); CLUT
+        // loads are GsMemory's generation steps (none under --gs null).
+        const gs::Gs::Traffic& tr = m.gs().traffic();
+        const double nf = df ? static_cast<double>(df) : 1.0;
+        auto pf = [&](u64 now, u64 then) { return static_cast<double>(now - then) / nf; };
+        std::printf("gs_traffic per frame: images %.1f (%.1f KB) downloads %.2f (reads %.1f, %.1f KB) copies %.1f "
+                    "tex0 %.1f clut_loads %.1f\n",
+                    pf(tr.images, tr0.images), pf(tr.image_bytes, tr0.image_bytes) / 1024.0,
+                    pf(tr.downloads, tr0.downloads), pf(tr.download_reads, tr0.download_reads),
+                    pf(tr.download_bytes, tr0.download_bytes) / 1024.0, pf(tr.copies, tr0.copies),
+                    pf(tr.tex0_writes, tr0.tex0_writes), pf(m.gs_mem().clut_generation(), clut0));
         const gs::SpanDiag& sd = gs::g_span_diag;
         static constexpr const char* kKind[2] = {"triangles", "sprites"};
         for (unsigned k = 0; k < 2; ++k)

@@ -65,7 +65,7 @@ class Intc;
 namespace ps2::gs {
 
 class Rasterizer;
-class GsThread;
+class GsBackend;
 
 class Gs final : public MmioHandler {
 public:
@@ -75,11 +75,24 @@ public:
 
     Gs(GsMemory& mem, Rasterizer& raster, ee::Intc& intc);
 
-    /// M7 (lane T): hand the work that touches GS memory (draws, transfers,
-    /// copies, CLUT loads) to a GS thread instead of doing it here; every
-    /// register stays on this side (gs_thread.h). nullptr = synchronous.
-    /// Construction-time wiring, not saved.
-    void set_async(GsThread* t) { async_ = t; }
+    /// M7 (lane T), M12: hand the work that touches GS memory (draws,
+    /// transfers, copies, CLUT loads) to a backend instead of doing it here;
+    /// every register stays on this side (gs_backend.h). nullptr =
+    /// synchronous. Construction-time wiring, not saved.
+    void set_async(GsBackend* b) { async_ = b; }
+
+    /// M12 G0: GS memory traffic through this front end (cumulative), for
+    /// `bench --gs-stats` (host-side, not saved, never affects emulation).
+    struct Traffic {
+        u64 images = 0;          ///< host->local transfers started (TRXDIR 0)
+        u64 image_bytes = 0;     ///< ... bytes stored
+        u64 downloads = 0;       ///< local->host transfers started (TRXDIR 1)
+        u64 download_reads = 0;  ///< image_read calls that handed out data (each a GS sync)
+        u64 download_bytes = 0;
+        u64 copies = 0;          ///< local->local copies (TRXDIR 2)
+        u64 tex0_writes = 0;     ///< TEX0/TEX2 writes (each a possible CLUT load)
+    };
+    const Traffic& traffic() const { return traffic_; }
 
     void reset();  ///< power-on: general + privileged registers, queue, transfer
 
@@ -145,7 +158,8 @@ private:
     GsMemory& mem_;
     Rasterizer& raster_;
     ee::Intc& intc_;
-    GsThread* async_ = nullptr;
+    GsBackend* async_ = nullptr;
+    Traffic traffic_;
     GsRegs regs_;
     GsPriv priv_;
     GsMemory::Trx trx_;

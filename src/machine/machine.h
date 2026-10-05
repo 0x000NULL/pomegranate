@@ -48,6 +48,7 @@
 #include "gs/gs_crtc.h"
 #include "gs/gs_mem.h"
 #include "gs/gs_raster.h"
+#include "gs/gs_null.h"
 #include "gs/gs_thread.h"
 #include "iop/hle/iop_hle.h"
 #include "iop/iop_core.h"
@@ -89,6 +90,11 @@ struct MachineConfig {
     /// thread; N >= 1 = a GS front thread plus N raster workers splitting
     /// each primitive into screen bands. Bit-identical for every N (ledger).
     unsigned gs_threads = 0;
+    /// M12 G0: Null drops every GS memory command (gs_null.h) - a diagnostic
+    /// for `bench`, never deterministic against Soft; gs_threads is then
+    /// ignored. Soft = the software rasterizer as gs_threads says.
+    enum class GsKind : u8 { Soft, Null };
+    GsKind gs = GsKind::Soft;
     /// M9 wave 6 (stage 0): count the EE side's touches of the VU1 domain
     /// (common/sync_probe.h) through gates in front of VIF1, the GIF, the GS
     /// privileged registers and VU1 memory (machine/domain_gate.h). The
@@ -403,9 +409,12 @@ private:
     std::unique_ptr<disc::Iso9660> iso_;
 
     gs::Crtc crtc_;
-    // M7 (lane T): the GS thread (cfg_.gs_threads > 0), else null. Declared
-    // after gs_mem_ / raster_ so it is destroyed (joined) before them.
-    std::unique_ptr<gs::GsThread> gs_thread_;
+    // M7 (lane T), M12: the GS backend (gs_backend.h), else null
+    // (synchronous). Declared after gs_mem_ / raster_ so it is destroyed
+    // (joined) before them. gs_thread_ is the same object when it is the
+    // software GS thread (its diagnostics), else null.
+    std::unique_ptr<gs::GsBackend> gs_backend_;
+    gs::GsThread* gs_thread_ = nullptr;
     gs::Frame frame_;
     u64 frame_index_ = 0;
     u64 frames_nonblack_ = 0;
