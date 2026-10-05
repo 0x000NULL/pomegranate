@@ -97,13 +97,13 @@ run2: build
 
 # One process per game, REGRESS_JOBS at a time, each capped by a timeout
 # (tools/sweep/regress_par.py; logs in runs/regress/).
-REGRESS_JOBS ?= 12
+REGRESS_JOBS ?= 8
 regress: build
 	python3 tools/sweep/regress_par.py --ps2emu $(PS2EMU) --jobs $(REGRESS_JOBS)
 
 # M7: determinism ledger (tests/determinism/ledger.txt); M9: the speed bench
 # (Disgaea 3D, God of War II, Kingdom Hearts II scenes; DECISIONS #84).
-LEDGER_JOBS ?= 12
+LEDGER_JOBS ?= 8
 ledger: build
 	python3 tools/bench/ledger.py --ps2emu $(PS2EMU) --jobs $(LEDGER_JOBS)
 

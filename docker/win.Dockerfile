@@ -3,11 +3,13 @@
 # #107), pinned by version and sha256. `make win` on the host runs `make
 # win` in here; the Linux `build` image stays the gate and is not derived
 # from this one. The base image is pinned by digest (ubuntu:24.04, 2026-10-03).
+# glslang-tools compiles the GPU GS's shaders (M12, DECISIONS #111); the exe
+# opens vulkan-1.dll at run time, so nothing Vulkan is linked.
 FROM ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 \
-        cmake ninja-build make ccache curl ca-certificates \
+        cmake ninja-build make ccache curl ca-certificates glslang-tools \
     && rm -rf /var/lib/apt/lists/*
 
 ARG SDL3_VERSION=3.4.18

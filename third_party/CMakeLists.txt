@@ -23,3 +23,9 @@ if(PS2EMU_CHD)
     Z7_ST ZSTD_DISABLE_ASM)
   target_compile_options(chdr PRIVATE -w)
 endif()
+
+# Vulkan-Headers (Apache-2.0 OR MIT) - the C headers only (M12, DECISIONS
+# #111). Nothing links Vulkan: src/gpu/vk.cpp opens the loader at run time
+# (VK_NO_PROTOTYPES). See Vulkan-Headers/UPSTREAM_COMMIT.
+add_library(vulkan_headers INTERFACE)
+target_include_directories(vulkan_headers SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/Vulkan-Headers/include)

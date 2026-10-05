@@ -20,6 +20,7 @@ stage() {  # stage <dir> <platform>: README, notices and licenses
     cp third_party/libchdr/LICENSE.txt "$1/licenses/libchdr-LICENSE.txt"
     cp third_party/libchdr/deps/lzma-26.02/LICENSE "$1/licenses/lzma-LICENSE"
     cp third_party/SDL_GameControllerDB/LICENSE "$1/licenses/SDL_GameControllerDB-LICENSE"
+    cp third_party/Vulkan-Headers/LICENSE.md "$1/licenses/Vulkan-Headers-LICENSE.md"
     cp assets/fonts/Archivo-OFL.txt assets/fonts/IBMPlexMono-OFL.txt \
        assets/fonts/SourceSerif4-LICENSE.md "$1/licenses/"
 }

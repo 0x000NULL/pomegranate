@@ -1,7 +1,10 @@
 # Linux build environment for ps2emu. All emulator builds and `make check`
 # (ASan/UBSan) run here; the Windows host only drives docker compose. SDL3
 # (DECISIONS #107; M11 #94): the check preset also builds the window, and its
-# gui_smoke test drives it with SDL's dummy video and audio drivers.
+# gui_smoke test drives it with SDL's dummy video and audio drivers. M12
+# (DECISIONS #111): glslang-tools compiles the GPU GS's shaders; the Vulkan
+# loader and Mesa's lavapipe (mesa-vulkan-drivers, a CPU Vulkan device) run
+# the vulkan tests - there is no GPU in the container.
 # The base image is pinned by digest (ubuntu:24.04, 2026-10-03).
 FROM ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 ENV DEBIAN_FRONTEND=noninteractive
@@ -12,6 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
         libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
         libdrm-dev libgbm-dev libegl-dev libgl-dev libgles-dev \
+        glslang-tools libvulkan1 mesa-vulkan-drivers \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf /usr/bin/clang-18 /usr/local/bin/clang \
     && ln -sf /usr/bin/clang++-18 /usr/local/bin/clang++

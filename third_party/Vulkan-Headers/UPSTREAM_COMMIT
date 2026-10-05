@@ -1,0 +1,4 @@
+KhronosGroup/Vulkan-Headers 6802bb4733b63ed5efd3adb308a6c885ef180ea1 (tag vulkan-sdk-1.4.363.0)
+source tarball sha256 9044fbb356160e43201dc2094acb44c8a906722a63a35f48fc0f051579db9bb6
+vendored: include/vulkan/*.h (C headers only, no .hpp), include/vk_video/, LICENSE.md (Apache-2.0)
+M12 G1, DECISIONS #111

@@ -16,6 +16,9 @@ Built into ps2emu (every platform)
 - stb_truetype, stb_image, stb_image_write by Sean Barrett (public domain
   or MIT, at the user's choice; used under the public-domain alternative)
 - SDL_GameControllerDB (zlib)               licenses/SDL_GameControllerDB-LICENSE
+- Vulkan-Headers 1.4.363 (Apache-2.0 OR MIT; declarations only, for
+  `--gs=gpu`; the Vulkan loader itself is the system's, opened at run time)
+                                            licenses/Vulkan-Headers-LICENSE.md
 - SDL 3.4.18 (zlib), in the Linux build      see below
 - Fonts, embedded in the program (SIL Open Font License 1.1):
   - Archivo                                 licenses/Archivo-OFL.txt

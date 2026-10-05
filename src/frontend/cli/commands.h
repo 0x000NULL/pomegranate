@@ -12,6 +12,8 @@ int cmd_bench(int argc, char** argv);
 int cmd_mc(int argc, char** argv);
 /// One GUI screen with sample models as a PNG (M11, src/ui).
 int cmd_ui_render(int argc, char** argv);
+/// The Vulkan device and the GPU smoke check (M12 G1, gpu/smoke.h).
+int cmd_gpu(int argc, char** argv);
 #ifdef PS2EMU_HAVE_SDL
 /// SDL3 window (src/frontend/sdl/play.cpp); PS2EMU_SDL=ON builds only.
 int cmd_play(int argc, char** argv);

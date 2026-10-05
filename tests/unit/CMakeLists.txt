@@ -4,8 +4,13 @@ target_include_directories(ps2emu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ps2emu_tests PRIVATE ps2emu_core ps2emu_ui doctest)
 ps2emu_strict(ps2emu_tests)
 
-# Fast doctests (everything except the ELF-level runs).
-add_test(NAME unit COMMAND ps2emu_tests --test-case-exclude=EE\ elf:*,IOP\ irx:*)
+# Fast doctests (everything except the ELF-level runs and Vulkan).
+add_test(NAME unit COMMAND ps2emu_tests --test-case-exclude=EE\ elf:*,IOP\ irx:*,GPU\ *)
+# M12 (DECISIONS #111): the GPU tests, on whatever Vulkan device there is -
+# Mesa's lavapipe in the build container. LeakSanitizer is off for them: the
+# Vulkan driver keeps allocations past exit that are not ours.
+add_test(NAME vulkan COMMAND ps2emu_tests --test-case=GPU\ *)
+set_tests_properties(vulkan PROPERTIES LABELS vulkan ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
 # ELF-level runs: own guest programs + ps2autotests (EE ELFs and IOP IRX
 # modules), in-process Machine.
 add_test(NAME elf COMMAND ps2emu_tests --test-case=EE\ elf:*,IOP\ irx:*)
