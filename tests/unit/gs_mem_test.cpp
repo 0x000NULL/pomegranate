@@ -623,3 +623,38 @@ TEST_CASE("GS mem: host->local transfer in one chunk or byte by byte (memory and
         CHECK(ta.active == tb.active);
     }
 }
+
+TEST_CASE("GS mem: a cursor-only host->local transfer (store = false) leaves the transfer as a storing one does") {
+    // M12 S1: trx_write(store = false) advances whole pixels in closed form;
+    // after every chunk, of random sizes, its byte count and the transfer
+    // (cursor, carry bytes, active) must equal the storing per-pixel walk's.
+    for (u32 p : {psm::CT32, psm::CT24, psm::CT16, psm::T8, psm::T4, psm::Z16}) {
+        for (u32 seed = 1; seed <= 20; ++seed) {
+            Rng r{p * 97u + seed};
+            const u32 w = 1u + r.next() % 70u, h = 1u + r.next() % 9u;
+            const u64 bb = bitblt(0, 0, 0, 64, 2, p), pos = trxpos(0, 0, r.next() % 64u, r.next() % 64u),
+                      reg = trxreg(w, h);
+            GsMemory mem;
+            GsMemory::Trx ts, tc;
+            REQUIRE(GsMemory::trx_begin(ts, 0, bb, pos, reg));
+            REQUIRE(GsMemory::trx_begin(tc, 0, bb, pos, reg));
+            std::vector<u8> data(w * h * 4u + 64u);
+            for (u8& v : data) v = static_cast<u8>(r.next());
+            size_t i = 0;
+            while (i < data.size() && ts.active) {
+                const size_t n = std::min<size_t>(data.size() - i, 1u + r.next() % 300u);
+                const std::span<const u8> chunk(&data[i], n);
+                const size_t ns = mem.trx_write(ts, chunk);
+                const size_t nc = mem.trx_write(tc, chunk, false);
+                REQUIRE(ns == nc);
+                CHECK(ts.x == tc.x);
+                CHECK(ts.y == tc.y);
+                CHECK(ts.active == tc.active);
+                CHECK(ts.carry_n == tc.carry_n);
+                CHECK(std::equal(ts.carry, ts.carry + sizeof ts.carry, tc.carry));
+                i += ns == 0 ? n : ns;
+            }
+            CHECK(!tc.active);
+        }
+    }
+}

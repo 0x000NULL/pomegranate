@@ -248,8 +248,13 @@ u64 SpinSkip::fast_forward(EeCore& c, const Verdict& v, Cycles target, u64 max_k
     const u64 n = k * v.len;
     const u32 pos = c.s.pc_ring_pos;
     const u64 fill = std::min<u64>(n, kPcRingSize);
-    for (u64 t = n - fill; t < n; ++t)
-        c.s.pc_ring[(pos + static_cast<u32>(t)) & (kPcRingSize - 1)] = v.head + 4u * static_cast<u32>(t % v.len);
+    // One division for the first written iteration, then a wrapping step
+    // (M12 S1: the per-iteration u64 modulo showed in the PC profile).
+    u32 j = static_cast<u32>((n - fill) % v.len);
+    for (u64 t = n - fill; t < n; ++t) {
+        c.s.pc_ring[(pos + static_cast<u32>(t)) & (kPcRingSize - 1)] = v.head + 4u * j;
+        if (++j == v.len) j = 0;
+    }
     c.s.pc_ring_pos = pos + static_cast<u32>(n);
     c.s.cycles += static_cast<Cycles>(k) * per;
     c.s.instructions += n;

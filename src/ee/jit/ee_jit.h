@@ -88,7 +88,7 @@ public:
     using BlockFn = u32 (*)(EeState*, const u8*, Cycles);
 
     static constexpr u32 kMaxOps = 32;
-    static constexpr u32 kEntries = 1u << 18;  // direct-mapped by pc (M9: 1 MB of code before two pcs share a slot)
+    static constexpr u32 kEntries = 1u << 20;  // direct-mapped by pc (M12 S1: 4 MB of code before two pcs share a slot)
     static constexpr size_t kArenaBytes = size_t{256} << 20;  // M9: God of War II outgrew 64 MB
 
     /// One table slot; the exit stub reads it (layout fixed).

@@ -336,6 +336,19 @@ size_t GsMemory::trx_write(Trx& t, std::span<const u8> data, bool store) {
     const u32 nb = stream_bytes(t.psm);
     const Swz sw = store ? swz(t.psm, t.bp, t.bw) : Swz{};  // only stores use it
     size_t i = 0;
+    if (!store && nb != 0 && t.carry_n == 0 && t.active && data.size() >= nb) {
+        // M12 S1: the cursor of a run of whole pixels in closed form - what
+        // the per-pixel loop below leaves, including carry[] holding the
+        // last pixel's bytes and x = 0, y = h, active = false at the end.
+        const u64 left = static_cast<u64>(t.h - t.y) * t.w - t.x;
+        const u64 p = std::min<u64>(data.size() / nb, left);
+        const u64 at = static_cast<u64>(t.y) * t.w + t.x + p;
+        t.y = static_cast<u32>(at / t.w);
+        t.x = static_cast<u32>(at % t.w);
+        if (p == left) t.active = false;
+        i = static_cast<size_t>(p) * nb;
+        for (u32 k = 0; k < nb; ++k) t.carry[k] = data[i - nb + k];
+    }
     while (i < data.size() && t.active) {
         if (nb != 0 && t.carry_n == 0 && data.size() - i >= nb) {
             // A whole pixel in this chunk: assembled directly. The carry
