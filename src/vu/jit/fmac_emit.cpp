@@ -25,117 +25,120 @@ constexpr Table make_table() {
 }
 const Table kTable = make_table();
 
-Mem k(int i) { return mem(RAX, 16 * i); }
-Mem kdest(unsigned d) { return mem(RAX, static_cast<s32>(offsetof(Table, dest) + 16u * (d & 15u))); }
+Mem k(Reg t, int i) { return mem(t, 16 * i); }
+Mem kdest(Reg t, unsigned d) { return mem(t, static_cast<s32>(offsetof(Table, dest) + 16u * (d & 15u))); }
 
 /// d = the exponent fields of s (inl::expo).
-void expo(X64& a, Xmm d, Xmm s) {
+void expo(X64& a, Reg t, Xmm d, Xmm s) {
     a.vshift(VPSRLD, d, s, 23);
-    a.vop(VPAND, d, d, k(kFF));
+    a.vop(VPAND, d, d, k(t, kFF));
 }
 
 /// x = exponent-0 lanes of x as signed zeros (inl::sanitize); e = expo(x).
 /// Clobbers xmm4, xmm5.
-void sanitize(X64& a, Xmm x, Xmm e) {
-    a.vop(VPCMPEQD, 4, e, k(kZero));
-    a.vop(VPAND, 5, x, k(kSign));
+void sanitize(X64& a, Reg t, Xmm x, Xmm e) {
+    a.vop(VPCMPEQD, 4, e, k(t, kZero));
+    a.vop(VPAND, 5, x, k(t, kSign));
     a.vpblendvb(x, x, 5, 4);
 }
 
 /// inl::add4 on xmm0, xmm1 (its fast path; unsafe -> cold).
-void add_core(X64& a, X64::Label cold) {
-    expo(a, 2, 0);
-    expo(a, 3, 1);
+void add_core(X64& a, Reg t, X64::Label cold) {
+    expo(a, t, 2, 0);
+    expo(a, t, 3, 1);
     // add_unsafe: (gap > 63 either way, both nonzero) or an exponent > 253.
     a.vop(VPSUBD, 4, 2, 3);
-    a.vop(VPCMPGTD, 4, 4, k(k63));
+    a.vop(VPCMPGTD, 4, 4, k(t, k63));
     a.vop(VPSUBD, 5, 3, 2);
-    a.vop(VPCMPGTD, 5, 5, k(k63));
+    a.vop(VPCMPGTD, 5, 5, k(t, k63));
     a.vop(VPOR, 4, 4, 5);
-    a.vop(VPCMPEQD, 5, 2, k(kZero));
+    a.vop(VPCMPEQD, 5, 2, k(t, kZero));
     a.vop(VPANDN, 4, 5, 4);
-    a.vop(VPCMPEQD, 5, 3, k(kZero));
+    a.vop(VPCMPEQD, 5, 3, k(t, kZero));
     a.vop(VPANDN, 4, 5, 4);
-    a.vop(VPCMPGTD, 5, 2, k(k253));
+    a.vop(VPCMPGTD, 5, 2, k(t, k253));
     a.vop(VPOR, 4, 4, 5);
-    a.vop(VPCMPGTD, 5, 3, k(k253));
+    a.vop(VPCMPGTD, 5, 3, k(t, k253));
     a.vop(VPOR, 4, 4, 5);
     a.vptest(4, 4);
     a.jcc(CC_NE, cold);
-    sanitize(a, 0, 2);
-    sanitize(a, 1, 3);
+    sanitize(a, t, 0, 2);
+    sanitize(a, t, 1, 3);
     a.vaddps_rz(0, 0, 1);
     // add_flags
-    a.vop(VPAND, 1, 0, k(kSign));      // sign
+    a.vop(VPAND, 1, 0, k(t, kSign));      // sign
     a.vshift(VPSRAD, 2, 0, 31);
-    a.vop(VPAND, 2, 2, k(k2));         // sflag
-    a.vop(VPAND, 3, 0, k(kMag));
-    a.vop(VPCMPEQD, 3, 3, k(kZero));   // zero
-    expo(a, 4, 0);
-    a.vop(VPCMPEQD, 4, 4, k(kZero));
+    a.vop(VPAND, 2, 2, k(t, k2));         // sflag
+    a.vop(VPAND, 3, 0, k(t, kMag));
+    a.vop(VPCMPEQD, 3, 3, k(t, kZero));   // zero
+    expo(a, t, 4, 0);
+    a.vop(VPCMPEQD, 4, 4, k(t, kZero));
     a.vop(VPANDN, 4, 3, 4);            // denorm = exponent 0 and not zero
     a.vpblendvb(0, 0, 1, 4);           // denorm -> the signed zero
-    a.vop(VPAND, 5, 3, k(k1));
+    a.vop(VPAND, 5, 3, k(t, k1));
     a.vop(VPOR, 5, 5, 2);              // zero -> sflag | Z, else sflag
-    a.vop(VPAND, 1, 4, k(k5));
+    a.vop(VPAND, 1, 4, k(t, k5));
     a.vop(VPOR, 5, 5, 1);              // denorm -> sflag | U | Z
 }
 
 /// inl::mul4's product on xmm0, xmm1 into xmm0 (unsafe -> cold).
-void mul_core(X64& a, X64::Label cold) {
-    expo(a, 2, 0);
-    expo(a, 3, 1);
+void mul_core(X64& a, Reg t, X64::Label cold) {
+    expo(a, t, 2, 0);
+    expo(a, t, 3, 1);
     // ok = (exponent sum in [128, 380]) or a zero exponent, and no 255.
     a.vop(VPADDD, 4, 2, 3);
-    a.vop(VPCMPGTD, 5, 4, k(k380));
-    a.vop(VPCMPGTD, 4, 4, k(k127));
+    a.vop(VPCMPGTD, 5, 4, k(t, k380));
+    a.vop(VPCMPGTD, 4, 4, k(t, k127));
     a.vop(VPANDN, 4, 5, 4);
-    a.vop(VPCMPEQD, 5, 2, k(kZero));
+    a.vop(VPCMPEQD, 5, 2, k(t, kZero));
     a.vop(VPOR, 4, 4, 5);
-    a.vop(VPCMPEQD, 5, 3, k(kZero));
+    a.vop(VPCMPEQD, 5, 3, k(t, kZero));
     a.vop(VPOR, 4, 4, 5);
-    a.vop(VPCMPEQD, 5, 2, k(k255));
+    a.vop(VPCMPEQD, 5, 2, k(t, k255));
     a.vop(VPANDN, 4, 5, 4);
-    a.vop(VPCMPEQD, 5, 3, k(k255));
+    a.vop(VPCMPEQD, 5, 3, k(t, k255));
     a.vop(VPANDN, 4, 5, 4);
     a.vop(VPCMPEQD, 5, 5, 5);  // all ones
     a.vptest(4, 5);            // CF = every lane ok
     a.jcc(CC_AE, cold);
-    sanitize(a, 0, 2);
-    sanitize(a, 1, 3);
+    sanitize(a, t, 0, 2);
+    sanitize(a, t, 1, 3);
     a.vmulps_rz(0, 0, 1);
 }
 
 }  // namespace
 
-void emit_fmac_fast(X64& a, FmacForm::Op op, const Mem& acc, X64::Label cold) {
-    a.mov_imm64(RAX, reinterpret_cast<u64>(&kTable));
+const void* fmac_table() { return &kTable; }
+
+void emit_fmac_fast(X64& a, FmacForm::Op op, const Mem& acc, X64::Label cold, Reg t) {
+    if (t == RAX) a.mov_imm64(RAX, reinterpret_cast<u64>(&kTable));
     switch (op) {
         case FmacForm::Sub:
-            a.vop(VPXOR, 1, 1, k(kSign));
+            a.vop(VPXOR, 1, 1, k(t, kSign));
             [[fallthrough]];
-        case FmacForm::Add: add_core(a, cold); break;
+        case FmacForm::Add: add_core(a, t, cold); break;
         case FmacForm::Mul:
-            mul_core(a, cold);
+            mul_core(a, t, cold);
             // mul_flags
             a.vshift(VPSRAD, 2, 0, 31);
-            a.vop(VPAND, 2, 2, k(k2));
-            a.vop(VPAND, 3, 0, k(kMag));
-            a.vop(VPCMPEQD, 3, 3, k(kZero));
-            a.vop(VPAND, 3, 3, k(k1));
+            a.vop(VPAND, 2, 2, k(t, k2));
+            a.vop(VPAND, 3, 0, k(t, kMag));
+            a.vop(VPCMPEQD, 3, 3, k(t, kZero));
+            a.vop(VPAND, 3, 3, k(t, k1));
             a.vop(VPOR, 5, 2, 3);
             break;
         default:  // Madd / Msub: acc +- the product (an exact product; the sum is add4)
-            mul_core(a, cold);
-            if (op == FmacForm::Msub) a.vop(VPXOR, 0, 0, k(kSign));
+            mul_core(a, t, cold);
+            if (op == FmacForm::Msub) a.vop(VPXOR, 0, 0, k(t, kSign));
             a.vmovdqu_load(1, acc);
-            add_core(a, cold);
+            add_core(a, t, cold);
             break;
     }
     a.vzeroupper();
 }
 
-void emit_fmac_store(X64& a, unsigned dest, bool dst_ok, const Mem& dst, const Mem& mac, const Mem& status) {
+void emit_fmac_store(X64& a, unsigned dest, bool dst_ok, const Mem& dst, const Mem& mac, const Mem& status,
+                     Reg t) {
     dest &= 15u;
     if (dest != 0) {
         // Lanes reversed so a sign mask is in MAC order (x = bit 3).
@@ -185,9 +188,9 @@ void emit_fmac_store(X64& a, unsigned dest, bool dst_ok, const Mem& dst, const M
         a.vmovdqu_store(dst, 0);
         return;
     }
-    a.mov_imm64(RAX, reinterpret_cast<u64>(&kTable));
+    if (t == RAX) a.mov_imm64(RAX, reinterpret_cast<u64>(&kTable));
     a.vmovdqu_load(3, dst);
-    a.vmovdqu_load(4, kdest(dest));
+    a.vmovdqu_load(4, kdest(t, dest));
     a.vpblendvb(0, 3, 0, 4);
     a.vmovdqu_store(dst, 0);
 }

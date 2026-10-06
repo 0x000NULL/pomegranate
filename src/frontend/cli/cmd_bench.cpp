@@ -150,6 +150,15 @@ struct SliceStats {
                     ", epilogue restarts %" PRIu64 "\n",
                     100.0 * static_cast<double>(busy_slices) / ns, static_cast<double>(probe::g_sync.vu1_starts) / nf,
                     probe::g_sync.idle_restart, probe::g_sync.epilogue_restart);
+        const probe::SyncProbe& sp = probe::g_sync;
+        std::printf("vu_sync: dma steps/frame %.0f: stalled %.0f (took nothing %.0f), stall-poll retries %.0f, "
+                    "retries that took data/frame:",
+                    static_cast<double>(sp.dma_steps) / nf, static_cast<double>(sp.dma_stalled) / nf,
+                    static_cast<double>(sp.dma_stalled_zero) / nf, static_cast<double>(sp.dma_polls) / nf);
+        for (size_t ch = 0; ch < sp.dma_polls_accepted.size(); ++ch)
+            if (sp.dma_polls_accepted[ch])
+                std::printf(" ch%zu %.1f", ch, static_cast<double>(sp.dma_polls_accepted[ch]) / nf);
+        std::printf("\n");
         const double ms = 1e3 / nf;
         double in_slices = 0;
         for (double p : part) in_slices += p;
@@ -390,8 +399,11 @@ int cmd_bench(int argc, char** argv) {
                     jt.blocks_compiled - jc0, jt.evictions - je0, jt.stale - js0, jt.arena_resets - ja0,
                     jt.blocks_run - jr0, jt.fallbacks - jf0);
     if (const vu::jit::VuJit* vj = m.vu(1).jit_stats())
-        std::printf("vu_jit: compiled %" PRIu64 " stale %" PRIu64 " arena resets %" PRIu64 " blocks run %" PRIu64 "\n",
-                    vj->blocks_compiled, vj->stale, vj->arena_resets, vj->blocks_run);
+        std::printf("vu_jit: compiled %" PRIu64 " stale %" PRIu64 " arena resets %" PRIu64 " blocks run %" PRIu64
+                    " (%" PRIu64 " pairs, %.0f code bytes per pair)\n",
+                    vj->blocks_compiled, vj->stale, vj->arena_resets, vj->blocks_run, vj->pairs_compiled,
+                    vj->pairs_compiled ? static_cast<double>(vj->code_bytes) / static_cast<double>(vj->pairs_compiled)
+                                       : 0.0);
     if (gs_threads > 0) {
         const gs::GsThread::Diag gd = m.gs_thread_diag();
         std::printf("gs_thread: jobs %" PRIu64 " serial %" PRIu64 " barriers %" PRIu64 " waits %" PRIu64 "\n",

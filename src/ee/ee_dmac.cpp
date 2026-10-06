@@ -163,6 +163,7 @@ void EeDmac::kick(unsigned ch) {
     sched_->cancel(e.ev);
     e.stalled = false;
     e.ev = sched_->schedule(EventKind::DmaStep, sched_->now() + 1, ch);
+    if (ch < probe::g_sync.dma_poll_armed.size()) probe::g_sync.dma_poll_armed[ch] = false;
 }
 
 bool EeDmac::cpcond0() const {
@@ -679,6 +680,19 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
 
     const Cycles delay = stalled ? (e.kick_seen ? Cycles{1} : kDmaStallPoll)
                                  : static_cast<Cycles>(std::max<size_t>(moved + tags, 1)) * kEeCyclesPerQw;
+    if (probe::g_sync.on && ch < probe::g_sync.dma_poll_armed.size()) {  // M12 S3 diagnostics
+        probe::SyncProbe& p = probe::g_sync;
+        ++p.dma_steps;
+        if (stalled) {
+            ++p.dma_stalled;
+            if (moved + tags == 0) ++p.dma_stalled_zero;
+        }
+        if (p.dma_poll_armed[ch]) {
+            ++p.dma_polls;
+            if (moved + tags != 0) ++p.dma_polls_accepted[ch];
+        }
+        p.dma_poll_armed[ch] = stalled && !e.kick_seen;  // a stall retry (a 64-quadword step is also 128 cycles)
+    }
     e.pending = true;
     e.stalled = stalled && !e.kick_seen;
     e.kick_seen = false;
@@ -690,6 +704,7 @@ void EeDmac::src_finish(unsigned ch) {
     if (sched_ && e.pending) sched_->cancel(e.ev);
     e = Engine{};
     ch_[ch].chcr &= ~dmac::chcr::STR;
+    if (ch < probe::g_sync.dma_poll_armed.size()) probe::g_sync.dma_poll_armed[ch] = false;
     LOG(dma, "ch%u done: MADR %08x TADR %08x", ch, ch_[ch].madr, ch_[ch].tadr);
     set_cis(ch);
 }

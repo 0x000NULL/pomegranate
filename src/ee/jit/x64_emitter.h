@@ -68,12 +68,17 @@ public:
         labels_[l] = static_cast<s32>(code.size());
         for (Fixup& f : fixups_)
             if (f.label == l && !f.done) {
-                patch(f.at, labels_[l]);
+                if (f.rel8)
+                    patch8(f.at, labels_[l]);
+                else
+                    patch(f.at, labels_[l]);
                 f.done = true;
             }
     }
-    /// True when every referenced label is bound.
+    /// True when every referenced label is bound and every rel8 jump
+    /// reached its target.
     bool finish() const {
+        if (rel8_overflow_) return false;
         for (const Fixup& f : fixups_)
             if (!f.done) return false;
         return true;
@@ -270,6 +275,16 @@ public:
         byte(0xE9);
         ref(l);
     }
+    /// jcc / jmp with a rel8 displacement, for labels known to be near: a
+    /// target beyond -128..127 makes finish() fail (M12 S3).
+    void jcc8(Cond c, Label l) {
+        byte(0x70 + c);
+        ref8(l);
+    }
+    void jmp8(Label l) {
+        byte(0xEB);
+        ref8(l);
+    }
     void call(Reg r) { rr(0xFF, 2, r, false); }
     void jmp(Reg r) { rr(0xFF, 4, r, false); }
     /// jmp rel32 to an absolute address in the same executable arena;
@@ -312,6 +327,7 @@ private:
         size_t at;
         Label label;
         bool done;
+        bool rel8 = false;
     };
 
     void patch(size_t at, s32 target) {
@@ -325,6 +341,19 @@ private:
             patch(at, labels_[l]);
         else
             fixups_.push_back(Fixup{at, l, false});
+    }
+    void patch8(size_t at, s32 target) {
+        const s32 rel = target - static_cast<s32>(at + 1);
+        if (rel < -128 || rel > 127) rel8_overflow_ = true;
+        code[at] = static_cast<u8>(static_cast<s8>(rel));
+    }
+    void ref8(Label l) {
+        const size_t at = code.size();
+        byte(0);
+        if (labels_[l] != kUnbound)
+            patch8(at, labels_[l]);
+        else
+            fixups_.push_back(Fixup{at, l, false, true});
     }
 
     void rex(bool w, u32 r, u32 x, u32 b, bool force = false) {
@@ -418,6 +447,7 @@ private:
     std::vector<s32> labels_;
     std::vector<Fixup> fixups_;
     std::vector<Extern> externs_;
+    bool rel8_overflow_ = false;
 };
 
 }  // namespace ps2::ee::jit

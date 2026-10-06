@@ -43,6 +43,14 @@ struct SyncProbe {
     u64 vu1_starts = 0;        ///< VU1 microprogram starts
     u64 idle_restart = 0;      ///< transfer end after the program -> end hook restarted VU1 (split case 1)
     u64 epilogue_restart = 0;  ///< run_to's epilogue restarted VU1 (split case 2)
+
+    // M12 S3: EE DMAC source steps by outcome (all channels with a sink).
+    u64 dma_steps = 0;         ///< steps that offered data
+    u64 dma_stalled = 0;       ///< ...whose sink took less than offered
+    u64 dma_stalled_zero = 0;  ///< ...and took nothing at all
+    u64 dma_polls = 0;         ///< steps run by the kDmaStallPoll retry (no kick in between)
+    std::array<u64, 10> dma_polls_accepted{};  ///< ...that moved data or read a tag, by channel
+    std::array<bool, 10> dma_poll_armed{};     ///< per channel: the pending step is a stall retry
 };
 
 inline SyncProbe g_sync;

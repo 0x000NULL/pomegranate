@@ -71,6 +71,8 @@ public:
     u64 blocks_run = 0;
     u64 stale = 0;
     u64 arena_resets = 0;
+    u64 pairs_compiled = 0;  ///< M12 S3: pairs in the blocks compiled
+    u64 code_bytes = 0;      ///< M12 S3: their host code bytes
     u64 not_run = 0;  ///< run() returned false: the pair went through Vu::step
     /// M9 (bench --jit-stats): upper-op calls of blocks compiled while
     /// `upper_stats` is on, [upper_key(w) * 4 + kind]: kind 0 exec_upper, 1
