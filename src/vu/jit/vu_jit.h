@@ -73,8 +73,9 @@ public:
     u64 arena_resets = 0;
     u64 not_run = 0;  ///< run() returned false: the pair went through Vu::step
     /// M9 (bench --jit-stats): upper-op calls of blocks compiled while
-    /// `upper_stats` is on, [upper_key(w) * 2 + fast] (fast = the pair
-    /// cache's own handler, else exec_upper).
+    /// `upper_stats` is on, [upper_key(w) * 4 + kind]: kind 0 exec_upper, 1
+    /// the pair cache's own handler, 2 emitted inline (W2), 3 an inline op's
+    /// cold path (an unsafe lane: the handler ran after all).
     static constexpr u32 kUpperKeys = 256;
     static u32 upper_key(u32 upper) {
         const u32 funct = upper & 0x3Fu;

@@ -455,25 +455,28 @@ int cmd_bench(int argc, char** argv) {
                                                                         : "192+(bits6-10<<2)+low2",
                                     vj->not_run_by[k]);
             if (vj->upper_calls) {
+                // M12 S2: by kind (vu_jit.h upper_calls): a call, or inline
+                // (and how often an inline op's cold path called after all).
+                static constexpr const char* kKind[4] = {"generic", "fast", "inline", "inline_cold"};
                 struct Row {
                     u32 key;
-                    bool fast;
+                    unsigned kind;
                     u64 n;
                 };
                 std::vector<Row> rows;
-                u64 tot[2]{};
+                u64 tot[4]{};
                 for (u32 key = 0; key < vu::jit::VuJit::kUpperKeys; ++key)
-                    for (unsigned fast = 0; fast < 2; ++fast)
-                        if (const u64 n = vj->upper_calls[key * 2 + fast]) {
-                            rows.push_back({key, fast != 0, n});
-                            tot[fast] += n;
+                    for (unsigned kind = 0; kind < 4; ++kind)
+                        if (const u64 n = vj->upper_calls[key * 4 + kind]) {
+                            rows.push_back({key, kind, n});
+                            tot[kind] += n;
                         }
                 std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.n > y.n; });
-                std::printf("vu_jit upper: fast %" PRIu64 " generic %" PRIu64 "\n", tot[1], tot[0]);
-                for (size_t i = 0; i < rows.size() && i < 30; ++i)
-                    std::printf("vu_jit upper key %3u (%s) %s calls %" PRIu64 "\n", rows[i].key,
-                                rows[i].key < 64 ? "funct" : "64+(bits6-10<<2)+low2", rows[i].fast ? "fast" : "generic",
-                                rows[i].n);
+                std::printf("vu_jit upper: inline %" PRIu64 " (cold %" PRIu64 ") fast %" PRIu64 " generic %" PRIu64 "\n",
+                            tot[2], tot[3], tot[1], tot[0]);
+                for (size_t i = 0; i < rows.size() && i < 40; ++i)
+                    std::printf("vu_jit upper key %3u (%s) %s %" PRIu64 "\n", rows[i].key,
+                                rows[i].key < 64 ? "funct" : "64+(bits6-10<<2)+low2", kKind[rows[i].kind], rows[i].n);
             }
         }
     }

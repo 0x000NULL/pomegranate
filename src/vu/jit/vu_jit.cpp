@@ -320,7 +320,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         const X64::Label cold = a_.new_label();
         upper_done = a_.new_label();
         if (upper_calls_) {
-            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 2 + 1));
+            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 4 + 2));
             a_.alu_imm(ADD, mem(RAX), 1, true);
         }
         const Mem acc = mem(R14, static_cast<s32>(offsetof(VuRegs, acc)));
@@ -343,13 +343,17 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         a_.jmp(upper_done);
         a_.bind(cold);
         a_.vzeroupper();
+        if (upper_calls_) {  // the inline op's cold path: an unsafe lane, the handler runs
+            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 4 + 3));
+            a_.alu_imm(ADD, mem(RAX), 1, true);
+        }
     }
     if (!d.up.nop) {
         flush_clock();  // Q-source ops read q_visible()
         a_.store32_imm(mem(RSP, kUo), 0xFFFFFFFFu);  // vf_written = -1
         a_.store32_imm(mem(RSP, kUo + 4), 0);        // acc / flags / clip written = false
         if (upper_calls_ && !inline_fmac) {
-            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 2 + (d.upfn ? 1 : 0)));
+            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 4 + (d.upfn ? 1 : 0)));
             a_.alu_imm(ADD, mem(RAX), 1, true);
         }
         a_.mov64(kArg0, RBX);
@@ -650,7 +654,7 @@ bool VuJit::compile(Entry& e, u32 pc) {
     }
     const Offs o = VuAccess::offsets(vu_);
     if (upper_stats && !upper_calls) {
-        upper_calls = std::make_unique<u64[]>(kUpperKeys * 2);
+        upper_calls = std::make_unique<u64[]>(kUpperKeys * 4);
         not_run_by = std::make_unique<u64[]>(kLowerKeys);
     }
     Compiler c(vu_, o, upper_stats ? upper_calls.get() : nullptr);
