@@ -143,7 +143,12 @@ public:
 
     /// `host` = host-visible and coherent, mapped for its whole life;
     /// otherwise device-local (falls back to any type the buffer allows).
-    bool create_buffer(u64 size, VkBufferUsageFlags usage, bool host, Buffer& out, std::string* err);
+    /// `local` (with `host`): device-local too when the device has such a
+    /// type (the BAR window, or all of VRAM with Resizable BAR), for data
+    /// the CPU writes and kernels read per pixel - host-visible memory is
+    /// otherwise system RAM, every load a PCIe round trip (#120).
+    bool create_buffer(u64 size, VkBufferUsageFlags usage, bool host, Buffer& out, std::string* err,
+                       bool local = false);
     void destroy(Buffer& b);
 
     /// A kernel from SPIR-V words (entry point "main").

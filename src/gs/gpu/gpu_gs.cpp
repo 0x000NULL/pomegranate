@@ -108,7 +108,7 @@ bool GpuGs::init(std::string* err) {
     }
     if (!vk_->create_buffer(GsMemory::kBytes, dev, false, vram_, err) ||
         !vk_->create_buffer(kGsPages * 4u, dev, false, classes_, err) ||
-        !vk_->create_buffer(lut.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, lut_, err) ||
+        !vk_->create_buffer(lut.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, lut_, err, true) ||
         !vk_->create_buffer(kStagingBytes * kSlots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                             true, staging_, err) ||
         !vk_->create_buffer(GsMemory::kBytes + kGsPages * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, readback_, err))
@@ -126,9 +126,10 @@ bool GpuGs::init(std::string* err) {
     // on the CPU.
     if (vk_->int64()) {
         if (!vk_->create_buffer(u64{kMaxRecs} * kSlots * DR_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, recs_,
-                                err) ||
-            !vk_->create_buffer(ST_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, stats_, err) ||
-            !vk_->create_buffer(u64{kBinWords} * kSlots * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, bins_, err) ||
+                                err, true) ||
+            !vk_->create_buffer(ST_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, stats_, err, true) ||
+            !vk_->create_buffer(u64{kBinWords} * kSlots * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, bins_, err,
+                                true) ||
             !vk_->create_buffer(GsMemory::kBytes + kGsPages * 4u, dev, false, snap_, err) ||
             !vk_->create_kernel(std::span<const u32>(draw_spv, sizeof draw_spv / 4), 7, sizeof(DrawPush), draw_k_,
                                 err))

@@ -267,7 +267,8 @@ int Context::memory_type(u32 type_bits, VkMemoryPropertyFlags want) const {
     return -1;
 }
 
-bool Context::create_buffer(u64 size, VkBufferUsageFlags usage, bool host, Buffer& out, std::string* err) {
+bool Context::create_buffer(u64 size, VkBufferUsageFlags usage, bool host, Buffer& out, std::string* err,
+                            bool local) {
     out = Buffer{};
     VkBufferCreateInfo bci{};
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -281,19 +282,35 @@ bool Context::create_buffer(u64 size, VkBufferUsageFlags usage, bool host, Buffe
     const VkMemoryPropertyFlags want = host
                                            ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
                                            : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    int type = memory_type(req.memoryTypeBits, want);
+    int type = -1;
+    if (host && local) type = memory_type(req.memoryTypeBits, want | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (type >= 0) {
+        // The BAR window can be small (256 MB without Resizable BAR):
+        // fall back to system memory when it is full.
+        VkMemoryAllocateInfo probe{};
+        probe.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        probe.allocationSize = req.size;
+        probe.memoryTypeIndex = static_cast<u32>(type);
+        if (fn_.AllocateMemory(device_, &probe, nullptr, &out.mem) != VK_SUCCESS) {
+            out.mem = VK_NULL_HANDLE;
+            type = -1;
+        }
+    }
+    if (type < 0) type = memory_type(req.memoryTypeBits, want);
     if (type < 0 && !host) type = memory_type(req.memoryTypeBits, 0);
     if (type < 0) {
         destroy(out);
         return fail(err, "no Vulkan memory type for the buffer");
     }
-    VkMemoryAllocateInfo mai{};
-    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = static_cast<u32>(type);
-    if (VkResult r = fn_.AllocateMemory(device_, &mai, nullptr, &out.mem); r != VK_SUCCESS) {
-        destroy(out);
-        return fail(err, "vkAllocateMemory failed", r);
+    if (!out.mem) {
+        VkMemoryAllocateInfo mai{};
+        mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = static_cast<u32>(type);
+        if (VkResult r = fn_.AllocateMemory(device_, &mai, nullptr, &out.mem); r != VK_SUCCESS) {
+            destroy(out);
+            return fail(err, "vkAllocateMemory failed", r);
+        }
     }
     fn_.BindBufferMemory(device_, out.buf, out.mem, 0);
     out.size = size;
