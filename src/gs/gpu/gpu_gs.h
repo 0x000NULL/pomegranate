@@ -40,9 +40,13 @@
 // also only when its source pages are not among its destination pages;
 // anything else runs on the CPU (GsMemory's own loops, in their order).
 //
-// Synchronous: everything runs on the emulation thread (a GPU queue thread is
-// G5's). Commands are recorded into one command buffer and submitted when the
-// CPU needs memory or the staging buffer is full.
+// Everything is recorded on the emulation thread. G5: command buffers go to
+// the queue without waiting (when a batch closes after kSubmitPrims prims, or
+// a slot's staging, records or tile lists are full), round a ring of
+// gpu::Context::kSlots, each with its own host regions; the emulation
+// thread waits only when the CPU needs memory (to_cpu: a CPU draw, a CLUT
+// load, a capture, sync), and then for every submission. The draw counters
+// come back at those waits, when the GPU is idle.
 #pragma once
 #include <deque>
 #include <memory>
@@ -84,13 +88,25 @@ public:
         u64 gpu_copies = 0, cpu_copies = 0;
         u64 gpu_draws = 0, cpu_draws = 0;    ///< prims by where they ran (culled ones not counted)
         u64 batches = 0;                      ///< draw dispatches (each a batch of GPU prims)
+        u64 tiles = 0, tile_prims = 0;        ///< workgroups dispatched, and the prims they walk
+        u64 tex_prims = 0, nocross_prims = 0;  ///< textured GPU prims, and those that skip the cross check
+        u64 chain = 0;                        ///< per batch, the most prims one tile walks (summed)
         u64 snap_draws = 0;                   ///< GPU prims sampling their own pages from a snapshot
         u64 cpu_draw_why[4]{};  ///< CPU: kernel lacks the type, serial pixels, no shaderInt64, 64-bit range
         u64 serial_why[3]{};    ///< serial: frame/Z rows not one to one, frame meets Z, texture meets frame/Z
         u64 submits = 0;
+        /// Submits by cause: a CPU draw, a CLUT load, a CPU copy, a CPU
+        /// transfer, a capture, sync(), staging full, records / bins full,
+        /// and (not waited for) kSubmitPrims recorded.
+        u64 submit_why[9]{};
         u64 pages_up = 0, pages_down = 0;
     };
     const Diag& diag() const { return diag_; }
+    /// G5 diagnostics: GPU time by kind (bench --gs-stats); false if the
+    /// device has no timestamps.
+    enum GpuTimer : u32 { TDraw, TSnap, TUpload, TImage, TCopy, TDownload, TCount };
+    bool enable_timers() { return vk_->enable_timers(); }
+    double gpu_ns(GpuTimer t) const { return vk_->gpu_ns(t); }
 
 private:
     GpuGs(GsMemory& mem, Rasterizer& raster) : mem_(mem), raster_(raster) {}
@@ -98,8 +114,14 @@ private:
 
     /// The command buffer, begun if it is not.
     void record();
-    /// Submits what is recorded and waits.
+    /// Queues what is recorded without waiting (G5) and moves to the next
+    /// slot's host regions (staging, records, bins).
+    void submit();
+    /// submit(), then waits for every submission and folds the draw
+    /// counters back (take_stats).
     void flush();
+    /// The current slot's host regions, empty.
+    void reset_slot();
     /// Every page newer on the GPU into the mirror (words and classes).
     void to_cpu();
     /// The pages of `need` newer on the GPU into the mirror (a CPU op
@@ -144,7 +166,8 @@ private:
     gpu::Buffer recs_;   ///< draw records (draw_rec.h), host-visible, refilled after each submit
     gpu::Buffer stats_;  ///< the draw kernels' counters (draw_rec.h ST_*), host-visible
     gpu::Kernel upload_k_, copy_k_, draw_k_;
-    u32 recs_used_ = 0;  ///< records written since the last submit
+    u32 recs_used_ = 0;  ///< the next record (absolute: the slot's first plus those written since the last submit)
+    u32 slot_prims_ = 0;  ///< GPU prims recorded since the last submit
     bool stats_dirty_ = false;
     // The open batch of GPU prims (draw.comp's header): their records and
     // tile boxes in kick order, the pages they write and read, and which
@@ -152,13 +175,23 @@ private:
     struct BatchPrim {
         u32 base;
         u16 tx0, ty0, tx1, ty1;
+        s32 tri;  ///< its TriCull in batch_tri_, or -1
+    };
+    /// A triangle's edge functions in pixels, w_i = a x + b y + c (draw.comp's
+    /// E_i(x * 16, y * 16) * sign), its bias and clipped box: a tile where
+    /// some w_i < bias_i at all four corners of its pixels has no pixel of
+    /// it (w is linear), and is not binned.
+    struct TriCull {
+        s64 a[3], b[3], c[3], bias[3];
+        s64 x0, x1, y0, y1;
     };
     std::vector<BatchPrim> batch_;
+    std::vector<TriCull> batch_tri_;
     PageSet batch_w_, batch_r_;
     std::vector<u64> page_surf_;  ///< by page, for pages in batch_w_
     u64 batch_entries_ = 0;       ///< tile entries of the open batch
     gpu::Buffer bins_;            ///< tile lists (draw_rec.h's Bins), host-visible, refilled after each submit
-    u32 bins_used_ = 0;           ///< words written since the last submit
+    u32 bins_used_ = 0;           ///< the next free word (absolute, in the current slot's region)
     std::vector<u32> tile_count_, tile_pos_, tile_list_;  ///< binning scratch (256 x 256 tiles)
     // Prims sampling their own pages read texels and classes from snap_, a
     // copy of the batch's snapshot pages (and of every page class) taken
@@ -171,6 +204,7 @@ private:
     std::vector<u32> snap_tab_;  ///< self_order_ok's first-writer table
     u32 lut_off_[8]{};  ///< per swizzle layout (swz::kLayouts), into lut_
     bool recording_ = false;
+    u8 cause_ = 0;  ///< Diag::submit_why's index for the next submit
     u64 staged_ = 0;
     PageSet gpu_newer_;  ///< the GPU holds the newest data
     PageSet cpu_only_;   ///< the GPU's copy is stale

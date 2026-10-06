@@ -277,6 +277,8 @@ int cmd_bench(int argc, char** argv) {
         if (vu::jit::VuJit* vj = m.vu(1).jit_diag()) vj->upper_stats = true;
     }
     gs::g_span_diag.on.store(gs_stats);
+    if (gs_stats && m.gpu_gs() && !m.gpu_gs()->enable_timers())
+        std::printf("bench: no GPU timestamps on this device\n");
 
     if (warmup > 0) {
         RunBudget w;
@@ -290,6 +292,10 @@ int cmd_bench(int argc, char** argv) {
     const gs::Gs::Traffic tr0 = m.gs().traffic();
     const u64 clut0 = m.gs_mem().clut_generation();
     const gs::GpuGs::Diag gpu0 = m.gpu_gs() ? m.gpu_gs()->diag() : gs::GpuGs::Diag{};
+    const u64 cross0 = m.gs_mem().cross_format_reads(), texels0 = m.raster().stats.texels;
+    double gpu_ns0[gs::GpuGs::TCount]{};
+    if (m.gpu_gs())
+        for (u32 t = 0; t < gs::GpuGs::TCount; ++t) gpu_ns0[t] = m.gpu_gs()->gpu_ns(static_cast<gs::GpuGs::GpuTimer>(t));
     const ee::jit::EeJit& jt = m.core().jit;
     const u64 jc0 = jt.blocks_compiled, jr0 = jt.blocks_run, jf0 = jt.fallbacks, je0 = jt.evictions, js0 = jt.stale,
               ja0 = jt.arena_resets;
@@ -454,6 +460,24 @@ int cmd_bench(int argc, char** argv) {
                         pf(d.cpu_draw_why[2], gpu0.cpu_draw_why[2]), pf(d.cpu_draw_why[3], gpu0.cpu_draw_why[3]),
                         pf(d.batches, gpu0.batches), pf(d.submits, gpu0.submits), pf(d.pages_up, gpu0.pages_up),
                         pf(d.pages_down, gpu0.pages_down));
+            std::printf("gs_gpu tiles per frame: %.1f walking %.1f prims, longest walks %.1f\n",
+                        pf(d.tiles, gpu0.tiles), pf(d.tile_prims, gpu0.tile_prims), pf(d.chain, gpu0.chain));
+            std::printf("gs_gpu textured prims per frame: %.1f (%.1f skip the cross check); cross reads %.1f, texels %.1f\n",
+                        pf(d.tex_prims, gpu0.tex_prims), pf(d.nocross_prims, gpu0.nocross_prims),
+                        pf(m.gs_mem().cross_format_reads(), cross0), pf(m.raster().stats.texels, texels0));
+            double ms[gs::GpuGs::TCount];
+            for (u32 t = 0; t < gs::GpuGs::TCount; ++t)
+                ms[t] = (gg->gpu_ns(static_cast<gs::GpuGs::GpuTimer>(t)) - gpu_ns0[t]) / 1e6 / nf;
+            std::printf("gs_gpu GPU ms per frame: draw %.2f snapshot %.2f upload %.2f image %.2f copy %.2f "
+                        "download %.2f\n",
+                        ms[0], ms[1], ms[2], ms[3], ms[4], ms[5]);
+            std::printf("gs_gpu submits per frame by cause: cpu draw %.1f clut %.1f cpu copy %.1f cpu image %.1f "
+                        "capture %.1f sync %.1f staging %.1f records %.1f early %.1f\n",
+                        pf(d.submit_why[0], gpu0.submit_why[0]), pf(d.submit_why[1], gpu0.submit_why[1]),
+                        pf(d.submit_why[2], gpu0.submit_why[2]), pf(d.submit_why[3], gpu0.submit_why[3]),
+                        pf(d.submit_why[4], gpu0.submit_why[4]), pf(d.submit_why[5], gpu0.submit_why[5]),
+                        pf(d.submit_why[6], gpu0.submit_why[6]), pf(d.submit_why[7], gpu0.submit_why[7]),
+                        pf(d.submit_why[8], gpu0.submit_why[8]));
         }
         const gs::SpanDiag& sd = gs::g_span_diag;
         static constexpr const char* kKind[2] = {"triangles", "sprites"};

@@ -23,10 +23,14 @@ namespace R = ::ps2::ee::gs::reg;
 namespace {
 
 constexpr u64 kPageBytes = 8192;
-constexpr u64 kStagingBytes = u64{16} << 20;
+constexpr u64 kStagingBytes = u64{16} << 20;  ///< per slot (gpu::Context::kSlots)
 constexpr u32 kMaxGroups = 4096;  ///< upload kernel workgroups (grid-stride beyond)
-constexpr u32 kMaxRecs = 8192;    ///< draw records per submit
-constexpr u32 kBinWords = 8u << 20;  ///< tile list words per submit
+constexpr u32 kMaxRecs = 8192;    ///< draw records per submit (per slot)
+constexpr u32 kBinWords = 4u << 20;  ///< tile list words per submit (per slot)
+constexpr u32 kSlots = gpu::Context::kSlots;
+/// GPU prims after which the open batch is submitted (G5): the GPU starts
+/// on them while the emulation thread records the next ones.
+constexpr u32 kSubmitPrims = 256;
 constexpr u32 kTiles = 256 * 256;    ///< 8x8 tiles over the 2048 x 2048 address space
 constexpr u32 kSnapNoWriter = 0x0FFFFFFFu;  ///< DR_SNAP_TAB: no pixel of the prim writes the page
 
@@ -105,8 +109,8 @@ bool GpuGs::init(std::string* err) {
     if (!vk_->create_buffer(GsMemory::kBytes, dev, false, vram_, err) ||
         !vk_->create_buffer(kGsPages * 4u, dev, false, classes_, err) ||
         !vk_->create_buffer(lut.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, lut_, err) ||
-        !vk_->create_buffer(kStagingBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true,
-                            staging_, err) ||
+        !vk_->create_buffer(kStagingBytes * kSlots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                            true, staging_, err) ||
         !vk_->create_buffer(GsMemory::kBytes + kGsPages * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, readback_, err))
         return false;
     std::memcpy(lut_.map, lut.data(), lut.size() * 4u);
@@ -121,9 +125,10 @@ bool GpuGs::init(std::string* err) {
     // G3: draws need 64-bit shader integers; without them every draw runs
     // on the CPU.
     if (vk_->int64()) {
-        if (!vk_->create_buffer(u64{kMaxRecs} * DR_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, recs_, err) ||
+        if (!vk_->create_buffer(u64{kMaxRecs} * kSlots * DR_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, recs_,
+                                err) ||
             !vk_->create_buffer(ST_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, stats_, err) ||
-            !vk_->create_buffer(u64{kBinWords} * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, bins_, err) ||
+            !vk_->create_buffer(u64{kBinWords} * kSlots * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, bins_, err) ||
             !vk_->create_buffer(GsMemory::kBytes + kGsPages * 4u, dev, false, snap_, err) ||
             !vk_->create_kernel(std::span<const u32>(draw_spv, sizeof draw_spv / 4), 7, sizeof(DrawPush), draw_k_,
                                 err))
@@ -159,38 +164,67 @@ void GpuGs::record() {
     recording_ = true;
 }
 
-void GpuGs::flush() {
+void GpuGs::submit() {
     flush_image();
     flush_draws();
     if (recording_) {
         std::string err;
-        const phase::Scope ph(phase::GpuWait);
-        if (!vk_->submit_wait(&err)) {
+        const phase::Scope ph(phase::GpuWait);  // waits only for the slot two submits back
+        if (!vk_->submit(&err)) {
             std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
             std::abort();  // the GS's memory is gone: nothing can continue exactly
         }
         ++diag_.submits;
+        ++diag_.submit_why[cause_];
         recording_ = false;
     }
-    staged_ = 0;
-    recs_used_ = 0;
-    bins_used_ = 0;
+    reset_slot();
+}
+
+void GpuGs::flush() {
+    submit();
+    std::string err;
+    const phase::Scope ph(phase::GpuWait);
+    if (!vk_->wait_all(&err)) {
+        std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
+        std::abort();
+    }
     take_stats();
+}
+
+void GpuGs::reset_slot() {
+    const u32 s = vk_->slot();
+    staged_ = kStagingBytes * s;
+    recs_used_ = kMaxRecs * s;
+    bins_used_ = kBinWords * s;
+    slot_prims_ = 0;
 }
 
 void GpuGs::flush_draws() {
     if (batch_.empty()) return;
     const phase::Scope ph(phase::GpuRecord);
-    // Counting sort by tile, kick order kept within each tile.
+    // Counting sort by tile, kick order kept within each tile; triangles
+    // skip the tiles of their box they cannot cover (TriCull).
+    auto hit = [&](const BatchPrim& b, u32 tx, u32 ty) {
+        if (b.tri < 0) return true;
+        const TriCull& t = batch_tri_[static_cast<u32>(b.tri)];
+        const s64 x0 = std::max<s64>(t.x0, s64{tx} * 8), x1 = std::min<s64>(t.x1, s64{tx} * 8 + 7);
+        const s64 y0 = std::max<s64>(t.y0, s64{ty} * 8), y1 = std::min<s64>(t.y1, s64{ty} * 8 + 7);
+        for (unsigned i = 0; i < 3; ++i) {
+            const s64 mx = t.a[i] * (t.a[i] > 0 ? x1 : x0) + t.b[i] * (t.b[i] > 0 ? y1 : y0) + t.c[i];
+            if (mx < t.bias[i]) return false;
+        }
+        return true;
+    };
     tile_list_.clear();
     for (const BatchPrim& b : batch_)
         for (u32 ty = b.ty0; ty <= b.ty1; ++ty)
             for (u32 tx = b.tx0; tx <= b.tx1; ++tx)
-                if (tile_count_[ty * 256u + tx]++ == 0) tile_list_.push_back(ty * 256u + tx);
+                if (hit(b, tx, ty) && tile_count_[ty * 256u + tx]++ == 0) tile_list_.push_back(ty * 256u + tx);
     const u32 ntiles = static_cast<u32>(tile_list_.size());
     u32* bins = static_cast<u32*>(bins_.map);
     const u32 tiles_at = bins_used_, index_at = bins_used_ + 4u * ntiles;
-    u32 pos = 0;
+    u32 pos = 0, longest = 0;
     for (u32 i = 0; i < ntiles; ++i) {
         const u32 t = tile_list_[i];
         u32* h = bins + tiles_at + 4u * i;
@@ -198,12 +232,14 @@ void GpuGs::flush_draws() {
         h[1] = t / 256u;
         h[2] = pos;
         h[3] = tile_count_[t];
+        longest = std::max(longest, tile_count_[t]);
         tile_pos_[t] = pos;
         pos += tile_count_[t];
     }
     for (const BatchPrim& b : batch_)
         for (u32 ty = b.ty0; ty <= b.ty1; ++ty)
-            for (u32 tx = b.tx0; tx <= b.tx1; ++tx) bins[index_at + tile_pos_[ty * 256u + tx]++] = b.base;
+            for (u32 tx = b.tx0; tx <= b.tx1; ++tx)
+                if (hit(b, tx, ty)) bins[index_at + tile_pos_[ty * 256u + tx]++] = b.base;
     for (u32 t : tile_list_) tile_count_[t] = 0;
     bins_used_ = index_at + pos;
     record();
@@ -218,6 +254,7 @@ void GpuGs::flush_draws() {
         const VkBufferCopy cls{0, GsMemory::kBytes, kGsPages * 4u};
         vk_->fn().CmdCopyBuffer(vk_->cmd(), classes_.buf, snap_.buf, 1, &cls);
         vk_->barrier_all();
+        vk_->mark(TSnap);
         batch_snap_.clear();
     }
     for (u32 done = 0; done < ntiles;) {  // at most 65535 workgroups a dispatch
@@ -227,13 +264,18 @@ void GpuGs::flush_draws() {
         done += n;
     }
     vk_->barrier_all();
+    vk_->mark(TDraw);
     stats_dirty_ = true;
     batch_w_.each([&](u32 p) { page_surf_[p] = 0; });
     batch_.clear();
+    batch_tri_.clear();
     batch_w_.clear();
     batch_r_.clear();
     batch_entries_ = 0;
     ++diag_.batches;
+    diag_.tiles += ntiles;
+    diag_.tile_prims += pos;
+    diag_.chain += longest;
 }
 
 void GpuGs::take_stats() {
@@ -264,7 +306,10 @@ void GpuGs::take_stats() {
 u64 GpuGs::stage(u64 n) {
     n = (n + 15u) & ~u64{15};
     staged_ = (staged_ + 15u) & ~u64{15};  // an open image may have left it unaligned
-    if (staged_ + n > kStagingBytes) flush();
+    if (staged_ + n > kStagingBytes * (vk_->slot() + 1u)) {
+        cause_ = 6;
+        submit();
+    }
     const u64 off = staged_;
     staged_ += n;
     return off;
@@ -283,6 +328,7 @@ void GpuGs::to_gpu(const PageSet& ps) {
         ++diag_.pages_up;
     });
     vk_->barrier_all();
+    vk_->mark(TUpload);
     cpu_only_.remove(need);
 }
 
@@ -308,6 +354,7 @@ void GpuGs::to_cpu(const PageSet& need) {
     const VkBufferCopy cls{0, GsMemory::kBytes, kGsPages * 4u};
     vk_->fn().CmdCopyBuffer(vk_->cmd(), classes_.buf, readback_.buf, 1, &cls);
     vk_->barrier_all();
+    vk_->mark(TDownload);
     flush();
     const u8* rb = static_cast<const u8*>(readback_.map);
     const u32* rcls = reinterpret_cast<const u32*>(rb + GsMemory::kBytes);
@@ -332,6 +379,7 @@ void GpuGs::draw(const Prim& p, const GsRegs& regs, bool ok) {
     const phase::Scope ph(phase::GpuCpu);
     // On the CPU mirror: the pages it may touch downloaded, the ones it may
     // write then newer there.
+    cause_ = 0;
     to_cpu(touched);
     raster_.draw_checked(p, regs, mem_);
     cpu_only_ |= written;
@@ -464,8 +512,16 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     if (!clash)
         (zp & batch_w_).each([&](u32 pg) { clash = clash || page_surf_[pg] != zkey; });
     if (clash) flush_draws();
+    if (slot_prims_ >= kSubmitPrims) {  // closes the batch too
+        cause_ = 8;
+        submit();
+    }
     const u32 tab_words = snap && sure ? kGsPages : 0u;
-    if (recs_used_ == kMaxRecs || bins_used_ + tab_words + 5u * (batch_entries_ + tiles) > kBinWords) flush();
+    if (recs_used_ == kMaxRecs * (vk_->slot() + 1u) ||
+        bins_used_ + tab_words + 5u * (batch_entries_ + tiles) > kBinWords * (vk_->slot() + 1u)) {
+        cause_ = 7;
+        submit();
+    }
     u32 tab_at = 0;  // the first-writer table's word in bins_, plus one; 0: none
     if (tab_words != 0) {
         std::memcpy(static_cast<u32*>(bins_.map) + bins_used_, snap_tab_.data(), kGsPages * 4u);
@@ -476,6 +532,7 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     all |= tp;
     to_gpu(all);
     const u32 base = recs_used_++ * DR_WORDS;
+    ++slot_prims_;
     u32* r = static_cast<u32*>(recs_.map) + base;
     std::memset(r, 0, DR_WORDS * 4u);
     auto put_swz = [&](u32 at, const GsMemory::Swz& s) {
@@ -535,6 +592,14 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     r[DR_NEED_OLD] = st.need_old;
     r[DR_SNAP] = snap;
     r[DR_SNAP_TAB] = tab_at;
+    if (tex && tab_at == 0) {
+        const u16 quiet = static_cast<u16>(1u | (1u << st.tsw.cls));
+        bool nocross = true;
+        tp.each([&](u32 pg) { nocross = nocross && (classes_of(pg) & ~quiet) == 0; });
+        r[DR_NOCROSS] = nocross;
+        ++diag_.tex_prims;
+        diag_.nocross_prims += nocross;
+    }
     put_wrap(DR_WU, st.wu);
     put_wrap(DR_WV, st.wv);
     r[DR_TYPE] = p.type;
@@ -605,8 +670,26 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     }
     if (st.tme && st.tkind == detail::TexKind::Clut) detail::decode_clut(st, detail::clut_key(st), mem_, r + DR_CLUT);
 
+    s32 tri = -1;
+    if (p.type == prim_type::TRIANGLE) {
+        TriCull t{};
+        for (unsigned i = 0; i < 3; ++i) {
+            const unsigned e0 = (i + 1) % 3, e1 = (i + 2) % 3;  // as draw.comp: edges b-c, c-a, a-b
+            const s64 dx = tr.vx[e1] - tr.vx[e0], dy = tr.vy[e1] - tr.vy[e0];
+            t.a[i] = -dy * 16 * tr.sign;
+            t.b[i] = dx * 16 * tr.sign;
+            t.c[i] = (dy * tr.vx[e0] - dx * tr.vy[e0]) * tr.sign;
+            t.bias[i] = tr.bias[i];
+        }
+        t.x0 = kx0;
+        t.x1 = kx1;
+        t.y0 = ky0;
+        t.y1 = ky1;
+        tri = static_cast<s32>(batch_tri_.size());
+        batch_tri_.push_back(t);
+    }
     batch_.push_back(BatchPrim{base, static_cast<u16>(kx0 >> 3), static_cast<u16>(ky0 >> 3),
-                               static_cast<u16>(kx1 >> 3), static_cast<u16>(ky1 >> 3)});
+                               static_cast<u16>(kx1 >> 3), static_cast<u16>(ky1 >> 3), tri});
     batch_entries_ += tiles;
     batch_w_ |= written;
     batch_r_ |= tp;
@@ -711,6 +794,7 @@ bool GpuGs::self_order_ok(const detail::State& st, bool zacc, bool tri, const Ra
 void GpuGs::clut_load(u64 tex0, u64 texclut) {
     const phase::Scope ph(phase::GpuClut);
     PageSet src;
+    cause_ = 1;
     if (clut_src_pages(tex0, texclut, src)) to_cpu(src);  // false: no load happens
     mem_.clut_maybe_load(tex0, texclut);
 }
@@ -731,6 +815,7 @@ void GpuGs::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
     if (!one_to_one(ds, dx, dy, w, h) || src.meets(dst)) {
         PageSet both = src;
         both |= dst;
+        cause_ = 2;
         to_cpu(both);
         mem_.copy_local(bitbltbuf, trxpos, trxreg);
         cpu_only_ |= dst;
@@ -748,6 +833,7 @@ void GpuGs::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
     const CopyPush push{g(ss), g(ds), sx, sy, dx, dy, w, h};
     vk_->dispatch(copy_k_, bytes_of(push), (w + 7u) / 8u, (h + 7u) / 8u);
     vk_->barrier_all();
+    vk_->mark(TCopy);
     newer_on_gpu(dst, ds.cls);
     ++diag_.gpu_copies;
 }
@@ -757,7 +843,7 @@ void GpuGs::image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::
     // The next chunk of the open transfer: append its bytes (GsThread
     // coalesces chunks the same way); one dispatch takes them all.
     if (img_open_ && same_trx(img_after_, before) && staged_ == img_off_ + img_len_ &&
-        staged_ + bytes.size() <= kStagingBytes) {
+        staged_ + bytes.size() <= kStagingBytes * (vk_->slot() + 1u)) {
         std::memcpy(static_cast<u8*>(staging_.map) + staged_, bytes.data(), bytes.size());
         staged_ += bytes.size();
         img_len_ += bytes.size();
@@ -769,6 +855,7 @@ void GpuGs::image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::
     PageSet dst;
     add_rect_wrap(dst, sw, before.bp, before.x0, before.w, before.y0, before.h);
     if (!one_to_one(sw, before.x0, before.y0, before.w, before.h) || bytes.size() + 16u > kStagingBytes) {
+        cause_ = 3;
         to_cpu(dst);
         GsMemory::Trx t = before;
         mem_.trx_write(t, bytes);
@@ -823,6 +910,7 @@ void GpuGs::flush_image() {
     push.groups = std::min<u32>((push.count + 63u) / 64u, kMaxGroups);
     vk_->dispatch(upload_k_, bytes_of(push), push.groups);
     vk_->barrier_all();
+    vk_->mark(TImage);
     newer_on_gpu(img_dst_, GsMemory::swz(img_before_.psm, img_before_.bp, img_before_.bw).cls);
     ++diag_.gpu_images;
 }
@@ -831,6 +919,7 @@ void GpuGs::capture(const GsPriv& priv, bool odd_field, u64 index) {
     const phase::Scope ph(phase::GpuCapture);
     PageSet shown;
     capture_pages(priv, shown);
+    cause_ = 4;
     to_cpu(shown);
     Capture c;
     crtc_.readback(priv, mem_, odd_field, c.frame);
@@ -839,6 +928,7 @@ void GpuGs::capture(const GsPriv& priv, bool odd_field, u64 index) {
 }
 
 void GpuGs::sync(u8) {
+    cause_ = 5;
     to_cpu();
     flush();
     cpu_only_.all();  // the emulator may now change the mirror (state load, reset)

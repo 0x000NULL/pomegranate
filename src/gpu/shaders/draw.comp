@@ -137,6 +137,7 @@ Swz fsw, zsw, tsw;
 uint s_tkind;
 bool s_bilinear;
 bool s_snap;
+bool s_nocross;  // DR_NOCROSS
 uint s_tab;  // DR_SNAP_TAB
 uint g_k;    // the pixel's order in the prim (snapshot prims)
 
@@ -148,31 +149,45 @@ uint wrap(uint o, int64_t i) {
 
 uint g_texels = 0u;  // this invocation's texel count
 uint g_cross = 0u;   // and cross-format reads
-uint g_cross_last = 0xFFFFFFFFu;  // the last (class pair, page) noted in stats
+uint g_cross_bit = 0xFFFFFFFFu;  // the class pair being gathered (none: ~0u)
+uint g_cross_min = 0u;           // and the lowest page it was seen on
 
 // The workgroup's first page per class pair (~0u: none), folded into
 // stats at the end of main.
 shared uint wg_page[64];
 
+// The pair being gathered into the workgroup's minimum (wg_page).
+void cross_flush() {
+    if (g_cross_bit != 0xFFFFFFFFu) atomicMin(wg_page[g_cross_bit], g_cross_min);
+    g_cross_bit = 0xFFFFFFFFu;
+}
+
 // GsMemory::read_tex: a texel word, noting a cross-format read (the page's
 // last writer had another layout class). A texture can cross on every
-// texel, and global atomics per texel on the same few words serialize, so
-// the notes gather per workgroup (main folds them in): counts add, and the
-// first page per class pair is a min - which also makes a repeat of the
-// pair and page this invocation just noted a no-op, skipped.
+// texel, and atomics per texel on the same few words serialize, so the
+// notes gather: counts add per invocation and workgroup (main folds them
+// in), and the first page per class pair is a min - kept in registers for
+// the pair this invocation is seeing, folded into wg_page when the pair
+// changes (cross_flush). DR_NOCROSS: GpuGs proved no page the prim reads
+// can have a class that notes anything, so the check is skipped.
 uint read_tex(uvec2 w) {
-    const uint page = w.x >> 11;
-    uint was = s_snap ? snap[kSnapClasses + page] : page_class[page];
-    if (s_tab != 0u) {
-        const uint e = bins[s_tab - 1u + page];
-        if ((e & 0x0FFFFFFFu) < g_k) was = e >> 28;
-    }
-    if (was != 0u && was != tsw.cls) {
-        ++g_cross;
-        const uint bit = (was - 1u) * 8u + (tsw.cls - 1u), key = (bit << 16) | page;
-        if (key != g_cross_last) {
-            g_cross_last = key;
-            atomicMin(wg_page[bit], page);
+    if (!s_nocross) {
+        const uint page = w.x >> 11;
+        uint was = s_snap ? snap[kSnapClasses + page] : page_class[page];
+        if (s_tab != 0u) {
+            const uint e = bins[s_tab - 1u + page];
+            if ((e & 0x0FFFFFFFu) < g_k) was = e >> 28;
+        }
+        if (was != 0u && was != tsw.cls) {
+            ++g_cross;
+            const uint bit = (was - 1u) * 8u + (tsw.cls - 1u);
+            if (bit == g_cross_bit) {
+                g_cross_min = min(g_cross_min, page);
+            } else {
+                cross_flush();
+                g_cross_bit = bit;
+                g_cross_min = page;
+            }
         }
     }
     return s_snap ? (snap[w.x] >> w.y) & tsw.mask : swz_get(tsw, w);
@@ -524,6 +539,7 @@ bool draw_prim(int x, int y) {
     s_tkind = R(DR_TKIND);
     s_bilinear = R(DR_BILINEAR) != 0u;
     s_snap = R(DR_SNAP) != 0u;
+    s_nocross = R(DR_NOCROSS) != 0u;
     s_tab = R(DR_SNAP_TAB);
     g_k = uint(y - RI(DR_Y0)) * uint(RI(DR_X1) - RI(DR_X0) + 1) + uint(x - RI(DR_X0)) + 1u;
     return pixel(uint(x), uint(y), r, g, b, a, z, fog, u, v);
@@ -550,6 +566,7 @@ void main() {
     if (drawn != 0u) atomicAdd(wg_pixels, drawn);
     if (g_texels != 0u) atomicAdd(wg_texels, g_texels);
     if (g_cross != 0u) atomicAdd(wg_cross, g_cross);
+    cross_flush();
     barrier();
     if (gl_LocalInvocationIndex == 0u) {
         add64(ST_PIXELS, wg_pixels);

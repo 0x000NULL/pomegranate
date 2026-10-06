@@ -127,6 +127,10 @@
 // first; 0x0FFFFFFF: none). A read at order k sees that class once the
 // writer came before it, the snapshot's before.
 #define DR_SNAP_TAB 166
+// 1: no page the prim may read has a layout class other than none or the
+// texture's (GpuGs::classes_of), and no first-writer table: it notes no
+// cross-format read, and the kernel skips the check.
+#define DR_NOCROSS 167
 
 // The decoded CLUT (TexKind::Clut): 256 ABGR8888 words.
 #define DR_CLUT 176

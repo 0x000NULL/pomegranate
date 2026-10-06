@@ -38,6 +38,7 @@ namespace ps2::gpu {
     X(GetPhysicalDeviceQueueFamilyProperties) \
     X(GetPhysicalDeviceMemoryProperties)    \
     X(GetPhysicalDeviceFeatures)            \
+    X(EnumerateDeviceExtensionProperties)   \
     X(CreateDevice)                         \
     X(GetDeviceProcAddr)
 #define PS2EMU_VK_DEVICE(X)        \
@@ -83,7 +84,12 @@ namespace ps2::gpu {
     X(DestroyFence)                \
     X(ResetFences)                 \
     X(WaitForFences)               \
-    X(GetFenceStatus)
+    X(GetFenceStatus)              \
+    X(CreateQueryPool)             \
+    X(DestroyQueryPool)            \
+    X(CmdResetQueryPool)           \
+    X(CmdWriteTimestamp)           \
+    X(GetQueryPoolResults)
 
 struct VkFns {
     PFN_vkGetInstanceProcAddr GetInstanceProcAddr = nullptr;
@@ -146,11 +152,32 @@ public:
     /// Points binding i of `k`'s set at buffers[i] (whole size).
     void bind(Kernel& k, std::span<const Buffer* const> buffers);
 
-    /// One primary command buffer recorded and submitted at a time:
-    /// begin(), record through cmd(), then submit_wait() (fence, blocking).
+    /// M12 G5: a ring of kSlots primary command buffers, each with a fence.
+    /// begin() records into slot(), opening with a barrier so its commands
+    /// follow everything submitted before (one queue, submission order);
+    /// submit() queues it without waiting and moves to the next slot, first
+    /// waiting until that slot's previous submission is done - so when
+    /// submit() returns, whatever the caller keeps per slot() (host-visible
+    /// regions the GPU reads) is free to refill. wait_all() blocks until
+    /// every submission is done; submit_wait() is submit() then wait_all().
+    static constexpr u32 kSlots = 3;
     VkCommandBuffer begin();
-    VkCommandBuffer cmd() const { return cmd_; }
+    VkCommandBuffer cmd() const { return cmd_[cur_]; }
+    u32 slot() const { return cur_; }
+    bool submit(std::string* err);
+    bool wait_all(std::string* err);
     bool submit_wait(std::string* err);
+
+    /// G5 diagnostics: GPU time by tag. With timers on, mark(tag) records a
+    /// timestamp once everything recorded before it is done, and the time
+    /// since the previous mark of the same command buffer (or its start)
+    /// is added to gpu_ns(tag) when the submission is waited for. Off by
+    /// default; false if the queue has no timestamps.
+    static constexpr u32 kTimerTags = 8;
+    static constexpr u32 kMaxMarks = 4096;  ///< per command buffer; later marks are dropped
+    bool enable_timers();
+    void mark(u32 tag);
+    double gpu_ns(u32 tag) const { return gpu_ns_[tag]; }
     /// Records a dispatch of `k` with `push` as its push constants.
     void dispatch(const Kernel& k, std::span<const u8> push, u32 gx, u32 gy = 1, u32 gz = 1);
     /// Every earlier shader write visible to later shader reads and
@@ -171,11 +198,29 @@ private:
     u32 queue_family_ = 0;
     VkPhysicalDeviceMemoryProperties mem_props_{};
     VkCommandPool pool_ = VK_NULL_HANDLE;
-    VkCommandBuffer cmd_ = VK_NULL_HANDLE;
-    VkFence fence_ = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_[kSlots]{};
+    VkFence fence_[kSlots]{};
+    bool pending_[kSlots]{};  ///< submitted, not yet waited for
+    u32 cur_ = 0;
+    bool wait_slot(u32 s, std::string* err);
+    // Timers (enable_timers).
+    bool timers_ = false;
+    double ts_ns_ = 1.0;  ///< nanoseconds per timestamp tick
+    u32 ts_bits_ = 0;
+    VkQueryPool qpool_[kSlots]{};
+    u32 marks_[kSlots]{};
+    u8 mark_tag_[kSlots][kMaxMarks]{};
+    double gpu_ns_[kTimerTags]{};
+    void read_timers(u32 s);
     std::string name_;
     bool cpu_ = false;
     bool int64_ = false;
+    // PS2EMU_VK_STATS=1 (diagnostics): the driver's statistics of every
+    // kernel (registers, spills...) to stderr, via
+    // VK_KHR_pipeline_executable_properties when the device has it.
+    bool stats_ = false;
+    PFN_vkGetPipelineExecutablePropertiesKHR exec_props_ = nullptr;
+    PFN_vkGetPipelineExecutableStatisticsKHR exec_stats_ = nullptr;
 };
 
 }  // namespace ps2::gpu
