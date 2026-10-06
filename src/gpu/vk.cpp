@@ -169,10 +169,16 @@ bool Context::init(std::string* err) {
     qci.queueFamilyIndex = queue_family_;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
+    VkPhysicalDeviceFeatures have{};
+    fn_.GetPhysicalDeviceFeatures(phys_, &have);
+    VkPhysicalDeviceFeatures use{};
+    use.shaderInt64 = have.shaderInt64;
+    int64_ = have.shaderInt64 == VK_TRUE;
     VkDeviceCreateInfo dci{};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
+    dci.pEnabledFeatures = &use;
     if (VkResult r = fn_.CreateDevice(phys_, &dci, nullptr, &device_); r != VK_SUCCESS)
         return fail(err, "vkCreateDevice failed", r);
 #define PS2EMU_VK_LOAD(name) \

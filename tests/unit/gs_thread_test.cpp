@@ -366,7 +366,10 @@ TEST_CASE("GS thread: repeated runs of one stream stay identical (scheduling nev
     }
 }
 
-TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8") {
+/// Every GS golden program (tests/golden/ENABLED) on the plain synchronous
+/// GS against `variants` runs of the same program: GS threads n, or the GPU
+/// GS (kGpu).
+void golden_variants(std::initializer_list<unsigned> variants) {
     using ps2::test::find_repo_file;
     const auto list = find_repo_file("tests/golden/ENABLED");
     const auto bin = find_repo_file("tests/mips/bin");
@@ -385,10 +388,13 @@ TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8")
             u32 crc = 0;
             u64 frame = 0, nonblack = 0, hash = 0, pixels = 0, texels = 0, cross = 0;
         };
-        auto run = [&](unsigned threads) {
+        auto run = [&](unsigned v) {
             MachineConfig cfg;
             cfg.libc_fio_hook = false;
-            cfg.gs_threads = threads;
+            if (v == kGpu)
+                cfg.gs = MachineConfig::GsKind::Gpu;
+            else
+                cfg.gs_threads = v;
             Machine m(cfg);
             std::string err;
             REQUIRE_MESSAGE(m.load_elf(bytes, row.name, &err), err);
@@ -408,9 +414,9 @@ TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8")
             return res;
         };
         const Result ref = run(0);
-        for (unsigned threads : {1u, 2u, 4u, 8u, 4u}) {
-            INFO(row.name << " gs_threads " << threads);
-            const Result got = run(threads);
+        for (unsigned v : variants) {
+            INFO(row.name << (v == kGpu ? " gs gpu" : " gs_threads ") << (v == kGpu ? 0u : v));
+            const Result got = run(v);
             CHECK(got.out == ref.out);
             CHECK(got.crc == ref.crc);
             CHECK(got.frame == ref.frame);
@@ -422,6 +428,10 @@ TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8")
         }
     }
 }
+
+TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8") { golden_variants({1u, 2u, 4u, 8u, 4u}); }
+
+TEST_CASE("GPU GS: GS golden programs are identical with the GPU GS") { golden_variants({kGpu}); }
 
 TEST_CASE("EE elf: GS golden programs run in short calls without the GS sync on return match the synced runs") {
     // RunBudget::sync_gs = false (bench / play, M9): the GS thread keeps
@@ -561,6 +571,66 @@ TEST_CASE("GPU GS: transfer-heavy streams match the synchronous GS and use the G
                               << gpu.diag().gpu_copies << " cpu " << gpu.diag().cpu_copies);
         g_counters.clear();
     }
+}
+
+// M12 G3: run_stream's mix with every prim one of `types` (any attributes,
+// texture formats, tests, blends, CLAMP modes), the calm layout and the
+// overlapping one; the kernel draws the ones whose pixels are order-free.
+void run_gpu_prims(std::initializer_list<u32> types, u64 salt) {
+    for (u64 seed = 1; seed <= 6; ++seed) {
+        Rng r{seed * 0x94D049BB133111EBull + salt};
+        const bool calm = seed <= 4;
+        Rig g({0u, kGpu});
+        g.fill(r);
+        random_globals(r, g);
+        random_context(r, g, 0, calm);
+        random_context(r, g, 1, calm);
+        for (unsigned n = 0; n < 600; ++n) {
+            const u32 k = r.below(100);
+            if (k < 5) {
+                random_context(r, g, r.below(2), calm);
+            } else if (k < 8) {
+                random_globals(r, g);
+            } else if (k < 10) {
+                random_transfer(r, g, calm);
+            } else {
+                const u32 type = types.begin()[r.below(static_cast<u32>(types.size()))];
+                g.reg(RG::PRIM, type | (r.next() & 0x7F8u));
+                const bool big = r.chance(30);
+                const u32 cx = 2048u * 16u + r.below(200 * 16), cy = 2048u * 16u + r.below(200 * 16);
+                const unsigned nv = type == prim_type::SPRITE ? 2u : 3u + r.below(3);
+                for (unsigned i = 0; i < nv; ++i) {
+                    const u32 span = big ? 300u * 16u : 40u * 16u;
+                    const u32 x = cx + r.below(span) - span / 2, y = cy + r.below(span) - span / 2;
+                    g.reg(RG::RGBAQ, u64{r.next()} | (u64{rfloat(r)} << 32));
+                    g.reg(RG::ST, u64{rfloat(r)} | (u64{rfloat(r)} << 32));
+                    g.reg(RG::UV, u64{r.below(0x3FFF)} | (u64{r.below(0x3FFF)} << 16));
+                    g.reg(RG::FOG, u64{r.below(256)} << 56);
+                    g.reg(RG::XYZ2, u64{x & 0xFFFFu} | (u64{y & 0xFFFFu} << 16) | (u64{r.next()} << 32));
+                }
+            }
+            if (n % 50 == 49 && !g.same("sprites")) break;
+        }
+        g.same("sprites end");
+        const GpuGs& gpu = static_cast<const GpuGs&>(*g.v[1]->be);
+        MESSAGE("seed " << seed << ": draws gpu " << gpu.diag().gpu_draws << " cpu " << gpu.diag().cpu_draws
+                        << " (serial " << gpu.diag().cpu_draw_why[1] << ", range " << gpu.diag().cpu_draw_why[3]
+                        << ")");
+        CHECK(gpu.diag().gpu_draws > 50);
+        g_counters.clear();
+    }
+}
+
+TEST_CASE("GPU GS: sprite streams draw on the GPU and match the synchronous GS") {
+    run_gpu_prims({prim_type::SPRITE}, 0);
+}
+
+TEST_CASE("GPU GS: triangle streams draw on the GPU and match the synchronous GS") {
+    run_gpu_prims({prim_type::TRIANGLE, prim_type::TRIANGLE_STRIP, prim_type::TRIANGLE_FAN}, 0x5555);
+}
+
+TEST_CASE("GPU GS: point and line streams draw on the GPU and match the synchronous GS") {
+    run_gpu_prims({prim_type::POINT, prim_type::LINE, prim_type::LINE_STRIP}, 0xAAAA);
 }
 
 TEST_CASE("GPU GS: sprites copying within their own frame buffer match the synchronous GS") {

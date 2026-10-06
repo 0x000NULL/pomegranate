@@ -131,6 +131,9 @@ public:
     /// "<name> (<type>, Vulkan a.b.c)" of the device in use.
     const std::string& device_name() const { return name_; }
     bool is_cpu() const { return cpu_; }
+    /// M12 G3: the device runs 64-bit integer shader arithmetic
+    /// (shaderInt64, enabled when present); the draw kernels need it.
+    bool int64() const { return int64_; }
 
     /// `host` = host-visible and coherent, mapped for its whole life;
     /// otherwise device-local (falls back to any type the buffer allows).
@@ -172,6 +175,7 @@ private:
     VkFence fence_ = VK_NULL_HANDLE;
     std::string name_;
     bool cpu_ = false;
+    bool int64_ = false;
 };
 
 }  // namespace ps2::gpu

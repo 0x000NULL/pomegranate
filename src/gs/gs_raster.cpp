@@ -126,6 +126,7 @@
 // steps are divided once per prim instead of once per row.
 #include "gs/gs_raster.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <initializer_list>
@@ -1289,6 +1290,17 @@ TexIn tex_inputs(const Prim& p, const State& st) {
     return ti;
 }
 
+/// u,v (.8) of vertex i: a sprite's corners, a point (Drawer::corner_uv).
+void corner_uv(const TexIn& ti, const State& st, unsigned i, s64& u, s64& v) {
+    if (!ti.stq) {
+        u = ti.s[i];
+        v = ti.t[i];
+    } else {
+        u = div_sat(static_cast<s128>(ti.s[i]) << (st.tw + 8), ti.q[i]);
+        v = div_sat(static_cast<s128>(ti.t[i]) << (st.th + 8), ti.q[i]);
+    }
+}
+
 class Drawer {
 public:
     Drawer(const Prim& p, const State& st, Pipe& pipe) : p_(p), s_(st), pipe_(pipe), ti_(tex_inputs(p, st)) {
@@ -1313,15 +1325,7 @@ private:
         fr.a = l.a;
     }
     /// u,v (.8) for a vertex, sprite corners.
-    void corner_uv(unsigned i, s64& u, s64& v) const {
-        if (!ti_.stq) {
-            u = ti_.s[i];
-            v = ti_.t[i];
-        } else {
-            u = div_sat(static_cast<s128>(ti_.s[i]) << (s_.tw + 8), ti_.q[i]);
-            v = div_sat(static_cast<s128>(ti_.t[i]) << (s_.th + 8), ti_.q[i]);
-        }
-    }
+    void corner_uv(unsigned i, s64& u, s64& v) const { ::ps2::gs::corner_uv(ti_, s_, i, u, v); }
     bool clip_box(s64& x0, s64& x1, s64& y0, s64& y1) const {
         if (x0 < s_.sx0) x0 = s_.sx0;
         if (x1 > s_.sx1) x1 = s_.sx1;
@@ -1755,6 +1759,139 @@ void Rasterizer::draw_rows(const Prim& p, const detail::State& st, s64 ofx, s64 
 
 void Rasterizer::set_span_path(bool on) { g_span_path.store(on, std::memory_order_relaxed); }
 bool Rasterizer::span_path() { return g_span_path.load(std::memory_order_relaxed); }
+
+bool Rasterizer::sprite_setup(const Prim& p, const State& st, s64 ofx, s64 ofy, SpriteSetup& o) {
+    if (p.type != prim_type::SPRITE || p.nverts < 2) return false;
+    // Drawer::set_vertices and Drawer::sprite, up to the row loop.
+    const s64 ax = static_cast<s64>(p.v[0].x) - ofx, ay = static_cast<s64>(p.v[0].y) - ofy;
+    const s64 bx = static_cast<s64>(p.v[1].x) - ofx, by = static_cast<s64>(p.v[1].y) - ofy;
+    const s64 lx = ax < bx ? ax : bx, hx = ax < bx ? bx : ax;
+    const s64 ly = ay < by ? ay : by, hy = ay < by ? by : ay;
+    o.x0 = std::max<s64>(ceil_div(lx, 16), st.sx0);
+    o.x1 = std::min<s64>(ceil_div(hx, 16) - 1, st.sx1);
+    o.y0 = std::max<s64>(ceil_div(ly, 16), st.sy0);
+    o.y1 = std::min<s64>(ceil_div(hy, 16) - 1, st.sy1);
+    if (o.x0 > o.x1 || o.y0 > o.y1) return false;
+    const Vertex& l = p.v[p.nverts - 1];
+    o.r = l.r;
+    o.g = l.g;
+    o.b = l.b;
+    o.a = l.a;
+    o.z = l.z;
+    o.fog = l.fog;
+    if (st.tme) {
+        const TexIn ti = tex_inputs(p, st);
+        s64 u1 = 0, v1 = 0;
+        corner_uv(ti, st, 0, o.u0, o.v0);
+        corner_uv(ti, st, 1, u1, v1);
+        const s64 dx = bx - ax, dsg = dx < 0 ? -1 : 1;  // dx, dy nonzero: the box is not empty
+        o.ax = ax;
+        o.du = (u1 - o.u0) * dsg;
+        o.den = dx * dsg;
+        o.ay = ay;
+        o.dv = v1 - o.v0;
+        o.dy = by - ay;
+    }
+    return true;
+}
+
+bool Rasterizer::triangle_setup(const Prim& p, const State& st, s64 ofx, s64 ofy, TriSetup& o) {
+    if (p.type != prim_type::TRIANGLE || p.nverts < 3) return false;
+    // Drawer::set_vertices and Drawer::triangle, up to the row loop.
+    V v[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        v[i] = V{static_cast<s64>(p.v[i].x) - ofx, static_cast<s64>(p.v[i].y) - ofy};
+        o.vx[i] = v[i].x;
+        o.vy[i] = v[i].y;
+    }
+    const V &a = v[0], &b = v[1], &c = v[2];
+    auto E = [](const V& p0, const V& p1, s64 px, s64 py) {
+        return (p1.x - p0.x) * (py - p0.y) - (p1.y - p0.y) * (px - p0.x);
+    };
+    s64 area = E(a, b, c.x, c.y);
+    if (area == 0) return false;
+    o.sign = area < 0 ? -1 : 1;
+    o.area = area * o.sign;
+    auto topleft = [&](const V& p0, const V& p1) {
+        const s64 ex = (p1.x - p0.x) * o.sign, ey = (p1.y - p0.y) * o.sign;
+        return ey < 0 || (ey == 0 && ex > 0);
+    };
+    o.bias[0] = topleft(b, c) ? 0 : 1;
+    o.bias[1] = topleft(c, a) ? 0 : 1;
+    o.bias[2] = topleft(a, b) ? 0 : 1;
+    const s64 lx = std::min({a.x, b.x, c.x}), hx = std::max({a.x, b.x, c.x});
+    const s64 ly = std::min({a.y, b.y, c.y}), hy = std::max({a.y, b.y, c.y});
+    o.x0 = std::max<s64>(ceil_div(lx, 16), st.sx0);
+    o.x1 = std::min<s64>(floor_div(hx, 16), st.sx1);
+    o.y0 = std::max<s64>(ceil_div(ly, 16), st.sy0);
+    o.y1 = std::min<s64>(floor_div(hy, 16), st.sy1);
+    if (o.x0 > o.x1 || o.y0 > o.y1) return false;
+    const TexIn ti = tex_inputs(p, st);
+    o.stq = ti.stq;
+    for (unsigned i = 0; i < 3; ++i) {
+        o.s[i] = ti.s[i];
+        o.t[i] = ti.t[i];
+        o.q[i] = ti.q[i];
+    }
+    return true;
+}
+
+bool Rasterizer::line_setup(const Prim& p, const State& st, s64 ofx, s64 ofy, LineSetup& o) {
+    if (p.type != prim_type::LINE || p.nverts < 2) return false;
+    // Drawer::set_vertices and Drawer::line, up to the pixel loop.
+    const V a{static_cast<s64>(p.v[0].x) - ofx, static_cast<s64>(p.v[0].y) - ofy};
+    const V b{static_cast<s64>(p.v[1].x) - ofx, static_cast<s64>(p.v[1].y) - ofy};
+    const s64 dx = b.x - a.x, dy = b.y - a.y;
+    const s64 adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    if (adx == 0 && ady == 0) return false;
+    o.xmajor = adx >= ady;
+    o.ma = o.xmajor ? a.x : a.y;
+    const s64 mb = o.xmajor ? b.x : b.y;
+    o.na = o.xmajor ? a.y : a.x;
+    o.dmaj = mb - o.ma;
+    o.dmin = o.xmajor ? dy : dx;
+    s64 m0, m1;
+    if (o.dmaj > 0) {
+        m0 = ceil_div(o.ma, 16);
+        m1 = ceil_div(mb, 16) - 1;
+        o.step = 1;
+    } else {
+        m0 = floor_div(o.ma, 16);
+        m1 = floor_div(mb, 16) + 1;
+        o.step = -1;
+    }
+    const s64 lo = o.xmajor ? st.sx0 : st.sy0, hi = o.xmajor ? st.sx1 : st.sy1;
+    if (o.step > 0) {
+        if (m0 < lo) m0 = lo;
+        if (m1 > hi) m1 = hi;
+        if (m0 > m1) return false;
+    } else {
+        if (m0 > hi) m0 = hi;
+        if (m1 < lo) m1 = lo;
+        if (m0 < m1) return false;
+    }
+    o.m0 = m0;
+    o.count = static_cast<u32>((m1 - m0) * o.step + 1);
+    o.den = o.dmaj < 0 ? -o.dmaj : o.dmaj;
+    const TexIn ti = tex_inputs(p, st);
+    o.stq = ti.stq;
+    for (unsigned i = 0; i < 2; ++i) {
+        o.s[i] = ti.s[i];
+        o.t[i] = ti.t[i];
+        o.q[i] = ti.q[i];
+    }
+    return true;
+}
+
+bool Rasterizer::point_setup(const Prim& p, const State& st, s64 ofx, s64 ofy, s64& x, s64& y, s64& u, s64& v) {
+    if (p.type != prim_type::POINT || p.nverts < 1) return false;
+    x = ceil_div(static_cast<s64>(p.v[0].x) - ofx, 16);
+    y = ceil_div(static_cast<s64>(p.v[0].y) - ofy, 16);
+    if (x < st.sx0 || x > st.sx1 || y < st.sy0 || y > st.sy1) return false;
+    u = v = 0;
+    if (st.tme) corner_uv(tex_inputs(p, st), st, 0, u, v);
+    return true;
+}
 
 bool Rasterizer::sprite_texels(const Prim& p, const detail::State& st, u32& u0, u32& u1, u32& v0, u32& v1) {
     if (p.type != prim_type::SPRITE || p.nverts < 2 || !st.tme) return false;

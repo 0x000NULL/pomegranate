@@ -8,19 +8,24 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "gpu/shaders/draw_rec.h"
+#include "gs/gs_raster_state.h"
 #include "gs/gs_swizzle_tables.h"
 #include "shaders/copy.spv.h"
+#include "shaders/draw.spv.h"
 #include "shaders/upload.spv.h"
 
 namespace ps2::gs {
 
 using namespace pages;
+namespace R = ::ps2::ee::gs::reg;
 
 namespace {
 
 constexpr u64 kPageBytes = 8192;
 constexpr u64 kStagingBytes = u64{16} << 20;
 constexpr u32 kMaxGroups = 4096;  ///< upload kernel workgroups (grid-stride beyond)
+constexpr u32 kMaxRecs = 8192;    ///< draw records per submit
 
 /// GsMemory::Swz as the kernels take it (gs_mem.glsl).
 struct GSwz {
@@ -38,6 +43,16 @@ struct CopyPush {
     u32 sx, sy, dx, dy, w, h;
 };
 static_assert(sizeof(CopyPush) <= 128);
+
+struct DrawPush {
+    u32 base;  ///< the record's first word
+};
+
+/// A Swz as the kernels take it (all zero for an invalid psm: mask 0).
+GSwz gswz(const GsMemory::Swz& s, const u32* lut_off) {
+    if (!s.valid()) return GSwz{};
+    return GSwz{lut_off[swz::layout_index(s.psm)], s.pw_log, s.ph_log, s.ppr, s.base, s.mask, s.xshift, s.cls};
+}
 
 template <class T>
 std::span<const u8> bytes_of(const T& v) {
@@ -99,6 +114,19 @@ bool GpuGs::init(std::string* err) {
     vk_->bind(upload_k_, ub);
     const gpu::Buffer* cb[3] = {&vram_, &classes_, &lut_};
     vk_->bind(copy_k_, cb);
+    // G3: draws need 64-bit shader integers; without them every draw runs
+    // on the CPU.
+    if (vk_->int64()) {
+        if (!vk_->create_buffer(u64{kMaxRecs} * DR_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, recs_, err) ||
+            !vk_->create_buffer(ST_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, stats_, err) ||
+            !vk_->create_kernel(std::span<const u32>(draw_spv, sizeof draw_spv / 4), 5, sizeof(DrawPush), draw_k_,
+                                err))
+            return false;
+        const gpu::Buffer* db[5] = {&vram_, &classes_, &lut_, &recs_, &stats_};
+        vk_->bind(draw_k_, db);
+        stats_dirty_ = true;
+        take_stats();  // clears the block
+    }
     cpu_only_.all();  // nothing uploaded yet
     return true;
 }
@@ -108,7 +136,9 @@ GpuGs::~GpuGs() {
     flush();
     vk_->destroy(upload_k_);
     vk_->destroy(copy_k_);
-    for (gpu::Buffer* b : {&vram_, &classes_, &lut_, &staging_, &readback_}) vk_->destroy(*b);
+    if (draw_k_.valid()) vk_->destroy(draw_k_);
+    for (gpu::Buffer* b : {&vram_, &classes_, &lut_, &staging_, &readback_, &recs_, &stats_})
+        if (b->valid()) vk_->destroy(*b);
 }
 
 // --- recording ---------------------------------------------------------------------------
@@ -131,6 +161,33 @@ void GpuGs::flush() {
         recording_ = false;
     }
     staged_ = 0;
+    recs_used_ = 0;
+    take_stats();
+}
+
+void GpuGs::take_stats() {
+    if (!stats_dirty_) return;
+    stats_dirty_ = false;
+    u32* s = static_cast<u32*>(stats_.map);
+    auto w64 = [&](u32 i) { return u64{s[i]} | (u64{s[i + 1]} << 32); };
+    raster_.stats.pixels += w64(ST_PIXELS);
+    raster_.stats.texels += w64(ST_TEXELS);
+    GsMemory::CrossLog log{};
+    log.reads = w64(ST_CROSS);
+    log.seen = w64(ST_SEEN);
+    for (unsigned b = 0; b < GsMemory::kCrossPairs; ++b) {
+        if (!(log.seen & (u64{1} << b))) continue;
+        // The page of the log line is the lowest one that had the pair (the
+        // CPU logs the first in drawing order); the counts are the same.
+        log.first[b].page = s[ST_PAGE + b];
+        log.first[b].was = static_cast<u8>(b / 8u + 1u);
+    }
+    if (log.reads || log.seen) {
+        GsMemory::CrossLog* l = &log;
+        mem_.merge_cross(&l, 1, nullptr);
+    }
+    std::memset(s, 0, ST_PAGE * 4u);
+    std::memset(s + ST_PAGE, 0xFF, (ST_WORDS - ST_PAGE) * 4u);
 }
 
 u64 GpuGs::stage(u64 n) {
@@ -185,10 +242,237 @@ void GpuGs::to_cpu() {
 void GpuGs::draw(const Prim& p, const GsRegs& regs, bool ok) {
     if (p.type < 7) ++raster_.stats.prims[p.type];
     if (!ok) return;
-    // G2: on the CPU mirror, every page then newer there.
+    PageSet written;
+    if (draw_gpu(p, regs, written)) return;
+    // On the CPU mirror: the pages it may write then newer there.
     to_cpu();
     raster_.draw_checked(p, regs, mem_);
-    cpu_only_.all();
+    cpu_only_ |= written;
+    ++diag_.cpu_draws;
+}
+
+bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written) {
+    const detail::State st = detail::decode_state(p, regs);
+    const u64 xyoffset = regs.r[R::XYOFFSET_1 + p.ctx()];
+    const s64 ofx = f::xyoffset_x(xyoffset), ofy = f::xyoffset_y(xyoffset);
+    s64 bx0, bx1, by0, by1;
+    if (!prim_box(p, st.sx0, st.sx1, st.sy0, st.sy1, ofx, ofy, bx0, bx1, by0, by1)) return true;  // draws nothing
+    const u32 x0 = static_cast<u32>(bx0), x1 = static_cast<u32>(bx1), y0 = static_cast<u32>(by0),
+              y1 = static_cast<u32>(by1);
+    // The footprint and the serial conditions of GsThread::exec_draw.
+    PageSet fp, zp, tp;
+    add_rect(fp, st.fsw, st.fbp, x0, x1, y0, y1);
+    const bool zacc = st.zvalid && (!st.zmsk || (st.zte && st.ztst >= 2));
+    if (zacc) add_rect(zp, st.zsw, st.zbp, x0, x1, y0, y1);
+    written = fp;
+    written |= zp;
+    const bool tex = st.tme && st.tkind != detail::TexKind::None;
+    if (tex) {
+        u32 tu0 = st.wu.min_out(), tu1 = st.wu.max_out(), tv0 = st.wv.min_out(), tv1 = st.wv.max_out();
+        Rasterizer::sprite_texels(p, st, tu0, tu1, tv0, tv1);
+        add_rect(tp, st.tsw, st.tbp, tu0, tu1, tv0, tv1);
+    }
+    if (!vk_->int64()) {
+        ++diag_.cpu_draw_why[2];
+        return false;
+    }
+    if (p.type != prim_type::SPRITE && p.type != prim_type::TRIANGLE && p.type != prim_type::LINE &&
+        p.type != prim_type::POINT) {
+        ++diag_.cpu_draw_why[0];
+        return false;
+    }
+    const bool serial = !rows_disjoint(st.fsw, x1, y0 >> st.fsw.ph_log, y1 >> st.fsw.ph_log) ||
+                        (zacc && !rows_disjoint(st.zsw, x1, y0 >> st.zsw.ph_log, y1 >> st.zsw.ph_log)) ||
+                        fp.meets(zp) || (tex && (tp.meets(fp) || tp.meets(zp)));
+    if (serial) {
+        ++diag_.cpu_draw_why[1];
+        return false;
+    }
+    Rasterizer::SpriteSetup sp;
+    Rasterizer::TriSetup tr;
+    Rasterizer::LineSetup ln;
+    s64 ptu = 0, ptv = 0;    // a point's u, v
+    s64 cx0, cx1, cy0, cy1;  // the clipped box (a line's: the scissor)
+    if (p.type == prim_type::POINT) {
+        if (!Rasterizer::point_setup(p, st, ofx, ofy, cx0, cy0, ptu, ptv)) return true;
+        cx1 = cx0;
+        cy1 = cy0;
+    } else if (p.type == prim_type::LINE) {
+        if (!Rasterizer::line_setup(p, st, ofx, ofy, ln)) return true;
+        cx0 = st.sx0;
+        cx1 = st.sx1;
+        cy0 = st.sy0;
+        cy1 = st.sy1;
+    } else if (p.type == prim_type::SPRITE) {
+        if (!Rasterizer::sprite_setup(p, st, ofx, ofy, sp)) return true;  // nothing inside the scissor
+        cx0 = sp.x0;
+        cx1 = sp.x1;
+        cy0 = sp.y0;
+        cy1 = sp.y1;
+    } else {
+        if (!Rasterizer::triangle_setup(p, st, ofx, ofy, tr)) return true;
+        // The kernel's rebased interpolants: |sum w_i * (a_i - a_0)| <=
+        // area * max |a_i - a_0| (0 <= w_i, sum w_i = area) must fit 63 bits.
+        auto fits = [&](s64 a0, s64 a1, s64 a2) {
+            const u64 d = static_cast<u64>(std::max({std::abs(a1 - a0), std::abs(a2 - a0)}));
+            return d == 0 || static_cast<u64>(tr.area) <= (u64{1} << 62) / d;
+        };
+        const bool ok = (!st.zvalid || fits(p.v[0].z, p.v[1].z, p.v[2].z)) &&
+                        (!st.tme || tr.stq || (fits(tr.s[0], tr.s[1], tr.s[2]) && fits(tr.t[0], tr.t[1], tr.t[2])));
+        if (!ok) {
+            ++diag_.cpu_draw_why[3];
+            return false;
+        }
+        cx0 = tr.x0;
+        cx1 = tr.x1;
+        cy0 = tr.y0;
+        cy1 = tr.y1;
+    }
+
+    flush_image();
+    PageSet all = written;
+    all |= tp;
+    to_gpu(all);
+    if (recs_used_ == kMaxRecs) flush();
+    const u32 base = recs_used_++ * DR_WORDS;
+    u32* r = static_cast<u32*>(recs_.map) + base;
+    std::memset(r, 0, DR_WORDS * 4u);
+    auto put_swz = [&](u32 at, const GsMemory::Swz& s) {
+        const GSwz g = gswz(s, lut_off_);
+        std::memcpy(r + at, &g, sizeof g);
+    };
+    auto put64 = [&](u32 at, s64 v) {
+        r[at] = static_cast<u32>(static_cast<u64>(v));
+        r[at + 1] = static_cast<u32>(static_cast<u64>(v) >> 32);
+    };
+    auto put_wrap = [&](u32 at, const detail::Wrap& w) {
+        r[at] = static_cast<u32>(static_cast<s32>(w.andm));
+        r[at + 1] = static_cast<u32>(static_cast<s32>(w.orm));
+        r[at + 2] = static_cast<u32>(static_cast<s32>(w.lo));
+        r[at + 3] = static_cast<u32>(static_cast<s32>(w.hi));
+    };
+    put_swz(DR_FSW, st.fsw);
+    put_swz(DR_ZSW, st.zsw);
+    put_swz(DR_TSW, st.tsw);
+    r[DR_FBITS] = st.fbits;
+    r[DR_FBMSK] = st.fbmsk;
+    r[DR_ZVALID] = st.zvalid;
+    r[DR_ZMSK] = st.zmsk;
+    r[DR_ZMAX] = st.zmax;
+    r[DR_ZTE] = st.zte;
+    r[DR_ZTST] = st.ztst;
+    r[DR_ATE] = st.ate;
+    r[DR_ATST] = st.atst;
+    r[DR_AREF] = st.aref;
+    r[DR_AFAIL] = st.afail;
+    r[DR_DATE] = st.date;
+    r[DR_DATM] = st.datm;
+    r[DR_BLEND] = st.blend;
+    r[DR_BA] = st.ba;
+    r[DR_BB] = st.bb;
+    r[DR_BC] = st.bc;
+    r[DR_BD] = st.bd;
+    r[DR_BFIX] = st.bfix;
+    r[DR_PABE] = st.pabe;
+    r[DR_COLCLAMP] = st.colclamp;
+    r[DR_FBA] = st.fba;
+    r[DR_DTHE] = st.dthe;
+    put64(DR_DIMX, static_cast<s64>(st.dimx));
+    r[DR_SCANMSK] = st.scanmsk;
+    r[DR_FGE] = st.fge;
+    r[DR_FOGR] = st.fogr;
+    r[DR_FOGG] = st.fogg;
+    r[DR_FOGB] = st.fogb;
+    r[DR_TME] = st.tme;
+    r[DR_TKIND] = static_cast<u32>(st.tkind);
+    r[DR_BILINEAR] = st.bilinear;
+    r[DR_TCC] = st.tcc;
+    r[DR_TFX] = st.tfx;
+    r[DR_TA0] = st.ta0;
+    r[DR_TA1] = st.ta1;
+    r[DR_AEM] = st.aem;
+    r[DR_NEED_OLD] = st.need_old;
+    put_wrap(DR_WU, st.wu);
+    put_wrap(DR_WV, st.wv);
+    r[DR_TYPE] = p.type;
+    r[DR_X0] = static_cast<u32>(cx0);
+    r[DR_Y0] = static_cast<u32>(cy0);
+    r[DR_X1] = static_cast<u32>(cx1);
+    r[DR_Y1] = static_cast<u32>(cy1);
+    // Flat colour: the last vertex's (Drawer::flat_colour).
+    const Vertex& last = p.v[p.nverts - 1];
+    r[DR_R] = last.r;
+    r[DR_G] = last.g;
+    r[DR_B] = last.b;
+    r[DR_A] = last.a;
+    // The per-vertex arrays of triangles (and lines: vertices 0 and 1).
+    auto put_verts = [&](unsigned n, const s64* s, const s64* t, const s64* q, bool stq) {
+        for (unsigned i = 0; i < n; ++i) {
+            r[DR_TR_R + i] = p.v[i].r;
+            r[DR_TR_G + i] = p.v[i].g;
+            r[DR_TR_B + i] = p.v[i].b;
+            r[DR_TR_A + i] = p.v[i].a;
+            r[DR_TR_F + i] = p.v[i].fog;
+            r[DR_TR_Z + i] = p.v[i].z;
+            put64(DR_TR_S + 2 * i, s[i]);
+            put64(DR_TR_T + 2 * i, t[i]);
+            put64(DR_TR_Q + 2 * i, q[i]);
+        }
+        r[DR_TR_STQ] = stq;
+        r[DR_TR_USH] = st.tw + 8;
+        r[DR_TR_VSH] = st.th + 8;
+        r[DR_TR_IIP] = st.iip;
+    };
+    u32 gx = static_cast<u32>((cx1 - cx0) / 8 + 1), gy = static_cast<u32>((cy1 - cy0) / 8 + 1);
+    if (p.type == prim_type::POINT) {
+        r[DR_Z] = p.v[0].z;
+        r[DR_FOG] = p.v[0].fog;
+        put64(DR_SP_U0, ptu);
+        put64(DR_SP_V0, ptv);
+    } else if (p.type == prim_type::LINE) {
+        put_verts(2, ln.s, ln.t, ln.q, ln.stq);
+        r[DR_LN_XMAJOR] = ln.xmajor;
+        put64(DR_LN_MA, ln.ma);
+        put64(DR_LN_NA, ln.na);
+        put64(DR_LN_DMAJ, ln.dmaj);
+        put64(DR_LN_DMIN, ln.dmin);
+        put64(DR_LN_M0, ln.m0);
+        r[DR_LN_STEP] = static_cast<u32>(static_cast<s32>(ln.step));
+        r[DR_LN_COUNT] = ln.count;
+        put64(DR_LN_DEN, ln.den);
+        gx = (ln.count + 63u) / 64u;  // one invocation per major step
+        gy = 1;
+    } else if (p.type == prim_type::SPRITE) {
+        r[DR_Z] = sp.z;
+        r[DR_FOG] = sp.fog;
+        put64(DR_SP_U0, sp.u0);
+        put64(DR_SP_AX, sp.ax);
+        put64(DR_SP_DU, sp.du);
+        put64(DR_SP_DEN, sp.den);
+        put64(DR_SP_V0, sp.v0);
+        put64(DR_SP_AY, sp.ay);
+        put64(DR_SP_DV, sp.dv);
+        put64(DR_SP_DY, sp.dy);
+    } else {
+        for (unsigned i = 0; i < 3; ++i) {
+            r[DR_TR_X + i] = static_cast<u32>(static_cast<s32>(tr.vx[i]));
+            r[DR_TR_Y + i] = static_cast<u32>(static_cast<s32>(tr.vy[i]));
+            r[DR_TR_BIAS + i] = static_cast<u32>(tr.bias[i]);
+        }
+        put_verts(3, tr.s, tr.t, tr.q, tr.stq);
+        r[DR_TR_SIGN] = static_cast<u32>(static_cast<s32>(tr.sign));
+        put64(DR_TR_AREA, tr.area);
+    }
+    if (st.tme && st.tkind == detail::TexKind::Clut) detail::decode_clut(st, detail::clut_key(st), mem_, r + DR_CLUT);
+
+    record();
+    const DrawPush push{base};
+    vk_->dispatch(draw_k_, bytes_of(push), gx, gy);
+    vk_->barrier_all();
+    stats_dirty_ = true;
+    gpu_newer_ |= written;
+    ++diag_.gpu_draws;
+    return true;
 }
 
 void GpuGs::clut_load(u64 tex0, u64 texclut) {

@@ -3,19 +3,26 @@
 // runs as compute kernels, giving the same bits as the software GS - the
 // ledger, regress and save states are unchanged by it.
 //
-// G2 (this stage): host->local transfers and local->local copies run on the
-// GPU; draws, CLUT loads and CRTC captures still run on the CPU through the
-// reference code (Rasterizer, GsMemory, Crtc) over the machine's GsMemory,
-// which stays the mirror the rest of the emulator reads (downloads, save
-// states, state_hash, the accessors).
+// G2: host->local transfers and local->local copies run on the GPU; CLUT
+// loads and CRTC captures run on the CPU through the reference code
+// (GsMemory, Crtc) over the machine's GsMemory, which stays the mirror the
+// rest of the emulator reads (downloads, save states, state_hash, the
+// accessors). G3: draws run on the GPU (gpu/shaders/draw.comp) when the
+// kernel covers the prim (every type) and its pixels can run in any
+// order (GsThread's serial conditions: rows one to one in memory, frame,
+// Z and texture pages apart); every other prim is drawn on the CPU by the
+// Rasterizer, one prim at a time in program order either way. A GPU draw's
+// pixel and texel counts and cross-format reads come back at the next
+// submit (flush) into Rasterizer::stats and GsMemory, its layout classes
+// with its pages.
 //
 // Page ownership. Every 8 KB page is current on the CPU, on the GPU, or on
 // both. A GPU op first uploads the pages it touches that only the CPU holds
 // (their words and layout class), then its writes leave those pages newer
 // on the GPU. A CPU op first downloads every page newer on the GPU. After a
-// CPU draw every page counts as newer on the CPU (draws are not yet tracked
-// by page), and after sync() too: the emulator may change the mirror then
-// (state load, reset). So whichever side runs an op sees memory as the one
+// CPU draw the pages it may write count as newer on the CPU, and after
+// sync() every page does: the emulator may change the mirror then (state
+// load, reset). So whichever side runs an op sees memory as the one
 // synchronous GS would - every result is the reference's.
 //
 // Exactness of the kernels. A transfer runs on the GPU only when its pixels
@@ -65,6 +72,8 @@ public:
     struct Diag {
         u64 gpu_images = 0, cpu_images = 0;  ///< transfer chunks by where they ran
         u64 gpu_copies = 0, cpu_copies = 0;
+        u64 gpu_draws = 0, cpu_draws = 0;    ///< prims by where they ran (culled ones not counted)
+        u64 cpu_draw_why[4]{};  ///< CPU: kernel lacks the type, serial pixels, no shaderInt64, 64-bit range
         u64 submits = 0;
         u64 pages_up = 0, pages_down = 0;
     };
@@ -88,13 +97,23 @@ private:
     /// Records the open transfer's dispatch (chunks are coalesced until a
     /// different command, a different transfer or a full staging buffer).
     void flush_image();
+    /// Draws `p` on the GPU if the kernel can (see the header); false: it
+    /// must run on the CPU, with `written` the pages it may write.
+    bool draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written);
+    /// The draw counters the last submit's kernels left in stats_, into
+    /// Rasterizer::stats and GsMemory, then cleared.
+    void take_stats();
 
     GsMemory& mem_;
     Rasterizer& raster_;
     Crtc crtc_;
     std::unique_ptr<gpu::Context> vk_;
     gpu::Buffer vram_, classes_, lut_, staging_, readback_;
-    gpu::Kernel upload_k_, copy_k_;
+    gpu::Buffer recs_;   ///< draw records (draw_rec.h), host-visible, refilled after each submit
+    gpu::Buffer stats_;  ///< the draw kernels' counters (draw_rec.h ST_*), host-visible
+    gpu::Kernel upload_k_, copy_k_, draw_k_;
+    u32 recs_used_ = 0;  ///< records written since the last submit
+    bool stats_dirty_ = false;
     u32 lut_off_[8]{};  ///< per swizzle layout (swz::kLayouts), into lut_
     bool recording_ = false;
     u64 staged_ = 0;

@@ -102,6 +102,52 @@ public:
     /// then uses the texture's whole wrap rectangle). Lets the GS thread
     /// band-split a sprite that copies between two regions of one buffer.
     static bool sprite_texels(const Prim& p, const detail::State& st, u32& u0, u32& u1, u32& v0, u32& v1);
+    /// M12 G3: a sprite as draw_rows sets it up (Drawer::sprite), for the
+    /// GPU draw kernel: the clipped box, the last vertex's colour, Z and
+    /// fog, and with TME u = u0 + trunc((x * 16 - ax) * du / den) (den > 0)
+    /// and v = v0 + trunc((y * 16 - ay) * dv / dy) at pixel (x, y). False
+    /// when it draws nothing (no box inside the scissor).
+    struct SpriteSetup {
+        s64 x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        u32 r = 0, g = 0, b = 0, a = 0, z = 0, fog = 0;
+        s64 u0 = 0, ax = 0, du = 0, den = 1, v0 = 0, ay = 0, dv = 0, dy = 1;
+    };
+    static bool sprite_setup(const Prim& p, const detail::State& st, s64 ofx, s64 ofy, SpriteSetup& out);
+    /// M12 G3: a triangle as Drawer::triangle sets it up. Vertices in 1/16
+    /// pixels after XYOFFSET; pixel (x, y) of the clipped box is drawn when
+    /// every w_i = E_i(x * 16, y * 16) * sign >= bias_i (E_0 over edge b-c,
+    /// E_1 over c-a, E_2 over a-b), which is exactly the row span the CPU
+    /// computes; an interpolant is floor(sum w_i * a_i / area) there (the
+    /// CPU's FloorStep), with STQ u = div_sat_shl(sum w_i * s_i, TW + 8,
+    /// sum w_i * q_i). False when it draws nothing (zero area, empty box).
+    struct TriSetup {
+        s64 x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        s64 vx[3]{}, vy[3]{};
+        s64 sign = 1, area = 1;
+        s64 bias[3]{};
+        bool stq = false;
+        s64 s[3]{}, t[3]{}, q[3]{};  ///< aligned S/T/Q (stq) or U/V << 4
+    };
+    static bool triangle_setup(const Prim& p, const detail::State& st, s64 ofx, s64 ofy, TriSetup& out);
+    /// M12 G3: a line as Drawer::line sets it up: one pixel per major
+    /// coordinate m = m0 + k * step (k < count), at n = (m * 16 - ma) *
+    /// sign(dmaj), minor = na + floor(n * dmin / den), pixel (m, floor((minor
+    /// + 8) / 16)) or its transpose (xmajor false), clamped to -1..4096 and
+    /// then scissored; attributes p0 + (p1 - p0) * n / den (truncating), STQ
+    /// u = div_sat_shl((den - n) * s0 + n * s1, TW + 8, (den - n) * q0 + n * q1).
+    /// False when it draws nothing.
+    struct LineSetup {
+        bool xmajor = true;
+        s64 ma = 0, na = 0, dmaj = 0, dmin = 0, den = 1, m0 = 0, step = 1;
+        u32 count = 0;
+        bool stq = false;
+        s64 s[2]{}, t[2]{}, q[2]{};
+    };
+    static bool line_setup(const Prim& p, const detail::State& st, s64 ofx, s64 ofy, LineSetup& out);
+    /// M12 G3: a point as Drawer::point: its pixel (inside the scissor) and,
+    /// with TME, its u, v. False when it is outside the scissor.
+    static bool point_setup(const Prim& p, const detail::State& st, s64 ofx, s64 ofy, s64& x, s64& y, s64& u,
+                            s64& v);
     /// M9: whether triangle and sprite rows go through the span path (a row
     /// segment at a time, each stage a loop over its pixels: exactly the
     /// integers of the per-pixel path; default on). Tests and benchmarks

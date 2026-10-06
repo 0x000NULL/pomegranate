@@ -13,7 +13,8 @@ target_link_libraries(ps2emu_core PUBLIC stb vulkan_headers ${CMAKE_DL_LIBS})
 # that creates the kernel.
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 file(GLOB PS2EMU_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/shaders/*.comp)
-file(GLOB PS2EMU_SHADER_INCLUDES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/shaders/*.glsl)
+file(GLOB PS2EMU_SHADER_INCLUDES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/shaders/*.glsl
+     ${CMAKE_CURRENT_SOURCE_DIR}/gpu/shaders/*.h)
 set(PS2EMU_SHADER_HEADERS)
 foreach(src ${PS2EMU_SHADERS})
   get_filename_component(name ${src} NAME_WE)
