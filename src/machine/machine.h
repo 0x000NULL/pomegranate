@@ -48,6 +48,7 @@
 #include "gs/gs_crtc.h"
 #include "gs/gs_mem.h"
 #include "gs/gs_raster.h"
+#include "gs/gpu/gpu_gs.h"
 #include "gs/gs_null.h"
 #include "gs/gs_thread.h"
 #include "iop/hle/iop_hle.h"
@@ -92,8 +93,11 @@ struct MachineConfig {
     unsigned gs_threads = 0;
     /// M12 G0: Null drops every GS memory command (gs_null.h) - a diagnostic
     /// for `bench`, never deterministic against Soft; gs_threads is then
-    /// ignored. Soft = the software rasterizer as gs_threads says.
-    enum class GsKind : u8 { Soft, Null };
+    /// ignored. Soft = the software rasterizer as gs_threads says. M12 G2:
+    /// Gpu = GS memory on a Vulkan device (gs/gpu/gpu_gs.h), the same bits
+    /// as Soft; gs_threads is ignored; if no device opens, gs_error() says
+    /// why and the machine runs the synchronous software GS.
+    enum class GsKind : u8 { Soft, Null, Gpu };
     GsKind gs = GsKind::Soft;
     /// M9 wave 6 (stage 0): count the EE side's touches of the VU1 domain
     /// (common/sync_probe.h) through gates in front of VIF1, the GIF, the GS
@@ -239,6 +243,12 @@ public:
         gs_sync();
         return gs_thread_ ? gs_thread_->diag() : gs::GsThread::Diag{};
     }
+    /// M12: the GPU GS when MachineConfig::gs is Gpu and a device opened,
+    /// else null (its diagnostics and device name).
+    gs::GpuGs* gpu_gs() { return gpu_gs_; }
+    /// M12: why the GS backend MachineConfig asked for could not start
+    /// (empty when it did); the machine then runs the synchronous GS.
+    const std::string& gs_error() const { return gs_error_; }
     gs::Gif& gif() { return gif_; }
     vu::Vif& vif(unsigned n) { return n ? vif1_ : vif0_; }
     vu::Vu& vu(unsigned n) { return n ? vu1_ : vu0_; }
@@ -415,6 +425,8 @@ private:
     // software GS thread (its diagnostics), else null.
     std::unique_ptr<gs::GsBackend> gs_backend_;
     gs::GsThread* gs_thread_ = nullptr;
+    gs::GpuGs* gpu_gs_ = nullptr;  ///< gs_backend_ when it is the GPU GS
+    std::string gs_error_;
     gs::Frame frame_;
     u64 frame_index_ = 0;
     u64 frames_nonblack_ = 0;

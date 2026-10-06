@@ -3,7 +3,7 @@
 //   ps2emu bench <image> [--frames N] [--warmup W] [--input F]
 //                        [--load-state S] [--save-state S] [--mc1 F] [--mc2 F]
 //                        [--jit] [--gs-threads N] [--phases] [--vu-sync-stats] [--frame-sync]
-//                        [--gs-stats] [--jit-stats] [--gs soft|null]
+//                        [--gs-stats] [--jit-stats] [--gs soft|gpu|null]
 //
 // M12 G0: --gs null drops every GS memory command (gs/gs_null.h), so the
 // numbers are the emulation thread's alone - the ceiling a faster GS could
@@ -52,6 +52,7 @@
 #include "common/sync_probe.h"
 #include "disc/block_device.h"
 #include "machine/machine.h"
+#include "gs_opt.h"
 #include "pc_sample.h"
 #include "vu/jit/vu_jit.h"
 
@@ -64,7 +65,7 @@ int usage() {
         "usage: ps2emu bench <image> [--frames N] [--warmup W] [--input F] [--load-state S]\n"
         "                    [--save-state S] [--mc1 F] [--mc2 F] [--jit] [--no-vu-jit]\n"
         "                    [--gs-threads N] [--phases] [--pc-sample F] [--vu-sync-stats]\n"
-        "                    [--frame-sync] [--gs-stats] [--jit-stats] [--gs soft|null]\n",
+        "                    [--frame-sync] [--gs-stats] [--jit-stats] [--gs soft|gpu|null]\n",
         stderr);
     return 2;
 }
@@ -208,15 +209,9 @@ int cmd_bench(int argc, char** argv) {
             s64 n = 0;
             if (!parse_s64(argv[++i], n) || n > 64) return usage();
             gs_threads = static_cast<unsigned>(n);
-        } else if ((a == "--gs" && i + 1 < argc) || a.rfind("--gs=", 0) == 0) {
-            // M12 G0: soft (default) or null (gs_null.h: no GS cost at all).
-            const std::string k = a == "--gs" ? std::string(argv[++i]) : a.substr(5);
-            if (k == "soft")
-                gs_kind = MachineConfig::GsKind::Soft;
-            else if (k == "null")
-                gs_kind = MachineConfig::GsKind::Null;
-            else
-                return usage();
+        } else if (const int g = cli::gs_flag(argc, argv, i, true, gs_kind); g != 0) {
+            // M12: soft (default), gpu, or null (gs_null.h: no GS cost at all).
+            if (g < 0) return usage();
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (image.empty()) {
@@ -252,6 +247,7 @@ int cmd_bench(int argc, char** argv) {
     cfg.gs = gs_kind;
     cfg.vu_sync_probe = sync_stats;
     Machine m(cfg);
+    if (!cli::gs_ok(m)) return 1;
     std::unique_ptr<disc::BlockDevice> dev = disc::open_image(image, &err);
     if (!dev || !m.attach_disc(std::move(dev), &err)) return fail(image.c_str(), err);
     // M8: memory cards (card_file.h), written through like `run`'s.

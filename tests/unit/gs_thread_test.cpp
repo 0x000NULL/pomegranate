@@ -26,6 +26,7 @@
 #include "gs/gs.h"
 #include "gs/gs_mem.h"
 #include "gs/gs_raster.h"
+#include "gs/gpu/gpu_gs.h"
 #include "gs/gs_thread.h"
 #include "machine/machine.h"
 #include "support/mips_bin.h"
@@ -60,26 +61,38 @@ u32 rfloat(Rng& r) {
     return (e << 23) | (r.next() & 0x7FFFFFu);
 }
 
-/// One synchronous and several threaded GS front ends fed the same writes.
+/// The GPU GS among Rig's backends (M12).
+constexpr unsigned kGpu = ~0u;
+
+/// One synchronous and several threaded (or GPU) GS front ends fed the same writes.
 struct Rig {
     struct One {
         GsMemory mem;
         Rasterizer rast;
         ee::Intc intc{ee::IrqLine{}};
         Gs gs{mem, rast, intc};
-        std::unique_ptr<GsThread> th;
+        std::unique_ptr<GsBackend> be;
+        GsThread* th = nullptr;  ///< be when it is a GS thread
         One(unsigned workers, bool small) {
             intc.reset();
             gs.reset();
-            if (workers) {
-                th = small ? std::make_unique<GsThread>(mem, rast, workers, 64, 1024)
-                           : std::make_unique<GsThread>(mem, rast, workers);
-                gs.set_async(th.get());
+            if (workers == kGpu) {
+                // M12: the GPU GS (the `vulkan` ctest; lavapipe in Docker).
+                std::string err;
+                be = GpuGs::create(mem, rast, &err);
+                INFO(err);
+                REQUIRE(be);
+            } else if (workers) {
+                auto t = small ? std::make_unique<GsThread>(mem, rast, workers, 64, 1024)
+                               : std::make_unique<GsThread>(mem, rast, workers);
+                th = t.get();
+                be = std::move(t);
             }
+            gs.set_async(be.get());
         }
         ~One() {
             gs.set_async(nullptr);
-            th.reset();
+            be.reset();
         }
     };
     std::vector<std::unique_ptr<One>> v;
@@ -111,12 +124,12 @@ struct Rig {
     /// Syncs every threaded GS and compares it with v[0]; false on a mismatch.
     bool same(const char* where) {
         for (auto& o : v)
-            if (o->th) o->th->sync();
+            if (o->be) o->be->sync();
         const One& a = *v[0];
         bool all = true;
         for (size_t i = 1; i < v.size(); ++i) {
             One& b = *v[i];
-            INFO(where << ": workers " << b.th->workers());
+            INFO(where << ": " << (b.th ? "workers " + std::to_string(b.th->workers()) : std::string("gpu")));
             const bool mem = std::memcmp(a.mem.words(), b.mem.words(), GsMemory::kBytes) == 0;
             CHECK(mem);
             CHECK(a.rast.stats.pixels == b.rast.stats.pixels);
@@ -241,9 +254,10 @@ void random_transfer(Rng& r, Rig& g, bool calm) {
     }
 }
 
-void run_stream(u64 seed, unsigned steps, bool calm, bool small = false) {
+void run_stream(u64 seed, unsigned steps, bool calm, bool small = false,
+                std::initializer_list<unsigned> who = {0u, 1u, 2u, 4u, 8u}) {
     Rng r{seed};
-    Rig g({0u, 1u, 2u, 4u, 8u}, small);
+    Rig g(who, small);
     g.fill(r);
     random_globals(r, g);
     random_context(r, g, 0, calm);
@@ -279,9 +293,9 @@ u32 float_bits(float f) {
 /// and write another (post-process strips), sometimes overlapping, with
 /// UV or STQ, nearest or bilinear, every CLAMP mode. Band-split only when
 /// the sprite's UV box (Rasterizer::sprite_texels) misses its frame.
-void run_copy_stream(u64 seed, unsigned steps) {
+void run_copy_stream(u64 seed, unsigned steps, std::initializer_list<unsigned> who = {0u, 1u, 2u, 4u, 8u}) {
     Rng r{seed};
-    Rig g({0u, 1u, 2u, 4u, 8u});
+    Rig g(who);
     g.fill(r);
     random_globals(r, g);
     g.reg(RG::XYOFFSET_1, u64{2048u * 16u} | (u64{2048u * 16u} << 32));
@@ -326,9 +340,11 @@ void run_copy_stream(u64 seed, unsigned steps) {
     g.same("copy end");
     // Both paths ran: sprites whose source misses their destination went
     // to the workers, overlapping ones were drawn whole by the front.
-    const GsThread::Diag d = g.v[3]->th->diag();
-    CHECK(d.jobs > steps / 8);
-    CHECK(d.serial > steps / 8);
+    if (g.v.size() > 3 && g.v[3]->th) {
+        const GsThread::Diag d = g.v[3]->th->diag();
+        CHECK(d.jobs > steps / 8);
+        CHECK(d.serial > steps / 8);
+    }
     g_counters.clear();
 }
 
@@ -511,4 +527,42 @@ TEST_CASE("GS thread: a local->host download (TRXDIR 1) reads what every earlier
 TEST_CASE("GS thread: tiny hand-over rings (wrap-around, full rings, split images) change nothing") {
     for (u64 seed = 21; seed <= 23; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1200, false, true);
     for (u64 seed = 24; seed <= 26; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1200, true, true);
+}
+
+// M12 (DECISIONS #111): the GPU GS against the synchronous one on the same
+// streams - transfers and copies on the GPU where they are one to one, the
+// rest on the CPU mirror, pages moved between them. Named `GPU ...` so they
+// run in the `vulkan` ctest.
+TEST_CASE("GPU GS: random register streams match the synchronous GS") {
+    for (u64 seed = 1; seed <= 3; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1500, false, false, {0u, kGpu});
+    for (u64 seed = 7; seed <= 9; ++seed) run_stream(seed * 0x9E3779B97F4A7C15ull, 1500, true, false, {0u, kGpu});
+}
+
+TEST_CASE("GPU GS: transfer-heavy streams match the synchronous GS and use the GPU") {
+    // Mostly transfers and copies (k < 10 in run_stream picks them 4% of the
+    // time; here every step is one), in the calm layout and the overlapping
+    // one, so both the GPU kernels and the CPU fallbacks run.
+    for (u64 seed = 1; seed <= 4; ++seed) {
+        Rng r{seed * 0xD1B54A32D192ED03ull};
+        Rig g({0u, kGpu});
+        g.fill(r);
+        random_globals(r, g);
+        random_context(r, g, 0, seed & 1u);
+        for (unsigned n = 0; n < 300; ++n) {
+            random_transfer(r, g, seed & 1u);
+            if (n % 10 == 9) random_prim(r, g);
+            if (n % 50 == 49 && !g.same("transfers")) break;
+        }
+        g.same("transfers end");
+        const GpuGs& gpu = static_cast<const GpuGs&>(*g.v[1]->be);
+        CHECK(gpu.diag().gpu_images > 50);
+        CHECK(gpu.diag().gpu_copies > 10);
+        MESSAGE("images gpu " << gpu.diag().gpu_images << " cpu " << gpu.diag().cpu_images << ", copies gpu "
+                              << gpu.diag().gpu_copies << " cpu " << gpu.diag().cpu_copies);
+        g_counters.clear();
+    }
+}
+
+TEST_CASE("GPU GS: sprites copying within their own frame buffer match the synchronous GS") {
+    for (u64 seed = 1; seed <= 2; ++seed) run_copy_stream(seed * 0xC2B2AE3D27D4EB4Full, 300, {0u, kGpu});
 }

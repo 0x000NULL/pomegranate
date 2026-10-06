@@ -80,6 +80,9 @@ public:
     /// Virtual so GS front-end tests can record prims with a fake.
     /// = stats.prims[type]++, precheck(), then draw_rows() of every row.
     virtual void draw(const Prim& p, const GsRegs& regs, GsMemory& mem);
+    /// M12: draw() after the prim was counted in stats.prims and passed
+    /// precheck() elsewhere (a GS backend; Gs counts those at the kick).
+    void draw_checked(const Prim& p, const GsRegs& regs, GsMemory& mem);
 
     /// The guest-error counters and one-time logs of a prim (invalid
     /// FRAME.PSM: false, the prim draws nothing; invalid TEX0.PSM: counted,

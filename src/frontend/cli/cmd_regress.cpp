@@ -61,6 +61,7 @@
 #include "disc/system_cnf.h"
 #include "gs/gs_crtc.h"
 #include "iop/memcard.h"
+#include "gs_opt.h"
 #include "machine/machine.h"
 
 using namespace ps2;
@@ -240,6 +241,10 @@ bool boot(const std::string& path, const MachineConfig& base, Machine*& out, std
     holder.reset();  // a reboot: the old machine (and its GS threads) go first
     holder = std::make_unique<Machine>(cfg);
     out = holder.get();
+    if (!out->gs_error().empty()) {
+        err = "--gs gpu: " + out->gs_error();
+        return false;
+    }
     auto dev2 = disc::open_image(path, &err);
     if (!dev2 || !out->attach_disc(std::move(dev2), &err)) return false;
     return out->load_elf(elf, sc.boot2, &err);
@@ -266,6 +271,8 @@ int cmd_regress(int argc, char** argv) {
             const long n = std::strtol(argv[++i], nullptr, 10);
             if (n < 0 || n > 64) usage = true;
             base.gs_threads = static_cast<unsigned>(n < 0 ? 0 : n);
+        } else if (const int g = cli::gs_flag(argc, argv, i, false, base.gs); g != 0) {
+            if (g < 0) usage = true;
         } else if (a == "--wav" && i + 1 < argc) {
             wav_path = argv[++i];
         } else if (a == "--dump-frames" && i + 1 < argc) {
@@ -283,7 +290,7 @@ int cmd_regress(int argc, char** argv) {
     if ((!wav_path.empty() || !card_out.empty()) && only.empty()) usage = true;
     if (dir.empty() || usage) {
         std::fputs(
-            "usage: ps2emu regress <dir> [--roms-dir D] [--only ID] [--jit] [--gs-threads N]\n"
+            "usage: ps2emu regress <dir> [--roms-dir D] [--only ID] [--jit] [--gs-threads N] [--gs soft|gpu]\n"
             "                      [--wav F] [--dump-frames DIR [--dump-every N]] [--card-out F]\n"
             "       (--wav and --card-out need --only)\n",
             stderr);

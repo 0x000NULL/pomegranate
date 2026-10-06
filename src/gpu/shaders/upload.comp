@@ -1,0 +1,47 @@
+// Host->local transfer bytes into GS memory (M12 G2): GsMemory::trx_write's
+// stores for one chunk of whole pixels. The CPU side (gs/gpu/gpu_gs.cpp)
+// has already walked the cursor, completes a pixel split across chunks into
+// `first` and only sends regions whose pixels map to distinct memory bits,
+// so the invocations never race.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+#include "gs_mem.glsl"
+
+layout(std430, set = 0, binding = 3) readonly buffer Bytes { uint bytes[]; };
+
+layout(push_constant) uniform Push {
+    Swz s;
+    uint x0, y0, w;   // the transfer region's origin and width
+    uint start;       // cursor index (y * w + x) of pixel 0
+    uint count;       // pixels in this chunk
+    uint nb;          // stream bytes per pixel (0: T4, two per byte low nibble first)
+    uint byte_off;    // byte of pixel `has_first` in `bytes`
+    uint has_first;   // 1: pixel 0 is `first` (completed from a split pixel)
+    uint first;
+    uint groups;      // workgroups dispatched (grid-stride loop)
+} pc;
+
+uint byte_at(uint k) { return (bytes[k >> 2] >> ((k & 3u) * 8u)) & 0xFFu; }
+
+void main() {
+    for (uint i = gl_GlobalInvocationID.x; i < pc.count; i += pc.groups * 64u) {
+        uint v;
+        if (pc.has_first != 0u && i == 0u) {
+            v = pc.first;
+        } else {
+            const uint j = i - pc.has_first;
+            if (pc.nb == 0u) {
+                const uint b = byte_at(pc.byte_off + (j >> 1));
+                v = (j & 1u) != 0u ? b >> 4 : b & 0xFu;
+            } else {
+                v = 0u;
+                const uint k0 = pc.byte_off + j * pc.nb;
+                for (uint k = 0u; k < pc.nb; ++k) v |= byte_at(k0 + k) << (8u * k);
+            }
+        }
+        const uint pos = pc.start + i;
+        const uint x = (pc.x0 + pos % pc.w) % 2048u, y = (pc.y0 + pos / pc.w) % 2048u;
+        swz_put(pc.s, swz_at(pc.s, x, y), v);
+    }
+}

@@ -75,6 +75,7 @@
 #include "gs/gs_backend.h"
 #include "gs/gs_crtc.h"
 #include "gs/gs_mem.h"
+#include "gs/gs_pages.h"
 #include "gs/gs_raster.h"
 #include "gs/gs_raster_state.h"
 #include "gs/gs_state.h"
@@ -159,7 +160,7 @@ private:
     struct Cmd;
     struct Job;
     struct Lane;
-    struct PageSet;
+    using PageSet = gs::PageSet;
     struct Deps;
 
     /// Spin briefly, then block, until `ready()`; notify() wakes blocked

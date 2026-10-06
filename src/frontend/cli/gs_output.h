@@ -56,6 +56,15 @@ inline void print_gs_summary(FILE* f, Machine& m, const FrameDumper& d) {
                  "\nvu_pairs: vu0 %" PRIu64 " vu1 %" PRIu64 "\nxgkicks: %" PRIu64 "\ngs_cross_format_reads: %" PRIu64 "\n",
                  m.gif().prims_by_path(1), m.gif().prims_by_path(2), m.gif().prims_by_path(3), m.vu(0).pairs(),
                  m.vu(1).pairs(), m.vu(1).xgkicks(), m.gs_mem().cross_format_reads());
+    if (gs::GpuGs* g = m.gpu_gs()) {
+        // M12: where the GPU GS ran the work (host-side, not state).
+        const gs::GpuGs::Diag& gd = g->diag();
+        std::fprintf(f,
+                     "gpu_gs: %s\ngpu_gs_ops: images gpu %" PRIu64 " cpu %" PRIu64 " copies gpu %" PRIu64
+                     " cpu %" PRIu64 " submits %" PRIu64 " pages up %" PRIu64 " down %" PRIu64 "\n",
+                     g->device_name().c_str(), gd.gpu_images, gd.cpu_images, gd.gpu_copies, gd.cpu_copies, gd.submits,
+                     gd.pages_up, gd.pages_down);
+    }
     // Hot PCs (diagnostic): top EE / IOP slice-end PCs, and the 8 words
     // around each of the top 3 EE ones (for offline disassembly).
     u32 pcs[8];

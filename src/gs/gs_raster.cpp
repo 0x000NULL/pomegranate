@@ -1719,6 +1719,10 @@ void detail::decode_clut(const State& st, const ClutKey& k, const GsMemory& mem,
 void Rasterizer::draw(const Prim& p, const GsRegs& regs, GsMemory& mem) {
     if (p.type < 7) ++stats.prims[p.type];
     if (!precheck(p, regs)) return;
+    draw_checked(p, regs, mem);
+}
+
+void Rasterizer::draw_checked(const Prim& p, const GsRegs& regs, GsMemory& mem) {
     const State st = detail::decode_state(p, regs);
     if (st.tme && st.tkind == TexKind::Clut) {
         // Decode the entries this prim can index unless the cache already

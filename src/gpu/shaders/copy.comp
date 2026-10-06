@@ -1,0 +1,22 @@
+// Local->local transfer (TRXDIR 2) on the GPU (M12 G2): GsMemory::copy_local
+// for a copy whose destination pixels map to distinct memory bits and whose
+// source pages are not among its destination pages (gs/gpu/gpu_gs.cpp
+// checks both; any other copy runs on the CPU in TRXPOS.DIR order). Then no
+// pixel reads what another writes, so the order is free.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "gs_mem.glsl"
+
+layout(push_constant) uniform Push {
+    Swz src;
+    Swz dst;
+    uint sx, sy, dx, dy, w, h;
+} pc;
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (x >= pc.w || y >= pc.h) return;
+    const uint v = swz_get(pc.src, swz_at(pc.src, (pc.sx + x) % 2048u, (pc.sy + y) % 2048u));
+    swz_put(pc.dst, swz_at(pc.dst, (pc.dx + x) % 2048u, (pc.dy + y) % 2048u), v);
+}

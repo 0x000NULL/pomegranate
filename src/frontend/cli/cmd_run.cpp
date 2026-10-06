@@ -60,6 +60,7 @@
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
 #include "disc/system_cnf.h"
+#include "gs_opt.h"
 #include "gs_output.h"
 #include "machine/machine.h"
 #include "machine/triage.h"
@@ -97,6 +98,7 @@ struct Options {
     bool jit = false;           ///< M7 --jit
     bool vu_jit = true;         ///< M9 --no-vu-jit clears it
     unsigned gs_threads = 0;    ///< M7 --gs-threads N
+    MachineConfig::GsKind gs = MachineConfig::GsKind::Soft;  ///< M12 --gs soft|gpu
     std::string mc[2];          ///< M8 --mc1 / --mc2
 };
 
@@ -105,7 +107,7 @@ int usage() {
         "usage: ps2emu run <image> [--frames N | --cycles N] [--trace ch,..] [--save-state F]\n"
         "                  [--load-state F] [--stop-on-unimpl] [--summary F|-] [--quiet]\n"
         "                  [--input F] [--dump-frames DIR [--dump-every N]] [--boot-elf FILE]\n"
-        "                  [--wav F] [--mc1 F] [--mc2 F]\n",
+        "                  [--wav F] [--mc1 F] [--mc2 F] [--jit] [--gs-threads N] [--gs soft|gpu]\n",
         stderr);
     return kUsage;
 }
@@ -184,6 +186,8 @@ int cmd_run(int argc, char** argv) {
             s64 n = 0;
             if (!parse_s64(argv[++i], n) || n > 64) return usage();
             opt.gs_threads = static_cast<unsigned>(n);
+        } else if (const int g = cli::gs_flag(argc, argv, i, false, opt.gs); g != 0) {
+            if (g < 0) return usage();
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (opt.image.empty()) {
@@ -225,7 +229,9 @@ int cmd_run(int argc, char** argv) {
     cfg.jit = opt.jit;
     cfg.vu_jit = opt.vu_jit;
     cfg.gs_threads = opt.gs_threads;
+    cfg.gs = opt.gs;
     Machine m(cfg);
+    if (!cli::gs_ok(m)) return 1;
     if (!opt.image.empty()) {
         std::unique_ptr<disc::BlockDevice> dev = disc::open_image(opt.image, &err);
         if (!dev || !m.attach_disc(std::move(dev), &err)) return host_error(opt.image.c_str(), err);

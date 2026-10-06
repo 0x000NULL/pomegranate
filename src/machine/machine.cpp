@@ -150,6 +150,11 @@ Machine::Machine(const MachineConfig& cfg)
     // another backend (gs_backend.h).
     if (cfg_.gs == MachineConfig::GsKind::Null) {
         gs_backend_ = std::make_unique<gs::GsNull>();
+    } else if (cfg_.gs == MachineConfig::GsKind::Gpu) {
+        if (auto g = gs::GpuGs::create(gs_mem_, raster_, &gs_error_)) {
+            gpu_gs_ = g.get();
+            gs_backend_ = std::move(g);
+        }
     } else if (cfg_.gs_threads > 0) {
         auto t = std::make_unique<gs::GsThread>(gs_mem_, raster_, cfg_.gs_threads);
         gs_thread_ = t.get();
@@ -162,6 +167,7 @@ Machine::Machine(const MachineConfig& cfg)
 Machine::~Machine() {
     gs_.set_async(nullptr);
     gs_thread_ = nullptr;
+    gpu_gs_ = nullptr;
     gs_backend_.reset();  // finishes the queued work, joins the threads
     g_log.set_clock(nullptr);
 }

@@ -209,6 +209,9 @@ public:
     }
     /// The layout class last written to each 8 KB page (kPages of them).
     const u8* page_classes() const { return page_class_; }
+    /// M12: a GS backend that drew a page elsewhere (the GPU) hands back the
+    /// class its writes left there.
+    void set_page_class(u32 page, u8 cls) { page_class_[page & (kPages - 1u)] = cls; }
     /// M9: true when a read by class `cls` of a page of class `was` (both
     /// nonzero, different) would only be counted: its (from, to) pair was
     /// already noted where the read would go (`log`, or the counters here).
