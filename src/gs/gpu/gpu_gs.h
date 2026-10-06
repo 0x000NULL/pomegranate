@@ -3,11 +3,15 @@
 // runs as compute kernels, giving the same bits as the software GS - the
 // ledger, regress and save states are unchanged by it.
 //
-// G2: host->local transfers and local->local copies run on the GPU; CLUT
-// loads and CRTC captures run on the CPU through the reference code
-// (GsMemory, Crtc) over the machine's GsMemory, which stays the mirror the
-// rest of the emulator reads (downloads, save states, state_hash, the
-// accessors). G3: draws run on the GPU (gpu/shaders/draw.comp) when the
+// G2: host->local transfers and local->local copies run on the GPU; CRTC
+// captures run on the CPU through the reference code (Crtc) over the
+// machine's GsMemory, which stays the mirror the rest of the emulator reads
+// (downloads, save states, state_hash, the accessors). CLUT loads run where
+// their source is current (clut_load): on the CPU mirror when the mirror
+// holds the source and the CLUT, else on the GPU (clut.comp), whose CLUT
+// then is the newest; a GPU draw reads a version of it copied for the
+// prim, a CPU draw or sync() downloads it first. G3: draws run on the GPU
+// (gpu/shaders/draw.comp) when the
 // kernel covers the prim (every type) and its pixels can run in any
 // order (GsThread's serial conditions: rows one to one in memory, frame,
 // Z and texture pages apart), batched into one dispatch over 8x8 tiles
@@ -27,8 +31,8 @@
 // both. A GPU op first uploads the pages it touches that only the CPU holds
 // (their words and layout class), then its writes leave those pages newer
 // on the GPU. A CPU op first downloads the pages it touches that are newer
-// on the GPU (a draw its footprint, a CLUT load its source, a capture the
-// pages shown; sync() every page). After a
+// on the GPU (a draw its footprint, a capture the pages shown; sync() every
+// page); a CLUT load whose source is newer on the GPU runs there. After a
 // CPU draw the pages it may write count as newer on the CPU, and after
 // sync() every page does: the emulator may change the mirror then (state
 // load, reset). So whichever side runs an op sees memory as the one
@@ -44,8 +48,8 @@
 // the queue without waiting (when a batch closes after kSubmitPrims prims, or
 // a slot's staging, records or tile lists are full), round a ring of
 // gpu::Context::kSlots, each with its own host regions; the emulation
-// thread waits only when the CPU needs memory (to_cpu: a CPU draw, a CLUT
-// load, a capture, sync), and then for every submission. The draw counters
+// thread waits only when the CPU needs memory (to_cpu: a CPU draw, a
+// capture, sync), and then for every submission. The draw counters
 // come back at those waits, when the GPU is idle.
 #pragma once
 #include <deque>
@@ -95,16 +99,19 @@ public:
         u64 cpu_draw_why[4]{};  ///< CPU: kernel lacks the type, serial pixels, no shaderInt64, 64-bit range
         u64 serial_why[3]{};    ///< serial: frame/Z rows not one to one, frame meets Z, texture meets frame/Z
         u64 submits = 0;
-        /// Submits by cause: a CPU draw, a CLUT load, a CPU copy, a CPU
-        /// transfer, a capture, sync(), staging full, records / bins full,
-        /// and (not waited for) kSubmitPrims recorded.
+        /// Submits by cause: a CPU draw, a CPU draw needing the GPU's CLUT, a
+        /// CPU copy, a CPU transfer, a capture, sync(), staging full,
+        /// records / bins / CLUT versions full, and (not waited for)
+        /// kSubmitPrims recorded.
         u64 submit_why[9]{};
         u64 pages_up = 0, pages_down = 0;
+        u64 gpu_cluts = 0, cpu_cluts = 0;  ///< CLUT loads by where they ran
+        u64 clut_ups = 0, clut_downs = 0, clut_vers = 0;  ///< CLUT moves, and versions copied for draws
     };
     const Diag& diag() const { return diag_; }
     /// G5 diagnostics: GPU time by kind (bench --gs-stats); false if the
     /// device has no timestamps.
-    enum GpuTimer : u32 { TDraw, TSnap, TUpload, TImage, TCopy, TDownload, TCount };
+    enum GpuTimer : u32 { TDraw, TSnap, TUpload, TImage, TCopy, TDownload, TClut, TCount };
     bool enable_timers() { return vk_->enable_timers(); }
     double gpu_ns(GpuTimer t) const { return vk_->gpu_ns(t); }
 
@@ -123,10 +130,15 @@ private:
     /// The current slot's host regions, empty.
     void reset_slot();
     /// Every page newer on the GPU into the mirror (words and classes).
-    void to_cpu();
+    void to_cpu();  ///< and the CLUT
     /// The pages of `need` newer on the GPU into the mirror (a CPU op
-    /// touching only those).
-    void to_cpu(const PageSet& need);
+    /// touching only those), and with `clut` the CLUT if the GPU's is newer.
+    void to_cpu(const PageSet& need, bool clut = false);
+    /// The mirror's CLUT into the GPU's current one if the GPU's is stale.
+    void clut_to_gpu();
+    /// The word in cluts_ of a version of the current CLUT for the prim
+    /// being recorded (copied once per slot and CLUT).
+    u32 clut_version();
     /// Records uploads of the pages in `ps` the GPU does not hold.
     void to_gpu(const PageSet& ps);
     /// Room for `n` bytes in the staging buffer (flushing if it is full);
@@ -136,9 +148,10 @@ private:
     /// different command, a different transfer or a full staging buffer).
     void flush_image();
     /// Draws `p` on the GPU if the kernel can (see the header); false: it
-    /// must run on the CPU, with `written` the pages it may write and
-    /// `touched` those plus the ones it may read.
-    bool draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSet& touched);
+    /// must run on the CPU, with `written` the pages it may write,
+    /// `touched` those plus the ones it may read, and `clut` whether it
+    /// reads the CLUT.
+    bool draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSet& touched, bool& clut);
     /// The draw counters the last submit's kernels left in stats_, into
     /// Rasterizer::stats and GsMemory, then cleared.
     void take_stats();
@@ -165,7 +178,15 @@ private:
     gpu::Buffer vram_, classes_, lut_, staging_, readback_;
     gpu::Buffer recs_;   ///< draw records (draw_rec.h), host-visible, refilled after each submit
     gpu::Buffer stats_;  ///< the draw kernels' counters (draw_rec.h ST_*), host-visible
-    gpu::Kernel upload_k_, copy_k_, draw_k_;
+    gpu::Kernel upload_k_, copy_k_, draw_k_, clut_k_;
+    /// The GPU's CLUT (clut.comp's layout): the current one, then per slot
+    /// the versions recorded draws read. Where the newest CLUT is: both
+    /// sides, the mirror only (the GPU's is stale) or the GPU only.
+    gpu::Buffer cluts_;
+    enum class ClutAt : u8 { Both, Cpu, Gpu };
+    ClutAt clut_at_ = ClutAt::Cpu;
+    u32 clut_ver_ = 0;       ///< the current CLUT's version in this slot, plus one; 0: none yet
+    u32 clut_vers_used_ = 0;  ///< the next free version (absolute, in the current slot's region)
     u32 recs_used_ = 0;  ///< the next record (absolute: the slot's first plus those written since the last submit)
     u32 slot_prims_ = 0;  ///< GPU prims recorded since the last submit
     bool stats_dirty_ = false;

@@ -722,3 +722,73 @@ TEST_CASE("GPU GS: prims sampling their own frame or Z buffer match the synchron
         g_counters.clear();
     }
 }
+
+// M12 G3: CLUT loads where their source is (GpuGs::clut_load) - on the GPU
+// when transfers or GPU draws left the source pages newer there (in the
+// open batch or after it), on the CPU mirror otherwise - with every CLD,
+// CSM1 / CSM2, CT32 / CT16 / CT16S, T8 / T4 with CSA, between CLUT-indexed
+// sprites drawn on the GPU (each reading the CLUT of its own moment) and on
+// the CPU (FBW 0 aliases the frame rows), which download the GPU's CLUT.
+TEST_CASE("GPU GS: CLUT loads on the GPU and the CPU match the synchronous GS") {
+    static constexpr u32 kClutPsm[] = {psm::T8, psm::T8H, psm::T4, psm::T4HL, psm::T4HH};
+    for (u64 seed = 1; seed <= 4; ++seed) {
+        Rng r{seed * 0xE7037ED1A0B428DBull};
+        Rig g({0u, kGpu});
+        g.fill(r);
+        random_globals(r, g);
+        g.reg(RG::XYOFFSET_1, u64{2048u * 16u} | (u64{2048u * 16u} << 32));
+        g.reg(RG::XYOFFSET_2, u64{2048u * 16u} | (u64{2048u * 16u} << 32));
+        g.reg(RG::SCISSOR_1, u64{0} | (u64{639} << 16) | (u64{0} << 32) | (u64{447} << 48));
+        g.reg(RG::SCISSOR_2, u64{0} | (u64{255} << 16) | (u64{0} << 32) | (u64{255} << 48));
+        g.reg(RG::TEST_1, 0);
+        g.reg(RG::TEST_2, 0);
+        g.reg(RG::ZBUF_1, u64{200} | (u64{1} << 32));  // ZMSK
+        g.reg(RG::ZBUF_2, u64{200} | (u64{1} << 32));
+        // Context 2 draws untextured fills into the CLUT area (pages 300+).
+        g.reg(RG::FRAME_2, u64{300} | (u64{4} << 16) | (u64{r.chance(50) ? psm::CT16 : psm::CT32} << 24));
+        for (unsigned n = 0; n < 400; ++n) {
+            const u32 k = r.below(100);
+            if (k < 12) {
+                random_transfer(r, g, true);
+            } else if (k < 22) {
+                g.reg(RG::PRIM, prim_type::SPRITE | (1u << 9));  // context 2
+                const u32 x = r.below(240), y = r.below(240);
+                g.reg(RG::RGBAQ, r.next());
+                g.reg(RG::XYZ2, u64{(2048u + x) * 16u} | (u64{(2048u + y) * 16u} << 16));
+                g.reg(RG::XYZ2, u64{(2048u + x + 1u + r.below(16)) * 16u} | (u64{(2048u + y + 1u + r.below(16)) * 16u} << 16));
+            } else if (k < 26) {
+                g.reg(RG::TEXCLUT, u64{1u + r.below(4)} | (u64{r.below(4)} << 6) | (u64{r.below(64)} << 12));
+            } else if (k < 50) {
+                const u32 cbp = 300u * 32u + r.below(16 * 32);
+                const u64 tex0 = u64{300u * 32u + r.below(48 * 32)} | (u64{2} << 14) | (u64{r.pick(kClutPsm)} << 20) |
+                       (u64{6} << 26) | (u64{6} << 30) | (u64{1} << 34) | (u64{cbp} << 37) |
+                       (u64{r.pick(kCpsm)} << 51) | (u64{r.chance(25) ? 1u : 0u} << 55) | (u64{r.below(32)} << 56) |
+                       (u64{r.below(6)} << 61);
+                g.reg(RG::TEX0_1, tex0);
+            } else {
+                const bool cpu = r.chance(15);  // FBW 0: frame rows alias, drawn on the CPU
+                g.reg(RG::FRAME_1, u64{0} | (u64{cpu ? 0u : 10u} << 16) | (u64{psm::CT32} << 24));
+                g.reg(RG::PRIM, prim_type::SPRITE | (1u << 4) | (1u << 8));  // TME, FST
+                const u32 x = r.below(560), y = r.below(400), w = 1u + r.below(64), h = 1u + r.below(32);
+                const u32 u = r.below(48), v = r.below(48);
+                g.reg(RG::RGBAQ, r.next());
+                g.reg(RG::UV, u64{u * 16u} | (u64{v * 16u} << 16));
+                g.reg(RG::XYZ2, u64{(2048u + x) * 16u} | (u64{(2048u + y) * 16u} << 16));
+                g.reg(RG::UV, u64{(u + w) * 16u} | (u64{(v + h) * 16u} << 16));
+                g.reg(RG::XYZ2, u64{(2048u + x + w) * 16u} | (u64{(2048u + y + h) * 16u} << 16));
+            }
+            if (n % 60 == 59 && !g.same("clut")) break;
+        }
+        g.same("clut end");
+        const GpuGs& gpu = static_cast<const GpuGs&>(*g.v[1]->be);
+        const GpuGs::Diag& d = gpu.diag();
+        MESSAGE("seed " << seed << ": CLUT loads gpu " << d.gpu_cluts << " cpu " << d.cpu_cluts << ", up " << d.clut_ups
+                        << " down " << d.clut_downs << " versions " << d.clut_vers << "; draws gpu " << d.gpu_draws
+                        << " cpu " << d.cpu_draws);
+        CHECK(d.gpu_cluts > 10);
+        CHECK(d.cpu_cluts > 5);
+        CHECK(d.clut_downs > 2);
+        CHECK(d.clut_vers > 10);
+        g_counters.clear();
+    }
+}

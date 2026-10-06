@@ -132,9 +132,16 @@
 // cross-format read, and the kernel skips the check.
 #define DR_NOCROSS 167
 
-// The decoded CLUT (TexKind::Clut): 256 ABGR8888 words.
-#define DR_CLUT 176
-#define DR_WORDS 432
+// TexKind::Clut: texel index i reads entry cluts[DR_CLUT_AT + ((DR_CLUT_IDX
+// + i) & DR_CLUT_MASK)] of the CLUT version GpuGs copied for the prim
+// (binding 7, clut.comp's layout): CT16 entries at the version's word 0
+// with mask 511, CT32 ones at word 512 with mask 255; DR_CLUT_IDX is
+// CSA * 16 for T4*, else 0. DR_CLUT_C16: expand the entry with TEXA.
+#define DR_CLUT_AT 168
+#define DR_CLUT_IDX 169
+#define DR_CLUT_MASK 170
+#define DR_CLUT_C16 171
+#define DR_WORDS 172
 
 // Kinds (detail::TexKind).
 #define TK_NONE 0

@@ -1,0 +1,66 @@
+// A CLUT load on the GPU (M12 G3): GsMemory::clut_fill into the GPU's CLUT
+// buffer. GpuGs (gs/gpu/gpu_gs.cpp) has made the CLD decision on the CPU
+// (GsMemory::clut_decide) and records this only for a load that happens.
+//
+// The buffer (binding 3) holds the current CLUT in words [0, 768): the 512
+// halfwords one per word (CT16 / CT16S entries: halfword (CSA * 16 + i) &
+// 511), then the 256 CT32 entries, halfword s | halfword 256 + s << 16.
+// GpuGs copies it to a version per draw that needs it (draw.comp DR_CLUT_AT),
+// so later loads never change what a recorded prim reads.
+//
+// One workgroup, invocation t computing halfwords t and t + 256: the old
+// value unless this load stores it, so every halfword is read once and
+// written once.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 256) in;
+#include "gs_mem.glsl"
+
+layout(std430, set = 0, binding = 3) buffer Cluts { uint cluts[]; };
+
+layout(push_constant) uniform Push {
+    Swz s;     // the source buffer (CSM1: CPSM, or CT32, width 1; CSM2: CT16, CBW)
+    uint csm2;
+    uint t8;   // 1: T8* (256 entries, CSM1 swizzled order), 0: T4* (16)
+    uint c16;  // CSM1: CPSM is CT16 / CT16S
+    uint base; // CSM1 T4*: CSA * 16, else 0
+    uint x0, y0;  // CSM2: COU * 16, COV
+} pc;
+
+shared uint hw[512];
+
+// GsMemory::read: a pixel's value (0 for an invalid psm: its mask is 0).
+uint pix(uint x, uint y) { return swz_get(pc.s, swz_at(pc.s, x, y)); }
+
+// CSM1: the pixel of entry e (swz::kClutCsm1T8: T8 swaps bits 3 and 4 of e;
+// kClutCsm1T4: in order).
+uint csm1(uint e) {
+    if (pc.t8 != 0u) {
+        const uint p = (e & ~24u) | ((e & 8u) << 1) | ((e & 16u) >> 1);
+        return pix(p & 15u, p >> 4);
+    }
+    return pix(e & 7u, e >> 3);
+}
+
+uint halfword(uint h) {
+    const uint n = pc.t8 != 0u ? 256u : 16u;
+    if (pc.csm2 != 0u) return h < n ? pix(pc.x0 + h, pc.y0) & 0xFFFFu : cluts[h];
+    if (pc.c16 != 0u) {
+        const uint e = (h - pc.base) & 511u;
+        return e < n ? csm1(e) & 0xFFFFu : cluts[h];
+    }
+    const uint e = ((h & 255u) - pc.base) & 255u;
+    if (e >= n) return cluts[h];
+    const uint v = csm1(e);
+    return h < 256u ? v & 0xFFFFu : v >> 16;
+}
+
+void main() {
+    const uint t = gl_LocalInvocationID.x;
+    hw[t] = halfword(t);
+    hw[t + 256u] = halfword(t + 256u);
+    barrier();
+    cluts[t] = hw[t];
+    cluts[t + 256u] = hw[t + 256u];
+    cluts[512u + t] = hw[t] | (hw[t + 256u] << 16);
+}

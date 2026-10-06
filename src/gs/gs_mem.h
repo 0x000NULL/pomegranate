@@ -291,6 +291,15 @@ public:
     /// entries from the CPSM buffer at CBP with the CSM1 swizzle; CSM2 loads
     /// a line from TEXCLUT (CBW/COU/COV) as CT16. Returns true if it loaded.
     bool clut_maybe_load(u64 tex0, u64 texclut);
+    /// clut_maybe_load in two halves (M12, the GPU GS loads on the GPU):
+    /// the CLD decision, which updates CBP0/CBP1 and returns whether a load
+    /// happens (then the CLUT generation changes), and the load itself.
+    bool clut_decide(u64 tex0);
+    void clut_fill(u64 tex0, u64 texclut);
+    /// The CLUT buffer's 512 halfwords (entry layout: clut_entry), and a
+    /// store of all of them (a copy loaded elsewhere; bumps the generation).
+    const u16* clut_halfwords() const { return clut_; }
+    void set_clut(const u16* halfwords);
     /// The raw CLUT entry for texel index `index` (0..255 for T8, 0..15 for
     /// T4) with the entry offset CSA applied (T4 only, CSA*16): 32-bit colour
     /// for CPSM CT32, 16-bit ABGR1555 (low 16 bits) for CT16/CT16S.

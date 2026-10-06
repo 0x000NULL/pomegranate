@@ -11,6 +11,7 @@
 #include "gpu/shaders/draw_rec.h"
 #include "gs/gs_raster_state.h"
 #include "gs/gs_swizzle_tables.h"
+#include "shaders/clut.spv.h"
 #include "shaders/copy.spv.h"
 #include "shaders/draw.spv.h"
 #include "shaders/upload.spv.h"
@@ -33,6 +34,10 @@ constexpr u32 kSlots = gpu::Context::kSlots;
 constexpr u32 kSubmitPrims = 256;
 constexpr u32 kTiles = 256 * 256;    ///< 8x8 tiles over the 2048 x 2048 address space
 constexpr u32 kSnapNoWriter = 0x0FFFFFFFu;  ///< DR_SNAP_TAB: no pixel of the prim writes the page
+constexpr u32 kClutWords = 768;  ///< a CLUT in cluts_ (clut.comp's layout)
+/// CLUT versions per submit (per slot): at most one per GPU prim.
+constexpr u32 kMaxCluts = 2 * kSubmitPrims;
+constexpr u64 kClutDown = GsMemory::kBytes + kGsPages * 4u;  ///< the CLUT's bytes in readback_
 
 /// GsMemory::Swz as the kernels take it (gs_mem.glsl).
 struct GSwz {
@@ -50,6 +55,12 @@ struct CopyPush {
     u32 sx, sy, dx, dy, w, h;
 };
 static_assert(sizeof(CopyPush) <= 128);
+
+struct ClutPush {
+    GSwz s;
+    u32 csm2, t8, c16, base, x0, y0;
+};
+static_assert(sizeof(ClutPush) <= 128);
 
 struct DrawPush {
     u32 tiles;  ///< the batch's first tile header in bins
@@ -111,17 +122,21 @@ bool GpuGs::init(std::string* err) {
         !vk_->create_buffer(lut.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, lut_, err, true) ||
         !vk_->create_buffer(kStagingBytes * kSlots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                             true, staging_, err) ||
-        !vk_->create_buffer(GsMemory::kBytes + kGsPages * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, readback_, err))
+        !vk_->create_buffer(kClutDown + kClutWords * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, readback_, err) ||
+        !vk_->create_buffer(u64{kClutWords} * (1u + kMaxCluts * kSlots) * 4u, dev, false, cluts_, err))
         return false;
     std::memcpy(lut_.map, lut.data(), lut.size() * 4u);
     if (!vk_->create_kernel(std::span<const u32>(upload_spv, sizeof upload_spv / 4), 4, sizeof(UploadPush), upload_k_,
                             err) ||
-        !vk_->create_kernel(std::span<const u32>(copy_spv, sizeof copy_spv / 4), 3, sizeof(CopyPush), copy_k_, err))
+        !vk_->create_kernel(std::span<const u32>(copy_spv, sizeof copy_spv / 4), 3, sizeof(CopyPush), copy_k_, err) ||
+        !vk_->create_kernel(std::span<const u32>(clut_spv, sizeof clut_spv / 4), 4, sizeof(ClutPush), clut_k_, err))
         return false;
     const gpu::Buffer* ub[4] = {&vram_, &classes_, &lut_, &staging_};
     vk_->bind(upload_k_, ub);
     const gpu::Buffer* cb[3] = {&vram_, &classes_, &lut_};
     vk_->bind(copy_k_, cb);
+    const gpu::Buffer* kb[4] = {&vram_, &classes_, &lut_, &cluts_};
+    vk_->bind(clut_k_, kb);
     // G3: draws need 64-bit shader integers; without them every draw runs
     // on the CPU.
     if (vk_->int64()) {
@@ -131,10 +146,10 @@ bool GpuGs::init(std::string* err) {
             !vk_->create_buffer(u64{kBinWords} * kSlots * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, bins_, err,
                                 true) ||
             !vk_->create_buffer(GsMemory::kBytes + kGsPages * 4u, dev, false, snap_, err) ||
-            !vk_->create_kernel(std::span<const u32>(draw_spv, sizeof draw_spv / 4), 7, sizeof(DrawPush), draw_k_,
+            !vk_->create_kernel(std::span<const u32>(draw_spv, sizeof draw_spv / 4), 8, sizeof(DrawPush), draw_k_,
                                 err))
             return false;
-        const gpu::Buffer* db[7] = {&vram_, &classes_, &lut_, &recs_, &stats_, &bins_, &snap_};
+        const gpu::Buffer* db[8] = {&vram_, &classes_, &lut_, &recs_, &stats_, &bins_, &snap_, &cluts_};
         vk_->bind(draw_k_, db);
         page_surf_.assign(kGsPages, 0);
         gcls_.assign(kGsPages, 0);
@@ -152,8 +167,9 @@ GpuGs::~GpuGs() {
     flush();
     vk_->destroy(upload_k_);
     vk_->destroy(copy_k_);
+    vk_->destroy(clut_k_);
     if (draw_k_.valid()) vk_->destroy(draw_k_);
-    for (gpu::Buffer* b : {&vram_, &classes_, &lut_, &staging_, &readback_, &recs_, &stats_, &bins_, &snap_})
+    for (gpu::Buffer* b : {&vram_, &classes_, &lut_, &staging_, &readback_, &recs_, &stats_, &bins_, &snap_, &cluts_})
         if (b->valid()) vk_->destroy(*b);
 }
 
@@ -199,6 +215,8 @@ void GpuGs::reset_slot() {
     recs_used_ = kMaxRecs * s;
     bins_used_ = kBinWords * s;
     slot_prims_ = 0;
+    clut_vers_used_ = kMaxCluts * s;
+    clut_ver_ = 0;  // a draw in this slot copies the CLUT into the slot's region
 }
 
 void GpuGs::flush_draws() {
@@ -336,18 +354,23 @@ void GpuGs::to_gpu(const PageSet& ps) {
 void GpuGs::to_cpu() {
     PageSet all;
     all.all();
-    to_cpu(all);
+    to_cpu(all, true);
 }
 
-void GpuGs::to_cpu(const PageSet& need) {
+void GpuGs::to_cpu(const PageSet& need, bool clut) {
     flush_image();
     // A CPU op on pages the open batch touches: the batch is recorded first
     // (the downloads, and any later upload of what the op writes, come after
     // it in the command buffer).
     if (need.meets(batch_w_) || need.meets(batch_r_)) flush_draws();
     const PageSet down = gpu_newer_ & need;
-    if (down.empty()) return;
+    const bool cl = clut && clut_at_ == ClutAt::Gpu;
+    if (down.empty() && !cl) return;
     record();
+    if (cl) {
+        const VkBufferCopy c{0, kClutDown, GsMemory::kClutHalfwords * 4u};
+        vk_->fn().CmdCopyBuffer(vk_->cmd(), cluts_.buf, readback_.buf, 1, &c);
+    }
     down.each([&](u32 p) {
         const VkBufferCopy c{u64{p} * kPageBytes, u64{p} * kPageBytes, kPageBytes};
         vk_->fn().CmdCopyBuffer(vk_->cmd(), vram_.buf, readback_.buf, 1, &c);
@@ -365,6 +388,43 @@ void GpuGs::to_cpu(const PageSet& need) {
         ++diag_.pages_down;
     });
     gpu_newer_.remove(down);
+    if (cl) {
+        const u32* w = reinterpret_cast<const u32*>(rb + kClutDown);
+        u16 h[GsMemory::kClutHalfwords];
+        for (u32 i = 0; i < GsMemory::kClutHalfwords; ++i) h[i] = static_cast<u16>(w[i]);
+        mem_.set_clut(h);
+        clut_at_ = ClutAt::Both;
+        ++diag_.clut_downs;
+    }
+}
+
+void GpuGs::clut_to_gpu() {
+    if (clut_at_ != ClutAt::Cpu) return;
+    const u64 off = stage(kClutWords * 4u);  // may flush: record() after it
+    record();
+    u32* w = reinterpret_cast<u32*>(static_cast<u8*>(staging_.map) + off);
+    const u16* h = mem_.clut_halfwords();
+    for (u32 i = 0; i < 512u; ++i) w[i] = h[i];
+    for (u32 i = 0; i < 256u; ++i) w[512u + i] = u32{h[i]} | (u32{h[256u + i]} << 16);
+    const VkBufferCopy c{off, 0, kClutWords * 4u};
+    vk_->fn().CmdCopyBuffer(vk_->cmd(), staging_.buf, cluts_.buf, 1, &c);
+    vk_->barrier_all();
+    vk_->mark(TUpload);
+    clut_at_ = ClutAt::Both;
+    ++diag_.clut_ups;
+}
+
+u32 GpuGs::clut_version() {
+    if (clut_ver_ != 0) return clut_ver_ - 1u;
+    const u32 at = (1u + clut_vers_used_++) * kClutWords;
+    record();
+    const VkBufferCopy c{0, u64{at} * 4u, kClutWords * 4u};
+    vk_->fn().CmdCopyBuffer(vk_->cmd(), cluts_.buf, cluts_.buf, 1, &c);
+    vk_->barrier_all();
+    vk_->mark(TClut);
+    clut_ver_ = at + 1u;
+    ++diag_.clut_vers;
+    return at;
 }
 
 // --- commands ----------------------------------------------------------------------------
@@ -373,22 +433,24 @@ void GpuGs::draw(const Prim& p, const GsRegs& regs, bool ok) {
     if (p.type < 7) ++raster_.stats.prims[p.type];
     if (!ok) return;
     PageSet written, touched;
+    bool clut = false;
     {
         const phase::Scope ph(phase::GpuRecord);
-        if (draw_gpu(p, regs, written, touched)) return;
+        if (draw_gpu(p, regs, written, touched, clut)) return;
     }
     const phase::Scope ph(phase::GpuCpu);
-    // On the CPU mirror: the pages it may touch downloaded, the ones it may
-    // write then newer there.
-    cause_ = 0;
-    to_cpu(touched);
+    // On the CPU mirror: the pages it may touch (and the CLUT it reads)
+    // downloaded, the ones it may write then newer there.
+    cause_ = clut && clut_at_ == ClutAt::Gpu ? 1 : 0;
+    to_cpu(touched, clut);
     raster_.draw_checked(p, regs, mem_);
     cpu_only_ |= written;
     ++diag_.cpu_draws;
 }
 
-bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSet& touched) {
+bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSet& touched, bool& clut) {
     const detail::State st = detail::decode_state(p, regs);
+    clut = st.tme && st.tkind == detail::TexKind::Clut;
     const u64 xyoffset = regs.r[R::XYOFFSET_1 + p.ctx()];
     const s64 ofx = f::xyoffset_x(xyoffset), ofy = f::xyoffset_y(xyoffset);
     s64 bx0, bx1, by0, by1;
@@ -519,19 +581,24 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     }
     const u32 tab_words = snap && sure ? kGsPages : 0u;
     if (recs_used_ == kMaxRecs * (vk_->slot() + 1u) ||
-        bins_used_ + tab_words + 5u * (batch_entries_ + tiles) > kBinWords * (vk_->slot() + 1u)) {
+        bins_used_ + tab_words + 5u * (batch_entries_ + tiles) > kBinWords * (vk_->slot() + 1u) ||
+        (clut && clut_ver_ == 0 && clut_vers_used_ == kMaxCluts * (vk_->slot() + 1u))) {
         cause_ = 7;
         submit();
     }
+    // Uploads first: they may submit (staging full), which starts the
+    // slot's regions afresh - nothing of this prim is in them yet.
+    PageSet all = written;
+    all |= tp;
+    to_gpu(all);
+    if (clut) clut_to_gpu();
+    const u32 clut_at = clut ? clut_version() : 0u;
     u32 tab_at = 0;  // the first-writer table's word in bins_, plus one; 0: none
     if (tab_words != 0) {
         std::memcpy(static_cast<u32*>(bins_.map) + bins_used_, snap_tab_.data(), kGsPages * 4u);
         tab_at = bins_used_ + 1u;
         bins_used_ += kGsPages;
     }
-    PageSet all = written;
-    all |= tp;
-    to_gpu(all);
     const u32 base = recs_used_++ * DR_WORDS;
     ++slot_prims_;
     u32* r = static_cast<u32*>(recs_.map) + base;
@@ -669,7 +736,15 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         r[DR_TR_SIGN] = static_cast<u32>(static_cast<s32>(tr.sign));
         put64(DR_TR_AREA, tr.area);
     }
-    if (st.tme && st.tkind == detail::TexKind::Clut) detail::decode_clut(st, detail::clut_key(st), mem_, r + DR_CLUT);
+    if (clut) {
+        // detail::clut_key / decode_clut's entries, from the prim's version.
+        const bool c16 = st.cpsm == psm::CT16 || st.cpsm == psm::CT16S;
+        const detail::ClutKey k = detail::clut_key(st);
+        r[DR_CLUT_AT] = clut_at + (c16 ? 0u : 512u);
+        r[DR_CLUT_IDX] = k.csa * 16u;
+        r[DR_CLUT_MASK] = c16 ? 511u : 255u;
+        r[DR_CLUT_C16] = c16;
+    }
 
     s32 tri = -1;
     if (p.type == prim_type::TRIANGLE) {
@@ -794,10 +869,47 @@ bool GpuGs::self_order_ok(const detail::State& st, bool zacc, bool tri, const Ra
 
 void GpuGs::clut_load(u64 tex0, u64 texclut) {
     const phase::Scope ph(phase::GpuClut);
+    if (!mem_.clut_decide(tex0)) return;  // CBP0/CBP1 updated either way
     PageSet src;
-    cause_ = 1;
-    if (clut_src_pages(tex0, texclut, src)) to_cpu(src);  // false: no load happens
-    mem_.clut_maybe_load(tex0, texclut);
+    clut_src_pages(tex0, texclut, src);  // true: a load happens
+    // An open transfer's pages are newer on the GPU once it is recorded.
+    if (img_open_ && src.meets(img_dst_)) flush_image();
+    if (clut_at_ != ClutAt::Gpu && !src.meets(gpu_newer_)) {
+        // The mirror holds the source and the CLUT: load there.
+        mem_.clut_fill(tex0, texclut);
+        clut_at_ = ClutAt::Cpu;
+        clut_ver_ = 0;
+        ++diag_.cpu_cluts;
+        return;
+    }
+    // On the GPU, in program order: after the open batch when it writes the
+    // source (draws it has not recorded yet that write other pages cannot
+    // change what this reads).
+    if (src.meets(batch_w_)) flush_draws();
+    to_gpu(src);
+    clut_to_gpu();
+    record();
+    const u32 tp = f::tex0_psm(tex0), cpsm = f::tex0_cpsm(tex0), cbp = f::tex0_cbp(tex0);
+    const bool t8 = tp == psm::T8 || tp == psm::T8H;
+    const bool c16 = cpsm == psm::CT16 || cpsm == psm::CT16S;
+    ClutPush push{};
+    push.csm2 = f::tex0_csm(tex0) != 0;
+    push.t8 = t8;
+    push.c16 = c16;
+    if (push.csm2) {
+        push.s = gswz(GsMemory::swz(psm::CT16, cbp, f::texclut_cbw(texclut)), lut_off_);
+        push.x0 = f::texclut_cou(texclut) * 16u;
+        push.y0 = f::texclut_cov(texclut);
+    } else {
+        push.s = gswz(GsMemory::swz(c16 ? cpsm : psm::CT32, cbp, 1), lut_off_);
+        push.base = t8 ? 0u : f::tex0_csa(tex0) * 16u;
+    }
+    vk_->dispatch(clut_k_, bytes_of(push), 1);
+    vk_->barrier_all();
+    vk_->mark(TClut);
+    clut_at_ = ClutAt::Gpu;
+    clut_ver_ = 0;
+    ++diag_.gpu_cluts;
 }
 
 void GpuGs::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
@@ -933,6 +1045,8 @@ void GpuGs::sync(u8) {
     to_cpu();
     flush();
     cpu_only_.all();  // the emulator may now change the mirror (state load, reset)
+    clut_at_ = ClutAt::Cpu;
+    clut_ver_ = 0;
 }
 
 bool GpuGs::take_capture(Frame& out, u64& index) {

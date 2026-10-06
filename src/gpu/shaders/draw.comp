@@ -38,6 +38,8 @@ layout(std430, set = 0, binding = 5) readonly buffer Bins { uint bins[]; };
 // (only the pages snapshot prims read are current), then every page class.
 layout(std430, set = 0, binding = 6) readonly buffer Snap { uint snap[]; };
 const uint kSnapClasses = 1u << 20;
+// CLUT versions (clut.comp's layout, DR_CLUT_AT).
+layout(std430, set = 0, binding = 7) readonly buffer Cluts { uint cluts[]; };
 
 layout(push_constant) uniform Push {
     uint tiles;  // the first tile's word in bins[]
@@ -215,7 +217,10 @@ uint texel(uint tx, uint ty) {
             return rgb | (a << 24);
         }
         case TK_C16: return expand16(raw);
-        default: return R(DR_CLUT + raw);  // raw < 256 (T8*) / 16 (T4*)
+        default: {  // raw < 256 (T8*) / 16 (T4*): detail::decode_clut's entry
+            const uint e = cluts[R(DR_CLUT_AT) + ((R(DR_CLUT_IDX) + raw) & R(DR_CLUT_MASK))];
+            return R(DR_CLUT_C16) != 0u ? expand16(e) : e;
+        }
     }
 }
 

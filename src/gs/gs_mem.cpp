@@ -452,6 +452,12 @@ void GsMemory::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
 // --- CLUT -------------------------------------------------------------------------------------
 
 bool GsMemory::clut_maybe_load(u64 tex0, u64 texclut) {
+    if (!clut_decide(tex0)) return false;
+    clut_fill(tex0, texclut);
+    return true;
+}
+
+bool GsMemory::clut_decide(u64 tex0) {
     const u32 tp = f::tex0_psm(tex0);
     const bool t8 = tp == psm::T8 || tp == psm::T8H;
     const bool t4 = tp == psm::T4 || tp == psm::T4HL || tp == psm::T4HH;
@@ -466,9 +472,19 @@ bool GsMemory::clut_maybe_load(u64 tex0, u64 texclut) {
         case 5: load = cbp != cbp1_; cbp1_ = cbp; break;
         default: break;  // 0 no load; 6/7 reserved, treated as 0 (TODO(verify))
     }
-    if (!load) return false;
-    bump_clut_gen();
+    if (load) bump_clut_gen();
+    return load;
+}
 
+void GsMemory::set_clut(const u16* halfwords) {
+    std::memcpy(clut_, halfwords, sizeof clut_);
+    bump_clut_gen();
+}
+
+void GsMemory::clut_fill(u64 tex0, u64 texclut) {
+    const u32 tp = f::tex0_psm(tex0);
+    const bool t8 = tp == psm::T8 || tp == psm::T8H;
+    const u32 cbp = f::tex0_cbp(tex0);
     const u32 cpsm = f::tex0_cpsm(tex0);
     const bool c16 = cpsm == psm::CT16 || cpsm == psm::CT16S;  // anything else: CT32 (TODO(verify))
     const u32 n = t8 ? 256u : 16u;
@@ -479,7 +495,7 @@ bool GsMemory::clut_maybe_load(u64 tex0, u64 texclut) {
         const u32 x0 = f::texclut_cou(texclut) * 16u, y0 = f::texclut_cov(texclut);
         const Swz sw = swz(psm::CT16, cbp, cbw);
         for (u32 i = 0; i < n; ++i) clut_[i] = static_cast<u16>(read(sw, x0 + i, y0));
-        return true;
+        return;
     }
 
     // CSM1: a 16x16 (T8) or 8x2 (T4) image at CBP, buffer width 64.
@@ -505,7 +521,6 @@ bool GsMemory::clut_maybe_load(u64 tex0, u64 texclut) {
             clut_[256u + slot] = static_cast<u16>(v >> 16);
         }
     }
-    return true;
 }
 
 u32 GsMemory::clut_entry(u32 cpsm, u32 csa, u32 index) const {

@@ -469,9 +469,13 @@ int cmd_bench(int argc, char** argv) {
             for (u32 t = 0; t < gs::GpuGs::TCount; ++t)
                 ms[t] = (gg->gpu_ns(static_cast<gs::GpuGs::GpuTimer>(t)) - gpu_ns0[t]) / 1e6 / nf;
             std::printf("gs_gpu GPU ms per frame: draw %.2f snapshot %.2f upload %.2f image %.2f copy %.2f "
-                        "download %.2f\n",
-                        ms[0], ms[1], ms[2], ms[3], ms[4], ms[5]);
-            std::printf("gs_gpu submits per frame by cause: cpu draw %.1f clut %.1f cpu copy %.1f cpu image %.1f "
+                        "download %.2f clut %.2f\n",
+                        ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6]);
+            std::printf("gs_gpu CLUT per frame: loads gpu %.1f cpu %.1f, up %.1f down %.1f, versions %.1f\n",
+                        pf(d.gpu_cluts, gpu0.gpu_cluts), pf(d.cpu_cluts, gpu0.cpu_cluts),
+                        pf(d.clut_ups, gpu0.clut_ups), pf(d.clut_downs, gpu0.clut_downs),
+                        pf(d.clut_vers, gpu0.clut_vers));
+            std::printf("gs_gpu submits per frame by cause: cpu draw %.1f clut down %.1f cpu copy %.1f cpu image %.1f "
                         "capture %.1f sync %.1f staging %.1f records %.1f early %.1f\n",
                         pf(d.submit_why[0], gpu0.submit_why[0]), pf(d.submit_why[1], gpu0.submit_why[1]),
                         pf(d.submit_why[2], gpu0.submit_why[2]), pf(d.submit_why[3], gpu0.submit_why[3]),
