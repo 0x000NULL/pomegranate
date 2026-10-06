@@ -51,6 +51,7 @@
 #include "common/phase.h"
 #include "common/sync_probe.h"
 #include "disc/block_device.h"
+#include "gs/gpu/gpu_gs.h"
 #include "machine/machine.h"
 #include "gs_opt.h"
 #include "pc_sample.h"
@@ -288,6 +289,7 @@ int cmd_bench(int argc, char** argv) {
     const gs::GsThread::Diag gd0 = m.gs_thread_diag();
     const gs::Gs::Traffic tr0 = m.gs().traffic();
     const u64 clut0 = m.gs_mem().clut_generation();
+    const gs::GpuGs::Diag gpu0 = m.gpu_gs() ? m.gpu_gs()->diag() : gs::GpuGs::Diag{};
     const ee::jit::EeJit& jt = m.core().jit;
     const u64 jc0 = jt.blocks_compiled, jr0 = jt.blocks_run, jf0 = jt.fallbacks, je0 = jt.evictions, js0 = jt.stale,
               ja0 = jt.arena_resets;
@@ -440,6 +442,19 @@ int cmd_bench(int argc, char** argv) {
                     pf(tr.downloads, tr0.downloads), pf(tr.download_reads, tr0.download_reads),
                     pf(tr.download_bytes, tr0.download_bytes) / 1024.0, pf(tr.copies, tr0.copies),
                     pf(tr.tex0_writes, tr0.tex0_writes), pf(m.gs_mem().clut_generation(), clut0));
+        if (const gs::GpuGs* gg = m.gpu_gs()) {
+            // M12 G3: where --gs gpu ran each prim, and why on the CPU.
+            const gs::GpuGs::Diag& d = gg->diag();
+            std::printf("gs_gpu per frame: draws gpu %.1f cpu %.1f (type %.1f serial %.1f [rows %.1f f=z %.1f self %.1f] "
+                        "no-int64 %.1f range %.1f) batches %.1f submits %.1f pages up %.1f down %.1f\n",
+                        pf(d.gpu_draws, gpu0.gpu_draws), pf(d.cpu_draws, gpu0.cpu_draws),
+                        pf(d.cpu_draw_why[0], gpu0.cpu_draw_why[0]), pf(d.cpu_draw_why[1], gpu0.cpu_draw_why[1]),
+                        pf(d.serial_why[0], gpu0.serial_why[0]), pf(d.serial_why[1], gpu0.serial_why[1]),
+                        pf(d.serial_why[2], gpu0.serial_why[2]),
+                        pf(d.cpu_draw_why[2], gpu0.cpu_draw_why[2]), pf(d.cpu_draw_why[3], gpu0.cpu_draw_why[3]),
+                        pf(d.batches, gpu0.batches), pf(d.submits, gpu0.submits), pf(d.pages_up, gpu0.pages_up),
+                        pf(d.pages_down, gpu0.pages_down));
+        }
         const gs::SpanDiag& sd = gs::g_span_diag;
         static constexpr const char* kKind[2] = {"triangles", "sprites"};
         for (unsigned k = 0; k < 2; ++k)

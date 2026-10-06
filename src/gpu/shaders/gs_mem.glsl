@@ -33,8 +33,12 @@ uint swz_get(Swz s, uvec2 w) { return (vram[w.x] >> w.y) & s.mask; }
 // GsMemory::put: the page's class, then the pixel's bits. Callers only run
 // in parallel invocations that write disjoint bits, so the two atomics on a
 // shared word (sub-word formats) compose to the same result in any order.
+// Parallel writers of one page all store the same class (draw.comp's batch
+// rule, copy/upload's one destination), so the class is stored only when
+// it differs: the same result without every invocation storing to the
+// same few words.
 void swz_put(Swz s, uvec2 w, uint v) {
-    page_class[w.x >> 11] = s.cls;
+    if (page_class[w.x >> 11] != s.cls) page_class[w.x >> 11] = s.cls;
     const uint m = s.mask << w.y;
     if (m == 0xFFFFFFFFu) {
         vram[w.x] = v;

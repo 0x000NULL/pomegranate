@@ -10,16 +10,25 @@
 // accessors). G3: draws run on the GPU (gpu/shaders/draw.comp) when the
 // kernel covers the prim (every type) and its pixels can run in any
 // order (GsThread's serial conditions: rows one to one in memory, frame,
-// Z and texture pages apart); every other prim is drawn on the CPU by the
-// Rasterizer, one prim at a time in program order either way. A GPU draw's
-// pixel and texel counts and cross-format reads come back at the next
-// submit (flush) into Rasterizer::stats and GsMemory, its layout classes
-// with its pages.
+// Z and texture pages apart), batched into one dispatch over 8x8 tiles
+// with each tile's prims in kick order (flush_draws; the batch rules are
+// draw.comp's header). A sprite or UV triangle that samples pages it
+// writes runs there too when no pixel reads a word an earlier pixel of
+// it writes (self_order_ok): it reads its texels from a snapshot of those
+// pages taken before its batch, the page classes it sees mid-prim from a
+// first-writer table or, when a test may stop writes, only where every
+// class it could see gives the same notes. Every other prim is drawn on
+// the CPU by the Rasterizer; prims keep program order either way. A GPU
+// draw's pixel and texel counts and cross-format reads come back at the
+// next submit (flush) into Rasterizer::stats and GsMemory, its layout
+// classes with its pages.
 //
 // Page ownership. Every 8 KB page is current on the CPU, on the GPU, or on
 // both. A GPU op first uploads the pages it touches that only the CPU holds
 // (their words and layout class), then its writes leave those pages newer
-// on the GPU. A CPU op first downloads every page newer on the GPU. After a
+// on the GPU. A CPU op first downloads the pages it touches that are newer
+// on the GPU (a draw its footprint, a CLUT load its source, a capture the
+// pages shown; sync() every page). After a
 // CPU draw the pages it may write count as newer on the CPU, and after
 // sync() every page does: the emulator may change the mirror then (state
 // load, reset). So whichever side runs an op sees memory as the one
@@ -38,6 +47,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "gpu/vk.h"
 #include "gs/gs_backend.h"
@@ -73,7 +83,10 @@ public:
         u64 gpu_images = 0, cpu_images = 0;  ///< transfer chunks by where they ran
         u64 gpu_copies = 0, cpu_copies = 0;
         u64 gpu_draws = 0, cpu_draws = 0;    ///< prims by where they ran (culled ones not counted)
+        u64 batches = 0;                      ///< draw dispatches (each a batch of GPU prims)
+        u64 snap_draws = 0;                   ///< GPU prims sampling their own pages from a snapshot
         u64 cpu_draw_why[4]{};  ///< CPU: kernel lacks the type, serial pixels, no shaderInt64, 64-bit range
+        u64 serial_why[3]{};    ///< serial: frame/Z rows not one to one, frame meets Z, texture meets frame/Z
         u64 submits = 0;
         u64 pages_up = 0, pages_down = 0;
     };
@@ -89,6 +102,9 @@ private:
     void flush();
     /// Every page newer on the GPU into the mirror (words and classes).
     void to_cpu();
+    /// The pages of `need` newer on the GPU into the mirror (a CPU op
+    /// touching only those).
+    void to_cpu(const PageSet& need);
     /// Records uploads of the pages in `ps` the GPU does not hold.
     void to_gpu(const PageSet& ps);
     /// Room for `n` bytes in the staging buffer (flushing if it is full);
@@ -98,11 +114,27 @@ private:
     /// different command, a different transfer or a full staging buffer).
     void flush_image();
     /// Draws `p` on the GPU if the kernel can (see the header); false: it
-    /// must run on the CPU, with `written` the pages it may write.
-    bool draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written);
+    /// must run on the CPU, with `written` the pages it may write and
+    /// `touched` those plus the ones it may read.
+    bool draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSet& touched);
     /// The draw counters the last submit's kernels left in stats_, into
     /// Rasterizer::stats and GsMemory, then cleared.
     void take_stats();
+    /// Records the open batch of GPU prims as one dispatch over its tiles.
+    void flush_draws();
+    /// The layout classes page `p` may have (bit c: class c): exact unless
+    /// a GPU draw may or may not have written the page since the mirror
+    /// last held it.
+    u16 classes_of(u32 p) const;
+    /// The pages of `ps` newer on the GPU, written as layout class `cls`
+    /// by at most some of their words.
+    void newer_on_gpu(const PageSet& ps, u8 cls);
+    /// Whether a prim that samples pages it writes can read its texels from
+    /// a snapshot of them taken before it: no pixel reads a word an earlier
+    /// pixel of the prim (in the CPU's order) writes. `tri` picks `tr`,
+    /// else `sp`. With `tab`, also each page's first writer (DR_SNAP_TAB).
+    bool self_order_ok(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
+                       const Rasterizer::TriSetup& tr, std::vector<u32>* tab);
 
     GsMemory& mem_;
     Rasterizer& raster_;
@@ -114,6 +146,29 @@ private:
     gpu::Kernel upload_k_, copy_k_, draw_k_;
     u32 recs_used_ = 0;  ///< records written since the last submit
     bool stats_dirty_ = false;
+    // The open batch of GPU prims (draw.comp's header): their records and
+    // tile boxes in kick order, the pages they write and read, and which
+    // buffer (psm, base, width) wrote each written page.
+    struct BatchPrim {
+        u32 base;
+        u16 tx0, ty0, tx1, ty1;
+    };
+    std::vector<BatchPrim> batch_;
+    PageSet batch_w_, batch_r_;
+    std::vector<u64> page_surf_;  ///< by page, for pages in batch_w_
+    u64 batch_entries_ = 0;       ///< tile entries of the open batch
+    gpu::Buffer bins_;            ///< tile lists (draw_rec.h's Bins), host-visible, refilled after each submit
+    u32 bins_used_ = 0;           ///< words written since the last submit
+    std::vector<u32> tile_count_, tile_pos_, tile_list_;  ///< binning scratch (256 x 256 tiles)
+    // Prims sampling their own pages read texels and classes from snap_, a
+    // copy of the batch's snapshot pages (and of every page class) taken
+    // before the batch's dispatch.
+    gpu::Buffer snap_;
+    PageSet batch_snap_;
+    std::vector<u16> gcls_;  ///< by page, for pages in gpu_newer_: classes_of
+    std::vector<u64> ord_;   ///< self_order_ok: by word, generation << 32 | first writer's order
+    u32 ord_gen_ = 0;
+    std::vector<u32> snap_tab_;  ///< self_order_ok's first-writer table
     u32 lut_off_[8]{};  ///< per swizzle layout (swz::kLayouts), into lut_
     bool recording_ = false;
     u64 staged_ = 0;

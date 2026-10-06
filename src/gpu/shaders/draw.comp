@@ -1,16 +1,27 @@
-// One GS prim on the GPU (M12 G3): gs_raster.cpp's Drawer and Pipe, integer
-// for integer, one invocation per pixel of the prim's clipped box. GpuGs
-// (gs/gpu/gpu_gs.cpp) sends only prims whose pixels map one to one to memory
-// bits and whose texture pages meet neither its frame's nor its Z buffer's
-// (GsThread's serial conditions), so no pixel reads what another writes and
-// the order within the prim is free; prims run one dispatch each, in order.
+// GS prims on the GPU (M12 G3): gs_raster.cpp's Drawer and Pipe, integer
+// for integer. One dispatch draws a batch of prims: one workgroup per 8x8
+// screen tile the batch touches, each invocation one pixel, walking the
+// tile's prims in kick order - so every pixel sees the prims in the CPU's
+// order. GpuGs (gs/gpu/gpu_gs.cpp) puts a prim on the GPU only when its own
+// pixels may run in any order (GsThread's serial conditions: frame and Z
+// rows one to one in memory, frame, Z and texture pages apart), and closes
+// a batch before a prim that reads pages the batch writes, writes pages it
+// reads, or writes pages another buffer of the batch writes; so pixels of
+// different tiles never meet, and texture pages and layout classes stay
+// as they were at the batch's start. The one exception, a prim sampling
+// pages it writes itself (DR_SNAP), reads texels and their classes from a
+// snapshot taken before the batch; GpuGs has checked that no pixel reads
+// what an earlier pixel of it writes, and the first-writer table
+// (DR_SNAP_TAB) gives the class each read would see on the CPU.
+//
+// Side effects are summed per workgroup and added to the stats block once:
+// per-texel atomics on the same few words serialize the whole GPU.
 //
 // Where the CPU steps a value along a row (FloorStep), the kernel divides
 // at each pixel: the same quotient by construction (FloorStep is the
-// per-pixel floor division, gs_raster.cpp). Every division is spelled out on
-// magnitudes (sdiv) so it truncates exactly as C++'s does.
-//
-// G3: every prim type (POINT, LINE, TRIANGLE, SPRITE).
+// per-pixel floor division, gs_raster.cpp). A line's pixel is found from
+// its major coordinate the way Drawer::line walks it. Every division is
+// spelled out on magnitudes (sdiv) so it truncates exactly as C++'s does.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
@@ -20,28 +31,59 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(std430, set = 0, binding = 3) readonly buffer Recs { uint rec[]; };
 layout(std430, set = 0, binding = 4) buffer Stats { uint stats[]; };
+// The batch's bins: per tile (x, y, first, count), then the record bases of
+// each tile's prims in kick order from `first`.
+layout(std430, set = 0, binding = 5) readonly buffer Bins { uint bins[]; };
+// The batch's snapshot (DR_SNAP): GS memory's words at their own indices
+// (only the pages snapshot prims read are current), then every page class.
+layout(std430, set = 0, binding = 6) readonly buffer Snap { uint snap[]; };
+const uint kSnapClasses = 1u << 20;
 
 layout(push_constant) uniform Push {
-    uint base;  // the record's first word in rec[]
+    uint tiles;  // the first tile's word in bins[]
+    uint index;  // the index list's first word in bins[]
 } pc;
 
-uint R(uint i) { return rec[pc.base + i]; }
+uint g_base;  // the current prim's record
+uint R(uint i) { return rec[g_base + i]; }
 int RI(uint i) { return int(R(i)); }
 int64_t R64(uint i) { return int64_t(uint64_t(R(i)) | (uint64_t(R(i + 1u)) << 32)); }
 Swz RSWZ(uint o) { return Swz(R(o), R(o + 1u), R(o + 2u), R(o + 3u), R(o + 4u), R(o + 5u), R(o + 6u), R(o + 7u)); }
 
 // ---- integer helpers (gs_raster.cpp) ------------------------------------------------------
 
+// floor(n / d) for 0 < d, n < 2^62, exact. A 64-bit divide is a long
+// software routine on GPUs, so: a float estimate refined three times
+// against the exact remainder (each step shrinks the error by ~2^-22), then
+// a last correction by whole d's - the integer quotient, not an
+// approximation of it.
+uint64_t udiv(uint64_t n, uint64_t d) {
+    if (n < d) return 0ul;
+    if (n <= 0xFFFFFFFFul) return uint64_t(uint(n) / uint(d));  // d < n fits too
+    const float inv = 1.0 / float(d);
+    int64_t q = int64_t(float(n) * inv);
+    for (int i = 0; i < 3; ++i) q += int64_t(float(int64_t(n - uint64_t(q) * d)) * inv);
+    int64_t r = int64_t(n - uint64_t(q) * d);
+    while (r < 0) {
+        --q;
+        r += int64_t(d);
+    }
+    while (r >= int64_t(d)) {
+        ++q;
+        r -= int64_t(d);
+    }
+    return uint64_t(q);
+}
 // C++ s64 a / b: truncated toward zero (b != 0).
 int64_t sdiv(int64_t a, int64_t b) {
     const uint64_t ua = uint64_t(a < 0 ? -a : a), ub = uint64_t(b < 0 ? -b : b);
-    const int64_t q = int64_t(ua / ub);
+    const int64_t q = int64_t(udiv(ua, ub));
     return (a < 0) != (b < 0) ? -q : q;
 }
 // floor(n / d) for d > 0 (gs_raster.cpp floor_div; FloorStep's quotient).
 int64_t floor_div(int64_t n, int64_t d) {
-    if (n >= 0) return int64_t(uint64_t(n) / uint64_t(d));
-    return -int64_t((uint64_t(-n) + uint64_t(d) - 1ul) / uint64_t(d));
+    if (n >= 0) return int64_t(udiv(uint64_t(n), uint64_t(d)));
+    return -int64_t(udiv(uint64_t(-n) + uint64_t(d) - 1ul, uint64_t(d)));
 }
 int64_t clamp64(int64_t v, int64_t lo, int64_t hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
@@ -60,7 +102,9 @@ int64_t div_sat_shl(int64_t a, uint sh, int64_t b) {
     const uint64_t ua = uint64_t(a < 0 ? -a : a), d = uint64_t(b < 0 ? -b : b);
     uint64_t hi = sh == 0u ? 0ul : ua >> (64u - sh), lo = ua << sh;
     uint64_t q;
-    if (ge128(hi, lo, d >> 33, d << 31)) {
+    if (hi == 0ul && lo < (1ul << 62) && d < (1ul << 62)) {
+        q = udiv(lo, d);  // the CPU's 64-bit fast path
+    } else if (ge128(hi, lo, d >> 33, d << 31)) {
         q = 1ul << 31;  // >= 2^31: saturated
     } else {
         q = 0ul;
@@ -92,6 +136,9 @@ void add64(uint i, uint v) {
 Swz fsw, zsw, tsw;
 uint s_tkind;
 bool s_bilinear;
+bool s_snap;
+uint s_tab;  // DR_SNAP_TAB
+uint g_k;    // the pixel's order in the prim (snapshot prims)
 
 // detail::Wrap::operator(): clamp((i & andm) | orm, lo, hi).
 uint wrap(uint o, int64_t i) {
@@ -100,18 +147,35 @@ uint wrap(uint o, int64_t i) {
 }
 
 uint g_texels = 0u;  // this invocation's texel count
+uint g_cross = 0u;   // and cross-format reads
+uint g_cross_last = 0xFFFFFFFFu;  // the last (class pair, page) noted in stats
+
+// The workgroup's first page per class pair (~0u: none), folded into
+// stats at the end of main.
+shared uint wg_page[64];
 
 // GsMemory::read_tex: a texel word, noting a cross-format read (the page's
-// last writer had another layout class).
+// last writer had another layout class). A texture can cross on every
+// texel, and global atomics per texel on the same few words serialize, so
+// the notes gather per workgroup (main folds them in): counts add, and the
+// first page per class pair is a min - which also makes a repeat of the
+// pair and page this invocation just noted a no-op, skipped.
 uint read_tex(uvec2 w) {
-    const uint page = w.x >> 11, was = page_class[page];
-    if (was != 0u && was != tsw.cls) {
-        add64(ST_CROSS, 1u);
-        const uint bit = (was - 1u) * 8u + (tsw.cls - 1u);
-        atomicOr(stats[ST_SEEN + (bit >> 5)], 1u << (bit & 31u));
-        atomicMin(stats[ST_PAGE + bit], page);
+    const uint page = w.x >> 11;
+    uint was = s_snap ? snap[kSnapClasses + page] : page_class[page];
+    if (s_tab != 0u) {
+        const uint e = bins[s_tab - 1u + page];
+        if ((e & 0x0FFFFFFFu) < g_k) was = e >> 28;
     }
-    return swz_get(tsw, w);
+    if (was != 0u && was != tsw.cls) {
+        ++g_cross;
+        const uint bit = (was - 1u) * 8u + (tsw.cls - 1u), key = (bit << 16) | page;
+        if (key != g_cross_last) {
+            g_cross_last = key;
+            atomicMin(wg_page[bit], page);
+        }
+    }
+    return s_snap ? (snap[w.x] >> w.y) & tsw.mask : swz_get(tsw, w);
 }
 
 // gs_raster.cpp expand16: an ABGR1555 texel / CLUT entry with TEXA.
@@ -347,146 +411,154 @@ uint lerp_u(uint o, int64_t n, int64_t den) {
     return uint(lerp(int64_t(R(o)), int64_t(R(o + 1u)), n, den));
 }
 
-shared uint wg_pixels, wg_texels;
-
-void main() {
-    if (gl_LocalInvocationIndex == 0u) {
-        wg_pixels = 0u;
-        wg_texels = 0u;
-    }
-    barrier();
-
+// One prim at pixel (x, y): the fragment the CPU's coverage loop makes
+// there, if any, through pixel(); true if it counts.
+bool draw_prim(int x, int y) {
     const uint type = R(DR_TYPE);
     const bool tme = R(DR_TME) != 0u;
-    // This invocation's pixel and fragment (Frag).
-    bool have = false;
-    int x = 0, y = 0;
+    const uint scanmsk = R(DR_SCANMSK);
+    if ((scanmsk == 2u && (y & 1) == 0) || (scanmsk == 3u && (y & 1) == 1)) return false;
     uint r = R(DR_R), g = R(DR_G), b = R(DR_B), a = R(DR_A), z = 0u, fog = 0u;
     int64_t u = 0, v = 0;
-    if (type == PRIM_SPRITE || type == PRIM_TRIANGLE) {
-        x = RI(DR_X0) + int(gl_GlobalInvocationID.x);
-        y = RI(DR_Y0) + int(gl_GlobalInvocationID.y);
-        have = x <= RI(DR_X1) && y <= RI(DR_Y1);
+    if (type == PRIM_SPRITE) {
+        // Drawer::sprite: flat colour, Z and fog; u stepped along x
+        // (FloorStep::trunc), v per row.
+        if (x < RI(DR_X0) || x > RI(DR_X1) || y < RI(DR_Y0) || y > RI(DR_Y1)) return false;
+        z = R(DR_Z);
+        fog = R(DR_FOG);
+        if (tme) {
+            u = R64(DR_SP_U0) + sdiv((int64_t(x) * 16 - R64(DR_SP_AX)) * R64(DR_SP_DU), R64(DR_SP_DEN));
+            v = R64(DR_SP_V0) + sdiv((int64_t(y) * 16 - R64(DR_SP_AY)) * R64(DR_SP_DV), R64(DR_SP_DY));
+        }
+    } else if (type == PRIM_TRIANGLE) {
+        // Drawer::triangle. w_i = E_i(P) * sign over the edges opposite
+        // a, b, c; the pixel is inside when every w_i >= bias_i.
+        if (x < RI(DR_X0) || x > RI(DR_X1) || y < RI(DR_Y0) || y > RI(DR_Y1)) return false;
+        const int64_t px = int64_t(x) * 16, py = int64_t(y) * 16, sg = int64_t(RI(DR_TR_SIGN));
+        int64_t vx[3], vy[3];
+        for (uint i = 0u; i < 3u; ++i) {
+            vx[i] = int64_t(RI(DR_TR_X + i));
+            vy[i] = int64_t(RI(DR_TR_Y + i));
+        }
+        int64_t w[3];
+        for (uint i = 0u; i < 3u; ++i) {
+            const uint e0 = (i + 1u) % 3u, e1 = (i + 2u) % 3u;  // edges b-c, c-a, a-b
+            w[i] = ((vx[e1] - vx[e0]) * (py - vy[e0]) - (vy[e1] - vy[e0]) * (px - vx[e0])) * sg;
+            if (w[i] < int64_t(R(DR_TR_BIAS + i))) return false;
+        }
+        const int64_t area = R64(DR_TR_AREA);
+        // floor(sum w_i * a_i / area), rebased on a_0: the weights sum to
+        // area, so the same floor with smaller products (GpuGs checks Z's
+        // fit in 64 bits).
+        if (R(DR_TR_IIP) != 0u) {
+            r = interp(DR_TR_R, w, area);
+            g = interp(DR_TR_G, w, area);
+            b = interp(DR_TR_B, w, area);
+            a = interp(DR_TR_A, w, area);
+        }
+        if (R(DR_FGE) != 0u) fog = interp(DR_TR_F, w, area);
+        if (R(DR_ZVALID) != 0u) z = interp(DR_TR_Z, w, area);
+        if (tme) {
+            int64_t ns = 0, nt = 0, nq = 0;
+            if (R(DR_TR_STQ) != 0u) {
+                for (uint i = 0u; i < 3u; ++i) {
+                    ns += w[i] * R64(DR_TR_S + 2u * i);
+                    nt += w[i] * R64(DR_TR_T + 2u * i);
+                    nq += w[i] * R64(DR_TR_Q + 2u * i);
+                }
+                u = div_sat_shl(ns, R(DR_TR_USH), nq);
+                v = div_sat_shl(nt, R(DR_TR_VSH), nq);
+            } else {
+                const int64_t s0 = R64(DR_TR_S), t0 = R64(DR_TR_T);
+                for (uint i = 1u; i < 3u; ++i) {
+                    ns += w[i] * (R64(DR_TR_S + 2u * i) - s0);
+                    nt += w[i] * (R64(DR_TR_T + 2u * i) - t0);
+                }
+                u = s0 + floor_div(ns, area);
+                v = t0 + floor_div(nt, area);
+            }
+        }
     } else if (type == PRIM_POINT) {
-        x = RI(DR_X0);
-        y = RI(DR_Y0);
-        have = gl_GlobalInvocationID.x == 0u && gl_GlobalInvocationID.y == 0u;
+        if (x != RI(DR_X0) || y != RI(DR_Y0)) return false;
         z = R(DR_Z);
         fog = R(DR_FOG);
         u = R64(DR_SP_U0);
         v = R64(DR_SP_V0);
     } else {
-        // Drawer::line: the k-th major coordinate's pixel.
-        const uint k = gl_LocalInvocationIndex + 64u * gl_WorkGroupID.x;
-        if (k < R(DR_LN_COUNT)) {
-            const int64_t m = R64(DR_LN_M0) + int64_t(k) * int64_t(RI(DR_LN_STEP));
-            const int64_t dmaj = R64(DR_LN_DMAJ), den = R64(DR_LN_DEN);
-            const int64_t n = (m * 16 - R64(DR_LN_MA)) * (dmaj < 0 ? -1l : 1l);  // 0 <= n < den
-            const int64_t minor = R64(DR_LN_NA) + floor_div(n * R64(DR_LN_DMIN), den);
-            const int64_t mn = floor_div(minor + 8, 16);
-            const bool xmajor = R(DR_LN_XMAJOR) != 0u;
-            x = int(clamp64(xmajor ? m : mn, -1, 4096));
-            y = int(clamp64(xmajor ? mn : m, -1, 4096));
-            // pixel_checked: the scissor (DR_X0 .. DR_Y1 hold it for lines).
-            have = x >= RI(DR_X0) && x <= RI(DR_X1) && y >= RI(DR_Y0) && y <= RI(DR_Y1);
-            if (R(DR_TR_IIP) != 0u) {
-                r = lerp_u(DR_TR_R, n, den);
-                g = lerp_u(DR_TR_G, n, den);
-                b = lerp_u(DR_TR_B, n, den);
-                a = lerp_u(DR_TR_A, n, den);
-            }
-            z = lerp_u(DR_TR_Z, n, den);
-            fog = lerp_u(DR_TR_F, n, den);
-            if (tme) {
-                const int64_t s0 = R64(DR_TR_S), s1 = R64(DR_TR_S + 2u), t0 = R64(DR_TR_T), t1 = R64(DR_TR_T + 2u);
-                if (R(DR_TR_STQ) == 0u) {
-                    u = lerp(s0, s1, n, den);
-                    v = lerp(t0, t1, n, den);
-                } else {
-                    const int64_t wa = den - n, wb = n;
-                    const int64_t nq = wa * R64(DR_TR_Q) + wb * R64(DR_TR_Q + 2u);
-                    u = div_sat_shl(wa * s0 + wb * s1, R(DR_TR_USH), nq);
-                    v = div_sat_shl(wa * t0 + wb * t1, R(DR_TR_VSH), nq);
-                }
+        // Drawer::line: the pixel of major coordinate m (x or y) is (m, mn)
+        // or its transpose; pixel_checked's scissor is DR_X0 .. DR_Y1 here.
+        if (x < RI(DR_X0) || x > RI(DR_X1) || y < RI(DR_Y0) || y > RI(DR_Y1)) return false;
+        const bool xmajor = R(DR_LN_XMAJOR) != 0u;
+        const int64_t m = xmajor ? int64_t(x) : int64_t(y);
+        const int64_t k = (m - R64(DR_LN_M0)) * int64_t(RI(DR_LN_STEP));
+        if (k < 0 || k >= int64_t(R(DR_LN_COUNT))) return false;
+        const int64_t dmaj = R64(DR_LN_DMAJ), den = R64(DR_LN_DEN);
+        const int64_t n = (m * 16 - R64(DR_LN_MA)) * (dmaj < 0 ? -1l : 1l);  // 0 <= n < den
+        const int64_t minor = R64(DR_LN_NA) + floor_div(n * R64(DR_LN_DMIN), den);
+        const int64_t mn = clamp64(floor_div(minor + 8, 16), -1, 4096);
+        if (mn != (xmajor ? int64_t(y) : int64_t(x))) return false;
+        if (R(DR_TR_IIP) != 0u) {
+            r = lerp_u(DR_TR_R, n, den);
+            g = lerp_u(DR_TR_G, n, den);
+            b = lerp_u(DR_TR_B, n, den);
+            a = lerp_u(DR_TR_A, n, den);
+        }
+        z = lerp_u(DR_TR_Z, n, den);
+        fog = lerp_u(DR_TR_F, n, den);
+        if (tme) {
+            const int64_t s0 = R64(DR_TR_S), s1 = R64(DR_TR_S + 2u), t0 = R64(DR_TR_T), t1 = R64(DR_TR_T + 2u);
+            if (R(DR_TR_STQ) == 0u) {
+                u = lerp(s0, s1, n, den);
+                v = lerp(t0, t1, n, den);
+            } else {
+                const int64_t wa = den - n, wb = n;
+                const int64_t nq = wa * R64(DR_TR_Q) + wb * R64(DR_TR_Q + 2u);
+                u = div_sat_shl(wa * s0 + wb * s1, R(DR_TR_USH), nq);
+                v = div_sat_shl(wa * t0 + wb * t1, R(DR_TR_VSH), nq);
             }
         }
     }
-    const uint scanmsk = R(DR_SCANMSK);
-    if ((scanmsk == 2u && (y & 1) == 0) || (scanmsk == 3u && (y & 1) == 1)) have = false;
+    fsw = RSWZ(DR_FSW);
+    zsw = RSWZ(DR_ZSW);
+    tsw = RSWZ(DR_TSW);
+    s_tkind = R(DR_TKIND);
+    s_bilinear = R(DR_BILINEAR) != 0u;
+    s_snap = R(DR_SNAP) != 0u;
+    s_tab = R(DR_SNAP_TAB);
+    g_k = uint(y - RI(DR_Y0)) * uint(RI(DR_X1) - RI(DR_X0) + 1) + uint(x - RI(DR_X0)) + 1u;
+    return pixel(uint(x), uint(y), r, g, b, a, z, fog, u, v);
+}
 
-    uint drawn = 0u;
-    if (have) {
-        fsw = RSWZ(DR_FSW);
-        zsw = RSWZ(DR_ZSW);
-        tsw = RSWZ(DR_TSW);
-        s_tkind = R(DR_TKIND);
-        s_bilinear = R(DR_BILINEAR) != 0u;
-        if (type == PRIM_SPRITE) {
-            // Drawer::sprite: flat colour, Z and fog; u stepped along x
-            // (FloorStep::trunc), v per row.
-            z = R(DR_Z);
-            fog = R(DR_FOG);
-            if (tme) {
-                u = R64(DR_SP_U0) + sdiv((int64_t(x) * 16 - R64(DR_SP_AX)) * R64(DR_SP_DU), R64(DR_SP_DEN));
-                v = R64(DR_SP_V0) + sdiv((int64_t(y) * 16 - R64(DR_SP_AY)) * R64(DR_SP_DV), R64(DR_SP_DY));
-            }
-        } else if (type == PRIM_TRIANGLE) {
-            // Drawer::triangle. w_i = E_i(P) * sign over the edges opposite
-            // a, b, c; the pixel is inside when every w_i >= bias_i.
-            const int64_t px = int64_t(x) * 16, py = int64_t(y) * 16, sg = int64_t(RI(DR_TR_SIGN));
-            int64_t vx[3], vy[3];
-            for (uint i = 0u; i < 3u; ++i) {
-                vx[i] = int64_t(RI(DR_TR_X + i));
-                vy[i] = int64_t(RI(DR_TR_Y + i));
-            }
-            int64_t w[3];
-            for (uint i = 0u; i < 3u; ++i) {
-                const uint e0 = (i + 1u) % 3u, e1 = (i + 2u) % 3u;  // edges b-c, c-a, a-b
-                w[i] = ((vx[e1] - vx[e0]) * (py - vy[e0]) - (vy[e1] - vy[e0]) * (px - vx[e0])) * sg;
-                if (w[i] < int64_t(R(DR_TR_BIAS + i))) have = false;
-            }
-            if (have) {
-                const int64_t area = R64(DR_TR_AREA);
-                // floor(sum w_i * a_i / area), rebased on a_0: the weights sum
-                // to area, so the same floor with smaller products (GpuGs
-                // checks Z's fit in 64 bits).
-                if (R(DR_TR_IIP) != 0u) {
-                    r = interp(DR_TR_R, w, area);
-                    g = interp(DR_TR_G, w, area);
-                    b = interp(DR_TR_B, w, area);
-                    a = interp(DR_TR_A, w, area);
-                }
-                if (R(DR_FGE) != 0u) fog = interp(DR_TR_F, w, area);
-                if (R(DR_ZVALID) != 0u) z = interp(DR_TR_Z, w, area);
-                if (tme) {
-                    int64_t ns = 0, nt = 0, nq = 0;
-                    if (R(DR_TR_STQ) != 0u) {
-                        for (uint i = 0u; i < 3u; ++i) {
-                            ns += w[i] * R64(DR_TR_S + 2u * i);
-                            nt += w[i] * R64(DR_TR_T + 2u * i);
-                            nq += w[i] * R64(DR_TR_Q + 2u * i);
-                        }
-                        u = div_sat_shl(ns, R(DR_TR_USH), nq);
-                        v = div_sat_shl(nt, R(DR_TR_VSH), nq);
-                    } else {
-                        const int64_t s0 = R64(DR_TR_S), t0 = R64(DR_TR_T);
-                        for (uint i = 1u; i < 3u; ++i) {
-                            ns += w[i] * (R64(DR_TR_S + 2u * i) - s0);
-                            nt += w[i] * (R64(DR_TR_T + 2u * i) - t0);
-                        }
-                        u = s0 + floor_div(ns, area);
-                        v = t0 + floor_div(nt, area);
-                    }
-                }
-            }
-        }
-        if (have && pixel(uint(x), uint(y), r, g, b, a, z, fog, u, v)) drawn = 1u;
+shared uint wg_pixels, wg_texels, wg_cross;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        wg_pixels = 0u;
+        wg_texels = 0u;
+        wg_cross = 0u;
     }
-    if (drawn != 0u) atomicAdd(wg_pixels, 1u);
+    wg_page[gl_LocalInvocationIndex] = 0xFFFFFFFFu;  // 64 invocations, 64 pairs
+    barrier();
+    const uint t = pc.tiles + 4u * gl_WorkGroupID.x;
+    const int x = int(bins[t] * 8u + gl_LocalInvocationID.x), y = int(bins[t + 1u] * 8u + gl_LocalInvocationID.y);
+    const uint first = pc.index + bins[t + 2u], count = bins[t + 3u];
+    uint drawn = 0u;
+    for (uint i = 0u; i < count; ++i) {
+        g_base = bins[first + i];
+        if (draw_prim(x, y)) ++drawn;
+    }
+    if (drawn != 0u) atomicAdd(wg_pixels, drawn);
     if (g_texels != 0u) atomicAdd(wg_texels, g_texels);
+    if (g_cross != 0u) atomicAdd(wg_cross, g_cross);
     barrier();
     if (gl_LocalInvocationIndex == 0u) {
         add64(ST_PIXELS, wg_pixels);
         add64(ST_TEXELS, wg_texels);
+        add64(ST_CROSS, wg_cross);
+    }
+    const uint bit = gl_LocalInvocationIndex, low = wg_page[bit];
+    if (low != 0xFFFFFFFFu) {
+        atomicOr(stats[ST_SEEN + (bit >> 5)], 1u << (bit & 31u));
+        atomicMin(stats[ST_PAGE + bit], low);
     }
 }

@@ -25,11 +25,19 @@ enum : u8 {
     GsWaitSync,   ///< ... in GsThread::sync (run() return, serialize, accessors)
     GsWaitCapture,  ///< ... for a capture (more than kCaptureLag frames in flight)
     GsWaitDownload,  ///< ... in GsThread::sync for a GS -> host download (Gs::image_read)
+    GpuWait,    ///< M12: --gs gpu waiting for a submit (gs/gpu/gpu_gs.cpp)
+    GpuRecord,  ///< ... building draw records, tile lists, uploads
+    GpuCpu,     ///< ... drawing prims on the CPU mirror (the ones the kernel cannot)
+    GpuClut,    ///< ... CLUT loads (on the CPU mirror)
+    GpuCapture,  ///< ... captures (on the CPU mirror)
     Count
 };
 
-inline constexpr const char* kNames[Count] = {"other", "ee", "ee_idle", "iop", "vu", "spu2", "events", "gs_wait_ring",
-                                              "gs_wait_bytes", "gs_wait_sync", "gs_wait_cap", "gs_wait_download"};
+inline constexpr const char* kNames[Count] = {"other",          "ee",          "ee_idle",       "iop",
+                                              "vu",             "spu2",        "events",        "gs_wait_ring",
+                                              "gs_wait_bytes",  "gs_wait_sync", "gs_wait_cap",  "gs_wait_download",
+                                              "gpu_wait",       "gpu_record",  "gpu_cpu",      "gpu_clut",
+                                              "gpu_capture"};
 
 inline std::atomic<u8> g_current{Other};
 

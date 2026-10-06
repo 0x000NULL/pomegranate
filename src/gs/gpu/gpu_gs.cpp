@@ -26,6 +26,9 @@ constexpr u64 kPageBytes = 8192;
 constexpr u64 kStagingBytes = u64{16} << 20;
 constexpr u32 kMaxGroups = 4096;  ///< upload kernel workgroups (grid-stride beyond)
 constexpr u32 kMaxRecs = 8192;    ///< draw records per submit
+constexpr u32 kBinWords = 8u << 20;  ///< tile list words per submit
+constexpr u32 kTiles = 256 * 256;    ///< 8x8 tiles over the 2048 x 2048 address space
+constexpr u32 kSnapNoWriter = 0x0FFFFFFFu;  ///< DR_SNAP_TAB: no pixel of the prim writes the page
 
 /// GsMemory::Swz as the kernels take it (gs_mem.glsl).
 struct GSwz {
@@ -45,7 +48,8 @@ struct CopyPush {
 static_assert(sizeof(CopyPush) <= 128);
 
 struct DrawPush {
-    u32 base;  ///< the record's first word
+    u32 tiles;  ///< the batch's first tile header in bins
+    u32 index;  ///< its index list
 };
 
 /// A Swz as the kernels take it (all zero for an invalid psm: mask 0).
@@ -119,11 +123,17 @@ bool GpuGs::init(std::string* err) {
     if (vk_->int64()) {
         if (!vk_->create_buffer(u64{kMaxRecs} * DR_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, recs_, err) ||
             !vk_->create_buffer(ST_WORDS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, stats_, err) ||
-            !vk_->create_kernel(std::span<const u32>(draw_spv, sizeof draw_spv / 4), 5, sizeof(DrawPush), draw_k_,
+            !vk_->create_buffer(u64{kBinWords} * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, bins_, err) ||
+            !vk_->create_buffer(GsMemory::kBytes + kGsPages * 4u, dev, false, snap_, err) ||
+            !vk_->create_kernel(std::span<const u32>(draw_spv, sizeof draw_spv / 4), 7, sizeof(DrawPush), draw_k_,
                                 err))
             return false;
-        const gpu::Buffer* db[5] = {&vram_, &classes_, &lut_, &recs_, &stats_};
+        const gpu::Buffer* db[7] = {&vram_, &classes_, &lut_, &recs_, &stats_, &bins_, &snap_};
         vk_->bind(draw_k_, db);
+        page_surf_.assign(kGsPages, 0);
+        gcls_.assign(kGsPages, 0);
+        tile_count_.assign(kTiles, 0);
+        tile_pos_.assign(kTiles, 0);
         stats_dirty_ = true;
         take_stats();  // clears the block
     }
@@ -137,7 +147,7 @@ GpuGs::~GpuGs() {
     vk_->destroy(upload_k_);
     vk_->destroy(copy_k_);
     if (draw_k_.valid()) vk_->destroy(draw_k_);
-    for (gpu::Buffer* b : {&vram_, &classes_, &lut_, &staging_, &readback_, &recs_, &stats_})
+    for (gpu::Buffer* b : {&vram_, &classes_, &lut_, &staging_, &readback_, &recs_, &stats_, &bins_, &snap_})
         if (b->valid()) vk_->destroy(*b);
 }
 
@@ -151,8 +161,10 @@ void GpuGs::record() {
 
 void GpuGs::flush() {
     flush_image();
+    flush_draws();
     if (recording_) {
         std::string err;
+        const phase::Scope ph(phase::GpuWait);
         if (!vk_->submit_wait(&err)) {
             std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
             std::abort();  // the GS's memory is gone: nothing can continue exactly
@@ -162,7 +174,66 @@ void GpuGs::flush() {
     }
     staged_ = 0;
     recs_used_ = 0;
+    bins_used_ = 0;
     take_stats();
+}
+
+void GpuGs::flush_draws() {
+    if (batch_.empty()) return;
+    const phase::Scope ph(phase::GpuRecord);
+    // Counting sort by tile, kick order kept within each tile.
+    tile_list_.clear();
+    for (const BatchPrim& b : batch_)
+        for (u32 ty = b.ty0; ty <= b.ty1; ++ty)
+            for (u32 tx = b.tx0; tx <= b.tx1; ++tx)
+                if (tile_count_[ty * 256u + tx]++ == 0) tile_list_.push_back(ty * 256u + tx);
+    const u32 ntiles = static_cast<u32>(tile_list_.size());
+    u32* bins = static_cast<u32*>(bins_.map);
+    const u32 tiles_at = bins_used_, index_at = bins_used_ + 4u * ntiles;
+    u32 pos = 0;
+    for (u32 i = 0; i < ntiles; ++i) {
+        const u32 t = tile_list_[i];
+        u32* h = bins + tiles_at + 4u * i;
+        h[0] = t % 256u;
+        h[1] = t / 256u;
+        h[2] = pos;
+        h[3] = tile_count_[t];
+        tile_pos_[t] = pos;
+        pos += tile_count_[t];
+    }
+    for (const BatchPrim& b : batch_)
+        for (u32 ty = b.ty0; ty <= b.ty1; ++ty)
+            for (u32 tx = b.tx0; tx <= b.tx1; ++tx) bins[index_at + tile_pos_[ty * 256u + tx]++] = b.base;
+    for (u32 t : tile_list_) tile_count_[t] = 0;
+    bins_used_ = index_at + pos;
+    record();
+    if (!batch_snap_.empty()) {
+        // The snapshot: the pages self-sampling prims read, and every page
+        // class, as the batch finds them (earlier batches are complete:
+        // barrier_all after each).
+        batch_snap_.each([&](u32 p) {
+            const VkBufferCopy c{u64{p} * kPageBytes, u64{p} * kPageBytes, kPageBytes};
+            vk_->fn().CmdCopyBuffer(vk_->cmd(), vram_.buf, snap_.buf, 1, &c);
+        });
+        const VkBufferCopy cls{0, GsMemory::kBytes, kGsPages * 4u};
+        vk_->fn().CmdCopyBuffer(vk_->cmd(), classes_.buf, snap_.buf, 1, &cls);
+        vk_->barrier_all();
+        batch_snap_.clear();
+    }
+    for (u32 done = 0; done < ntiles;) {  // at most 65535 workgroups a dispatch
+        const u32 n = std::min<u32>(ntiles - done, 65535u);
+        const DrawPush push{tiles_at + 4u * done, index_at};
+        vk_->dispatch(draw_k_, bytes_of(push), n);
+        done += n;
+    }
+    vk_->barrier_all();
+    stats_dirty_ = true;
+    batch_w_.each([&](u32 p) { page_surf_[p] = 0; });
+    batch_.clear();
+    batch_w_.clear();
+    batch_r_.clear();
+    batch_entries_ = 0;
+    ++diag_.batches;
 }
 
 void GpuGs::take_stats() {
@@ -216,10 +287,21 @@ void GpuGs::to_gpu(const PageSet& ps) {
 }
 
 void GpuGs::to_cpu() {
+    PageSet all;
+    all.all();
+    to_cpu(all);
+}
+
+void GpuGs::to_cpu(const PageSet& need) {
     flush_image();
-    if (gpu_newer_.empty()) return;
+    // A CPU op on pages the open batch touches: the batch is recorded first
+    // (the downloads, and any later upload of what the op writes, come after
+    // it in the command buffer).
+    if (need.meets(batch_w_) || need.meets(batch_r_)) flush_draws();
+    const PageSet down = gpu_newer_ & need;
+    if (down.empty()) return;
     record();
-    gpu_newer_.each([&](u32 p) {
+    down.each([&](u32 p) {
         const VkBufferCopy c{u64{p} * kPageBytes, u64{p} * kPageBytes, kPageBytes};
         vk_->fn().CmdCopyBuffer(vk_->cmd(), vram_.buf, readback_.buf, 1, &c);
     });
@@ -229,12 +311,12 @@ void GpuGs::to_cpu() {
     flush();
     const u8* rb = static_cast<const u8*>(readback_.map);
     const u32* rcls = reinterpret_cast<const u32*>(rb + GsMemory::kBytes);
-    gpu_newer_.each([&](u32 p) {
+    down.each([&](u32 p) {
         std::memcpy(mem_.words() + u64{p} * (kPageBytes / 4u), rb + u64{p} * kPageBytes, kPageBytes);
         mem_.set_page_class(p, static_cast<u8>(rcls[p]));
         ++diag_.pages_down;
     });
-    gpu_newer_.clear();
+    gpu_newer_.remove(down);
 }
 
 // --- commands ----------------------------------------------------------------------------
@@ -242,16 +324,21 @@ void GpuGs::to_cpu() {
 void GpuGs::draw(const Prim& p, const GsRegs& regs, bool ok) {
     if (p.type < 7) ++raster_.stats.prims[p.type];
     if (!ok) return;
-    PageSet written;
-    if (draw_gpu(p, regs, written)) return;
-    // On the CPU mirror: the pages it may write then newer there.
-    to_cpu();
+    PageSet written, touched;
+    {
+        const phase::Scope ph(phase::GpuRecord);
+        if (draw_gpu(p, regs, written, touched)) return;
+    }
+    const phase::Scope ph(phase::GpuCpu);
+    // On the CPU mirror: the pages it may touch downloaded, the ones it may
+    // write then newer there.
+    to_cpu(touched);
     raster_.draw_checked(p, regs, mem_);
     cpu_only_ |= written;
     ++diag_.cpu_draws;
 }
 
-bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written) {
+bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSet& touched) {
     const detail::State st = detail::decode_state(p, regs);
     const u64 xyoffset = regs.r[R::XYOFFSET_1 + p.ctx()];
     const s64 ofx = f::xyoffset_x(xyoffset), ofy = f::xyoffset_y(xyoffset);
@@ -272,6 +359,8 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written) {
         Rasterizer::sprite_texels(p, st, tu0, tu1, tv0, tv1);
         add_rect(tp, st.tsw, st.tbp, tu0, tu1, tv0, tv1);
     }
+    touched = written;
+    touched |= tp;
     if (!vk_->int64()) {
         ++diag_.cpu_draw_why[2];
         return false;
@@ -281,11 +370,30 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written) {
         ++diag_.cpu_draw_why[0];
         return false;
     }
-    const bool serial = !rows_disjoint(st.fsw, x1, y0 >> st.fsw.ph_log, y1 >> st.fsw.ph_log) ||
-                        (zacc && !rows_disjoint(st.zsw, x1, y0 >> st.zsw.ph_log, y1 >> st.zsw.ph_log)) ||
-                        fp.meets(zp) || (tex && (tp.meets(fp) || tp.meets(zp)));
-    if (serial) {
+    const bool rows = !rows_disjoint(st.fsw, x1, y0 >> st.fsw.ph_log, y1 >> st.fsw.ph_log) ||
+                      (zacc && !rows_disjoint(st.zsw, x1, y0 >> st.zsw.ph_log, y1 >> st.zsw.ph_log));
+    const bool fz = fp.meets(zp), self = tex && (tp.meets(fp) || tp.meets(zp));
+    // A prim sampling pages it writes: a snapshot can stand in for the
+    // texture when the pixel order allows (checked below; sprites and UV
+    // triangles) and the cross-format notes come out the same. A read sees
+    // its page's class as the prim's earlier pixels left it. When no test
+    // can stop a pixel's writes (`sure`), the kernel gets each page's first
+    // writer and class (snap_tab) and picks the class a read sees on the
+    // CPU; otherwise every class the read could see must give the
+    // snapshot's notes - the writers' class is the texture's and the pages
+    // hold no other (0 is none).
+    bool snap = false;
+    const bool sure = (!st.ate || st.atst == 1) && (!st.date || st.fbits == 24) &&
+                      (!(st.zvalid && st.zte) || st.ztst == 1);
+    if (self && !rows && !fz && (p.type == prim_type::SPRITE || p.type == prim_type::TRIANGLE)) {
+        const u16 ok = static_cast<u16>(1u | (1u << st.tsw.cls));
+        snap = sure ||
+               ((!tp.meets(fp) || st.fsw.cls == st.tsw.cls) && (!tp.meets(zp) || st.zsw.cls == st.tsw.cls));
+        if (!sure) (tp & written).each([&](u32 pg) { snap = snap && (classes_of(pg) & ~ok) == 0; });
+    }
+    if (rows || fz || (self && !snap)) {
         ++diag_.cpu_draw_why[1];
+        ++diag_.serial_why[rows ? 0 : fz ? 1 : 2];
         return false;
     }
     Rasterizer::SpriteSetup sp;
@@ -328,12 +436,45 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written) {
         cy0 = tr.y0;
         cy1 = tr.y1;
     }
+    if (snap && ((p.type == prim_type::TRIANGLE && tr.stq) ||
+                 !self_order_ok(st, zacc, p.type == prim_type::TRIANGLE, sp, tr, sure ? &snap_tab_ : nullptr))) {
+        ++diag_.cpu_draw_why[1];
+        ++diag_.serial_why[2];
+        return false;
+    }
+
+    // The pixels it may draw, for binning (a line: its box in the scissor).
+    const s64 kx0 = p.type == prim_type::LINE ? std::max<s64>(bx0, st.sx0) : cx0;
+    const s64 kx1 = p.type == prim_type::LINE ? std::min<s64>(bx1, st.sx1) : cx1;
+    const s64 ky0 = p.type == prim_type::LINE ? std::max<s64>(by0, st.sy0) : cy0;
+    const s64 ky1 = p.type == prim_type::LINE ? std::min<s64>(by1, st.sy1) : cy1;
+    if (kx0 > kx1 || ky0 > ky1) return true;  // nothing inside the scissor
+    const u64 tiles = static_cast<u64>((kx1 >> 3) - (kx0 >> 3) + 1) * static_cast<u64>((ky1 >> 3) - (ky0 >> 3) + 1);
 
     flush_image();
+    // The open batch takes this prim unless it reads a page the batch
+    // writes, writes one the batch reads, or writes one another buffer of
+    // the batch writes (draw.comp's header); and while records and tile
+    // lists fit this submit (5 words per entry bounds a batch's lists).
+    const u64 fkey = u64{st.fpsm} | (u64{st.fbp} << 8) | (u64{st.fbw} << 40);
+    const u64 zkey = u64{st.zpsm} | (u64{st.zbp} << 8) | (u64{st.fbw} << 40) | (u64{1} << 63);
+    bool clash = tp.meets(batch_w_) || written.meets(batch_r_);
+    if (!clash)
+        (fp & batch_w_).each([&](u32 pg) { clash = clash || page_surf_[pg] != fkey; });
+    if (!clash)
+        (zp & batch_w_).each([&](u32 pg) { clash = clash || page_surf_[pg] != zkey; });
+    if (clash) flush_draws();
+    const u32 tab_words = snap && sure ? kGsPages : 0u;
+    if (recs_used_ == kMaxRecs || bins_used_ + tab_words + 5u * (batch_entries_ + tiles) > kBinWords) flush();
+    u32 tab_at = 0;  // the first-writer table's word in bins_, plus one; 0: none
+    if (tab_words != 0) {
+        std::memcpy(static_cast<u32*>(bins_.map) + bins_used_, snap_tab_.data(), kGsPages * 4u);
+        tab_at = bins_used_ + 1u;
+        bins_used_ += kGsPages;
+    }
     PageSet all = written;
     all |= tp;
     to_gpu(all);
-    if (recs_used_ == kMaxRecs) flush();
     const u32 base = recs_used_++ * DR_WORDS;
     u32* r = static_cast<u32*>(recs_.map) + base;
     std::memset(r, 0, DR_WORDS * 4u);
@@ -392,6 +533,8 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written) {
     r[DR_TA1] = st.ta1;
     r[DR_AEM] = st.aem;
     r[DR_NEED_OLD] = st.need_old;
+    r[DR_SNAP] = snap;
+    r[DR_SNAP_TAB] = tab_at;
     put_wrap(DR_WU, st.wu);
     put_wrap(DR_WV, st.wv);
     r[DR_TYPE] = p.type;
@@ -423,7 +566,6 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written) {
         r[DR_TR_VSH] = st.th + 8;
         r[DR_TR_IIP] = st.iip;
     };
-    u32 gx = static_cast<u32>((cx1 - cx0) / 8 + 1), gy = static_cast<u32>((cy1 - cy0) / 8 + 1);
     if (p.type == prim_type::POINT) {
         r[DR_Z] = p.v[0].z;
         r[DR_FOG] = p.v[0].fog;
@@ -440,8 +582,6 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written) {
         r[DR_LN_STEP] = static_cast<u32>(static_cast<s32>(ln.step));
         r[DR_LN_COUNT] = ln.count;
         put64(DR_LN_DEN, ln.den);
-        gx = (ln.count + 63u) / 64u;  // one invocation per major step
-        gy = 1;
     } else if (p.type == prim_type::SPRITE) {
         r[DR_Z] = sp.z;
         r[DR_FOG] = sp.fog;
@@ -465,18 +605,113 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written) {
     }
     if (st.tme && st.tkind == detail::TexKind::Clut) detail::decode_clut(st, detail::clut_key(st), mem_, r + DR_CLUT);
 
-    record();
-    const DrawPush push{base};
-    vk_->dispatch(draw_k_, bytes_of(push), gx, gy);
-    vk_->barrier_all();
-    stats_dirty_ = true;
-    gpu_newer_ |= written;
+    batch_.push_back(BatchPrim{base, static_cast<u16>(kx0 >> 3), static_cast<u16>(ky0 >> 3),
+                               static_cast<u16>(kx1 >> 3), static_cast<u16>(ky1 >> 3)});
+    batch_entries_ += tiles;
+    batch_w_ |= written;
+    batch_r_ |= tp;
+    if (snap) {
+        batch_snap_ |= tp;
+        ++diag_.snap_draws;
+    }
+    fp.each([&](u32 pg) { page_surf_[pg] = fkey; });
+    zp.each([&](u32 pg) { page_surf_[pg] = zkey; });
+    newer_on_gpu(fp, st.fsw.cls);
+    newer_on_gpu(zp, st.zsw.cls);
     ++diag_.gpu_draws;
     return true;
 }
 
+u16 GpuGs::classes_of(u32 p) const {
+    return gpu_newer_.has(p) ? gcls_[p] : static_cast<u16>(1u << mem_.page_classes()[p]);
+}
+
+void GpuGs::newer_on_gpu(const PageSet& ps, u8 cls) {
+    ps.each([&](u32 p) { gcls_[p] = static_cast<u16>(classes_of(p) | (1u << cls)); });
+    gpu_newer_ |= ps;
+}
+
+bool GpuGs::self_order_ok(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
+                          const Rasterizer::TriSetup& tr, std::vector<u32>* tab) {
+    // Two passes over the pixels in the CPU's order (rows top down, each
+    // left to right; Drawer::sprite / triangle), numbered k = 1, 2, ...:
+    // every frame and Z word gets the first k that may write it, then no
+    // texel word read at k may carry a smaller one. A word read only by
+    // its own pixel or before its writer then reads the same before the
+    // prim as at its turn on the CPU. Coverage, u and v are draw.comp's
+    // (proven equal to the CPU's); assuming every covered pixel writes
+    // only adds writers, so a false pass is impossible.
+    if (ord_.empty()) ord_.assign(GsMemory::kWords, 0);
+    if (++ord_gen_ == 0) {
+        std::fill(ord_.begin(), ord_.end(), 0);
+        ord_gen_ = 1;
+    }
+    const u64 gen = u64{ord_gen_} << 32;
+    const s64 x0 = tri ? tr.x0 : sp.x0, x1 = tri ? tr.x1 : sp.x1, y0 = tri ? tr.y0 : sp.y0, y1 = tri ? tr.y1 : sp.y1;
+    const u64 w = static_cast<u64>(x1 - x0 + 1);
+    s64 wt[3]{};
+    auto covered = [&](s64 x, s64 y) {
+        if ((st.scanmsk == 2 && (y & 1) == 0) || (st.scanmsk == 3 && (y & 1) == 1)) return false;
+        if (!tri) return true;
+        const s64 px = x * 16, py = y * 16;
+        for (unsigned i = 0; i < 3; ++i) {
+            const unsigned e0 = (i + 1) % 3, e1 = (i + 2) % 3;
+            wt[i] = ((tr.vx[e1] - tr.vx[e0]) * (py - tr.vy[e0]) - (tr.vy[e1] - tr.vy[e0]) * (px - tr.vx[e0])) * tr.sign;
+            if (wt[i] < tr.bias[i]) return false;
+        }
+        return true;
+    };
+    // `tab` (draw_rec.h DR_SNAP_TAB): by page, the class << 28 and order of
+    // the first pixel writing it; every covered pixel does (the caller's
+    // `sure`): frame words when there is a frame, Z words with ZMSK clear.
+    if (tab) tab->assign(kGsPages, kSnapNoWriter);
+    const bool fw = st.fbits != 0, zw = st.zvalid && !st.zmsk;
+    for (s64 y = y0; y <= y1; ++y)
+        for (s64 x = x0; x <= x1; ++x) {
+            if (!covered(x, y)) continue;
+            const u64 k = static_cast<u64>(y - y0) * w + static_cast<u64>(x - x0) + 1;
+            auto mark = [&](u32 word, bool writes, u8 cls) {
+                u64& e = ord_[word];
+                if ((e >> 32) != ord_gen_) e = gen | k;
+                if (tab && writes) {
+                    u32& t = (*tab)[word >> 11];
+                    if ((t & kSnapNoWriter) > k) t = (u32{cls} << 28) | static_cast<u32>(k);
+                }
+            };
+            mark(st.fsw.at(static_cast<u32>(x), static_cast<u32>(y)).word, fw, st.fsw.cls);
+            if (zacc) mark(st.zsw.at(static_cast<u32>(x), static_cast<u32>(y)).word, zw, st.zsw.cls);
+        }
+    for (s64 y = y0; y <= y1; ++y)
+        for (s64 x = x0; x <= x1; ++x) {
+            if (!covered(x, y)) continue;
+            const u64 k = static_cast<u64>(y - y0) * w + static_cast<u64>(x - x0) + 1;
+            s64 u, v;
+            if (tri) {
+                u = tr.s[0] + floor_div(wt[1] * (tr.s[1] - tr.s[0]) + wt[2] * (tr.s[2] - tr.s[0]), tr.area);
+                v = tr.t[0] + floor_div(wt[1] * (tr.t[1] - tr.t[0]) + wt[2] * (tr.t[2] - tr.t[0]), tr.area);
+            } else {
+                u = sp.u0 + (x * 16 - sp.ax) * sp.du / sp.den;
+                v = sp.v0 + (y * 16 - sp.ay) * sp.dv / sp.dy;
+            }
+            auto early = [&](u32 tx, u32 ty) {
+                const u64 e = ord_[st.tsw.at(tx, ty).word];
+                return (e >> 32) == ord_gen_ && (e & 0xFFFFFFFFu) < k;
+            };
+            if (!st.bilinear) {
+                if (early(st.wu(u >> 8), st.wv(v >> 8))) return false;
+            } else {
+                const s64 i0 = (u - 128) >> 8, j0 = (v - 128) >> 8;
+                const u32 xa = st.wu(i0), xb = st.wu(i0 + 1), ya = st.wv(j0), yb = st.wv(j0 + 1);
+                if (early(xa, ya) || early(xb, ya) || early(xa, yb) || early(xb, yb)) return false;
+            }
+        }
+    return true;
+}
+
 void GpuGs::clut_load(u64 tex0, u64 texclut) {
-    to_cpu();
+    const phase::Scope ph(phase::GpuClut);
+    PageSet src;
+    if (clut_src_pages(tex0, texclut, src)) to_cpu(src);  // false: no load happens
     mem_.clut_maybe_load(tex0, texclut);
 }
 
@@ -494,7 +729,9 @@ void GpuGs::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
     add_rect_wrap(src, ss, sbp, sx, w, sy, h);
     add_rect_wrap(dst, ds, dbp, dx, w, dy, h);
     if (!one_to_one(ds, dx, dy, w, h) || src.meets(dst)) {
-        to_cpu();
+        PageSet both = src;
+        both |= dst;
+        to_cpu(both);
         mem_.copy_local(bitbltbuf, trxpos, trxreg);
         cpu_only_ |= dst;
         ++diag_.cpu_copies;
@@ -502,6 +739,7 @@ void GpuGs::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
     }
     PageSet both = src;
     both |= dst;
+    flush_draws();  // program order: the draws before it land first
     to_gpu(both);
     record();
     auto g = [&](const GsMemory::Swz& s) {
@@ -510,7 +748,7 @@ void GpuGs::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
     const CopyPush push{g(ss), g(ds), sx, sy, dx, dy, w, h};
     vk_->dispatch(copy_k_, bytes_of(push), (w + 7u) / 8u, (h + 7u) / 8u);
     vk_->barrier_all();
-    gpu_newer_ |= dst;
+    newer_on_gpu(dst, ds.cls);
     ++diag_.gpu_copies;
 }
 
@@ -531,7 +769,7 @@ void GpuGs::image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::
     PageSet dst;
     add_rect_wrap(dst, sw, before.bp, before.x0, before.w, before.y0, before.h);
     if (!one_to_one(sw, before.x0, before.y0, before.w, before.h) || bytes.size() + 16u > kStagingBytes) {
-        to_cpu();
+        to_cpu(dst);
         GsMemory::Trx t = before;
         mem_.trx_write(t, bytes);
         cpu_only_ |= dst;
@@ -551,6 +789,7 @@ void GpuGs::image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::
 
 void GpuGs::flush_image() {
     if (!img_open_) return;
+    flush_draws();  // the draws before the transfer land first
     img_open_ = false;
     const GsMemory::Trx& before = img_before_;
     const GsMemory::Trx& after = img_after_;
@@ -584,12 +823,15 @@ void GpuGs::flush_image() {
     push.groups = std::min<u32>((push.count + 63u) / 64u, kMaxGroups);
     vk_->dispatch(upload_k_, bytes_of(push), push.groups);
     vk_->barrier_all();
-    gpu_newer_ |= img_dst_;
+    newer_on_gpu(img_dst_, GsMemory::swz(img_before_.psm, img_before_.bp, img_before_.bw).cls);
     ++diag_.gpu_images;
 }
 
 void GpuGs::capture(const GsPriv& priv, bool odd_field, u64 index) {
-    to_cpu();
+    const phase::Scope ph(phase::GpuCapture);
+    PageSet shown;
+    capture_pages(priv, shown);
+    to_cpu(shown);
     Capture c;
     crtc_.readback(priv, mem_, odd_field, c.frame);
     c.index = index;

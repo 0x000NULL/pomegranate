@@ -636,3 +636,89 @@ TEST_CASE("GPU GS: point and line streams draw on the GPU and match the synchron
 TEST_CASE("GPU GS: sprites copying within their own frame buffer match the synchronous GS") {
     for (u64 seed = 1; seed <= 2; ++seed) run_copy_stream(seed * 0xC2B2AE3D27D4EB4Full, 300, {0u, kGpu});
 }
+
+// M12 G3: prims sampling the buffers they write, as post effects do: a
+// sprite or a quad of two triangles (UV or STQ) over a 640 x 448 CT32
+// frame, reading it near the destination (ahead of or behind the pixel
+// order), through CT32, T8H + CLUT (the frame's alpha), CT16 (another
+// layout class), or a Z32 buffer the prim also writes. Snapshot prims and
+// CPU fallbacks both run, and every one matches the synchronous GS.
+TEST_CASE("GPU GS: prims sampling their own frame or Z buffer match the synchronous GS") {
+    for (u64 seed = 1; seed <= 4; ++seed) {
+        Rng r{seed * 0xA0761D6478BD642Full};
+        Rig g({0u, kGpu});
+        g.fill(r);
+        random_globals(r, g);
+        g.reg(RG::XYOFFSET_1, u64{2048u * 16u} | (u64{2048u * 16u} << 32));
+        g.reg(RG::SCISSOR_1, u64{0} | (u64{639} << 16) | (u64{0} << 32) | (u64{447} << 48));
+        g.reg(RG::FRAME_1, u64{0} | (u64{10} << 16) | (u64{psm::CT32} << 24));
+        g.reg(RG::ALPHA_1, r.chance(50) ? 0u : u64{1} << 2 | u64{1} << 6);  // (Cs - Cd) * As + Cd
+        for (unsigned n = 0; n < 240; ++n) {
+            if (n % 12 == 6) {
+                // A CT16 fill somewhere in the frame: its pages change class
+                // under the CT32 prims that sample them next.
+                g.reg(RG::FRAME_1, u64{0} | (u64{10} << 16) | (u64{psm::CT16} << 24));
+                g.reg(RG::PRIM, prim_type::SPRITE);
+                const u32 fx = r.below(560), fy = r.below(400);
+                g.reg(RG::RGBAQ, r.next());
+                g.reg(RG::XYZ2, u64{(2048u + fx) * 16u} | (u64{(2048u + fy) * 16u} << 16));
+                g.reg(RG::XYZ2, u64{(2048u + fx + 1 + r.below(80)) * 16u} | (u64{(2048u + fy + 1 + r.below(48)) * 16u} << 16));
+                g.reg(RG::FRAME_1, u64{0} | (u64{10} << 16) | (u64{psm::CT32} << 24));
+            }
+            if (n % 12 == 0) {
+                // 0: CT32, 1: T8H through a CLUT, 2: CT16, 3: the Z32 buffer at page 200.
+                const u32 mode = r.below(4);
+                const bool zw = mode == 3 || r.chance(30);
+                g.reg(RG::ZBUF_1, u64{200} | (u64{psm::Z32 & 0xFu} << 24) | (zw ? 0u : u64{1} << 32));
+                // ZTE with ZTST always / >= / >; now and then an alpha test.
+                g.reg(RG::TEST_1, (r.chance(25) ? u64{1} | (u64{2 + r.below(5)} << 1) | (u64{r.below(256)} << 4) : 0u) |
+                                      (u64{1} << 16) | (u64{1 + r.below(3)} << 17));
+                const u32 psm_t = mode == 1 ? psm::T8H : mode == 2 ? psm::CT16 : mode == 3 ? psm::Z32 : psm::CT32;
+                const u32 tbp = mode == 3 ? 200u * 32u : 0u;
+                const u32 tw = 10u, th = 9u;
+                g.reg(RG::TEX0_1, u64{tbp} | (u64{10} << 14) | (u64{psm_t} << 20) | (u64{tw} << 26) | (u64{th} << 30) |
+                                      (u64{1} << 34) | (u64{r.below(4)} << 35) | (u64{0x3800} << 37) |
+                                      (u64{psm::CT32} << 51) | (u64{1} << 61));  // CLUT at block 0x3800, CLD 1
+                g.reg(RG::TEX1_1, r.below(2) ? (u64{1} << 5) | (u64{1} << 6) : 0u);  // MMAG/MMIN linear
+                g.reg(RG::CLAMP_1, u64{r.below(2)} | (u64{r.below(2)} << 2));
+            }
+            const bool tri = r.chance(50), fst = r.chance(60);
+            const u32 w = 1u + r.below(r.chance(50) ? 32u : 160u), h = 1u + r.below(r.chance(50) ? 300u : 64u);
+            const u32 x = r.below(640 - w), y = r.below(448 - h);
+            // Source: a few pixels off (ahead or behind), or exactly on it
+            // with a half-texel bias (GoW II's blur), or 2:1 downscaled.
+            const u32 how = r.below(3);
+            const s32 du = how == 0 ? static_cast<s32>(r.below(9)) - 4 : 0;
+            const s32 dv = how == 0 ? static_cast<s32>(r.below(5)) - 2 : 0;
+            const s32 sc = how == 2 ? 2 : 1, bias = how == 1 ? static_cast<s32>(r.below(2)) * 8 : 0;
+            auto vert = [&](u32 i, u32 j) {
+                const s32 px = static_cast<s32>(x + i * w), py = static_cast<s32>(y + j * h);
+                const s32 u = std::max(0, px * sc + du), v = std::max(0, py * sc + dv);
+                g.reg(RG::RGBAQ, u64{r.next()} | (u64{float_bits(1.0f)} << 32));
+                g.reg(RG::ST, u64{float_bits(static_cast<float>(u) / 1024.0f)} |
+                                  (u64{float_bits(static_cast<float>(v) / 512.0f)} << 32));
+                g.reg(RG::UV, u64{static_cast<u32>(u * 16 + bias)} | (u64{static_cast<u32>(v * 16 + bias)} << 16));
+                g.reg(RG::XYZ2, u64{(2048u + static_cast<u32>(px)) * 16u} |
+                                    (u64{(2048u + static_cast<u32>(py)) * 16u} << 16) | (u64{r.next()} << 32));
+            };
+            const u32 flags = (1u << 4) | (fst ? 1u << 8 : 0u) | (r.chance(30) ? 1u << 6 : 0u);
+            if (tri) {
+                g.reg(RG::PRIM, prim_type::TRIANGLE | flags);
+                vert(0, 0), vert(1, 0), vert(0, 1);
+                vert(1, 0), vert(1, 1), vert(0, 1);
+            } else {
+                g.reg(RG::PRIM, prim_type::SPRITE | flags);
+                vert(0, 0), vert(1, 1);
+            }
+            if (n % 40 == 39 && !g.same("self")) break;
+        }
+        g.same("self end");
+        const GpuGs& gpu = static_cast<const GpuGs&>(*g.v[1]->be);
+        MESSAGE("seed " << seed << ": draws gpu " << gpu.diag().gpu_draws << " (snapshot " << gpu.diag().snap_draws
+                        << ") cpu " << gpu.diag().cpu_draws << " (sampling own pages " << gpu.diag().serial_why[2]
+                        << ")");
+        CHECK(gpu.diag().snap_draws > 40);
+        CHECK(gpu.diag().serial_why[2] > 10);
+        g_counters.clear();
+    }
+}

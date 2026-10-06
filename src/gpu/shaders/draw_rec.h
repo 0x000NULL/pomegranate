@@ -118,6 +118,15 @@
 #define DR_LN_STEP 161
 #define DR_LN_COUNT 162
 #define DR_LN_DEN 163
+// 1: the prim samples pages it writes; its texels and their pages' classes
+// come from the snapshot (binding 6) taken before its batch.
+#define DR_SNAP 165
+// With DR_SNAP, nonzero when every covered pixel writes: one plus the word
+// in bins[] of a table by page of (class << 28 | k), the first pixel to
+// write the page in the CPU's order (k = 1 + its index in the box, rows
+// first; 0x0FFFFFFF: none). A read at order k sees that class once the
+// writer came before it, the snapshot's before.
+#define DR_SNAP_TAB 166
 
 // The decoded CLUT (TexKind::Clut): 256 ABGR8888 words.
 #define DR_CLUT 176
