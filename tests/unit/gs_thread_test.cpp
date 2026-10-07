@@ -800,6 +800,98 @@ TEST_CASE("GPU GS: CLUT loads on the GPU and the CPU match the synchronous GS") 
     }
 }
 
+// M12 (#124): prims whose pixels read what earlier pixels of the same prim
+// wrote, as God of War II's recursive box blur (bilinear taps at pixel
+// corners: left, upper-left, upper) and KH2's in-place rescales (taps a
+// little up or left), drawn by draw_wave.comp in rows, columns or
+// anti-diagonals when GpuGs proves a schedule; and taps up-right plus right
+// (no schedule stands: the CPU). Frames CT32 / CT24 / CT16 (two pixels a
+// word), sprites and UV quads, blending, alpha tests that never stop the
+// frame write (NEVER with FB_ONLY: the first-writer table) or may; every
+// step identical to the synchronous GS.
+TEST_CASE("GPU GS: self-sampling prims drawn in levels match the synchronous GS") {
+    static constexpr u32 kWaveFramePsm[] = {psm::CT32, psm::CT24, psm::CT16};
+    u64 waves[3]{}, cpu = 0;
+    for (u64 seed = 1; seed <= 4; ++seed) {
+        Rng r{seed * 0xBF58476D1CE4E5B9ull};
+        Rig g({0u, kGpu});
+        g.fill(r);
+        random_globals(r, g);
+        g.reg(RG::XYOFFSET_1, u64{2048u * 16u} | (u64{2048u * 16u} << 32));
+        g.reg(RG::SCISSOR_1, u64{0} | (u64{639} << 16) | (u64{0} << 32) | (u64{447} << 48));
+        g.reg(RG::ZBUF_1, u64{200} | (u64{psm::Z32 & 0xFu} << 24) | (u64{1} << 32));  // ZMSK
+        for (unsigned n = 0; n < 160; ++n) {
+            if (n % 10 == 0) {
+                const u32 fpsm = r.pick(kWaveFramePsm);
+                g.reg(RG::FRAME_1, u64{0} | (u64{10} << 16) | (u64{fpsm} << 24));
+                // The texture is the frame itself, bilinear.
+                g.reg(RG::TEX0_1, u64{0} | (u64{10} << 14) | (u64{fpsm} << 20) | (u64{10} << 26) | (u64{9} << 30) |
+                                      (u64{1} << 34) | (u64{r.below(2)} << 35));
+                g.reg(RG::TEX1_1, (u64{1} << 5) | (u64{1} << 6));
+                g.reg(RG::CLAMP_1, u64{1} | (u64{1} << 2));  // CLAMP both
+                g.reg(RG::ALPHA_1, r.chance(50) ? 0u : (u64{1} << 2) | (u64{1} << 6));
+                // ATE with NEVER + FB_ONLY (every pixel still writes the
+                // frame), or a real alpha test, or none; ZTE always.
+                const u32 at = r.below(3);
+                const u64 atest = at == 0   ? 0u
+                                  : at == 1 ? u64{1} | (u64{0} << 1) | (u64{1} << 12)
+                                            : u64{1} | (u64{2 + r.below(5)} << 1) | (u64{r.below(256)} << 4) |
+                                                  (u64{r.below(4)} << 12);
+                g.reg(RG::TEST_1, atest | (u64{1} << 16) | (u64{1} << 17));
+            }
+            const u32 w = 4u + r.below(r.chance(50) ? 40u : 200u), h = 4u + r.below(r.chance(50) ? 60u : 200u);
+            const u32 x = r.below(640 - w), y = r.below(448 - h);
+            // Taps (UV in 1/16 texel): 0 blur (u = 16 x, v = 16 y: fu = fv
+            // = 128, left / upper-left / upper), 1 vertical shrink (v up to
+            // a few rows up), 2 horizontal shrink (u left), 3 up-right and
+            // right (no schedule).
+            const u32 how = r.below(4);
+            auto uv = [&](s32 px, s32 py, s32& u, s32& v) {
+                switch (how) {
+                    case 0: u = px * 16; v = py * 16; break;
+                    case 1: u = px * 16 + 8; v = py * 15 + 8; break;
+                    case 2: u = px * 15 + 8; v = py * 16 + 8; break;
+                    default: u = px * 16 + 24; v = py * 16; break;
+                }
+            };
+            auto vert = [&](u32 i, u32 j) {
+                const s32 px = static_cast<s32>(x + i * w), py = static_cast<s32>(y + j * h);
+                s32 u, v;
+                uv(px, py, u, v);
+                g.reg(RG::RGBAQ, u64{r.next()} | (u64{float_bits(1.0f)} << 32));
+                g.reg(RG::UV, u64{static_cast<u32>(std::max(0, u))} | (u64{static_cast<u32>(std::max(0, v))} << 16));
+                g.reg(RG::XYZ2, u64{(2048u + static_cast<u32>(px)) * 16u} |
+                                    (u64{(2048u + static_cast<u32>(py)) * 16u} << 16) | (u64{r.next()} << 32));
+            };
+            const u32 flags = (1u << 4) | (1u << 8) | (r.chance(30) ? 1u << 6 : 0u);  // TME, FST, sometimes ABE
+            if (r.chance(30)) {
+                g.reg(RG::PRIM, prim_type::TRIANGLE | flags);
+                vert(0, 0), vert(1, 0), vert(0, 1);
+                vert(1, 0), vert(1, 1), vert(0, 1);
+            } else {
+                g.reg(RG::PRIM, prim_type::SPRITE | flags);
+                vert(0, 0), vert(1, 1);
+            }
+            if (n % 20 == 19 && !g.same("waves")) break;
+        }
+        g.same("waves end");
+        const GpuGs& gpu = static_cast<const GpuGs&>(*g.v[1]->be);
+        const GpuGs::Diag& d = gpu.diag();
+        MESSAGE("seed " << seed << ": waves rows " << d.wave_draws[0] << " columns " << d.wave_draws[1]
+                        << " diagonals " << d.wave_draws[2] << ", snapshot " << d.snap_draws << ", cpu "
+                        << d.serial_why[2]);
+        for (unsigned s = 0; s < 3; ++s) waves[s] += d.wave_draws[s];
+        cpu += d.serial_why[2];
+        g_counters.clear();
+    }
+    // Every schedule and the CPU fallback were taken (lavapipe and NVIDIA
+    // have the 256-invocation workgroups the kernel needs).
+    CHECK(waves[0] > 10);
+    CHECK(waves[1] > 10);
+    CHECK(waves[2] > 10);
+    CHECK(cpu > 10);
+}
+
 // M12 (#123): CRTC captures on the GPU (capture.comp over Crtc::layout)
 // are Crtc::readback's frames. Random display registers - one or both
 // circuits, every merge (MMOD, SLBG, ALP), FIELD / FRAME interlace with

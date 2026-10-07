@@ -1,0 +1,86 @@
+// One prim whose pixels read what earlier pixels of it wrote (M12, DECISIONS
+// #124): God of War II's recursive box blur, KH2's in-place rescales. The
+// CPU draws such a prim pixel by pixel in rows; here one workgroup draws it
+// in levels L = a * (x - X0) + b * (y - Y0) - rows (a 0, b 1), columns
+// (1, 0) or anti-diagonals (1, 1) - every pixel of a level at once, with a
+// barrier between levels. GpuGs (gs/gpu/gpu_gs.cpp, self_order_walk) uses
+// a schedule only when it proved, for the prim's exact pixels and texel
+// taps, that every texel word a pixel reads is written only by pixels on
+// strictly earlier levels that also come earlier on the CPU, or by pixels
+// on strictly later levels that come later on the CPU, and that the
+// writers of each frame and Z word run in their CPU order: so every read
+// sees what it sees on the CPU. Texels are read live (no snapshot), and
+// GpuGs proved no read can note a cross-format class (DR_NOCROSS).
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 256) in;
+#define GS_MEM_QUAL coherent
+#include "draw_px.glsl"
+
+layout(push_constant) uniform Push {
+    uint base;  // the prim's record
+    uint a, b;  // the schedule: level = a * dx + b * dy
+} pc;
+
+void main() {
+    const uint lid = gl_LocalInvocationIndex;
+    if (lid == 0u) {
+        wg_pixels = 0u;
+        wg_texels = 0u;
+        wg_cross = 0u;
+    }
+    if (lid < 64u) wg_page[lid] = 0xFFFFFFFFu;
+    barrier();
+    g_base = pc.base;
+    const int x0 = RI(DR_X0), y0 = RI(DR_Y0);
+    const uint w = uint(RI(DR_X1) - x0 + 1), h = uint(RI(DR_Y1) - y0 + 1);
+    const uint levels = pc.a * (w - 1u) + pc.b * (h - 1u) + 1u;
+    uint drawn = 0u;
+    for (uint l = 0u; l < levels; ++l) {
+        // The level's pixels: a row, a column or a diagonal (dx from lo).
+        uint n, lo = 0u;
+        if (pc.a == 0u) {
+            n = w;
+        } else if (pc.b == 0u) {
+            n = h;
+        } else {
+            lo = l >= h ? l - (h - 1u) : 0u;
+            n = min(w - 1u, l) - lo + 1u;
+        }
+        for (uint i = lid; i < n; i += 256u) {
+            uint dx, dy;
+            if (pc.a == 0u) {
+                dx = i;
+                dy = l;
+            } else if (pc.b == 0u) {
+                dx = l;
+                dy = i;
+            } else {
+                dx = lo + i;
+                dy = l - dx;
+            }
+            g_base = pc.base;
+            if (draw_prim(x0 + int(dx), y0 + int(dy))) ++drawn;
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
+    if (drawn != 0u) atomicAdd(wg_pixels, drawn);
+    if (g_texels != 0u) atomicAdd(wg_texels, g_texels);
+    if (g_cross != 0u) atomicAdd(wg_cross, g_cross);
+    cross_flush();
+    barrier();
+    if (lid == 0u) {
+        add64(ST_PIXELS, wg_pixels);
+        add64(ST_TEXELS, wg_texels);
+        add64(ST_CROSS, wg_cross);
+    }
+    if (lid < 64u) {
+        const uint low = wg_page[lid];
+        if (low != 0xFFFFFFFFu) {
+            atomicOr(stats[ST_SEEN + (lid >> 5)], 1u << (lid & 31u));
+            atomicMin(stats[ST_PAGE + lid], low);
+        }
+    }
+}

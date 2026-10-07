@@ -466,6 +466,9 @@ int cmd_bench(int argc, char** argv) {
                         "memo hits %.1f, pixels walked %.1f\n",
                         pf(d.bin_tested, gpu0.bin_tested), pf(d.snap_draws, gpu0.snap_draws),
                         pf(d.selfo_hits, gpu0.selfo_hits), pf(d.selfo_pixels, gpu0.selfo_pixels));
+            std::printf("gs_gpu waves per frame: rows %.2f columns %.2f diagonals %.2f, steps %.1f\n",
+                        pf(d.wave_draws[0], gpu0.wave_draws[0]), pf(d.wave_draws[1], gpu0.wave_draws[1]),
+                        pf(d.wave_draws[2], gpu0.wave_draws[2]), pf(d.wave_steps, gpu0.wave_steps));
             std::printf("gs_gpu textured prims per frame: %.1f (%.1f skip the cross check); cross reads %.1f, texels %.1f\n",
                         pf(d.tex_prims, gpu0.tex_prims), pf(d.nocross_prims, gpu0.nocross_prims),
                         pf(m.gs_mem().cross_format_reads(), cross0), pf(m.raster().stats.texels, texels0));
@@ -473,8 +476,8 @@ int cmd_bench(int argc, char** argv) {
             for (u32 t = 0; t < gs::GpuGs::TCount; ++t)
                 ms[t] = (gg->gpu_ns(static_cast<gs::GpuGs::GpuTimer>(t)) - gpu_ns0[t]) / 1e6 / nf;
             std::printf("gs_gpu GPU ms per frame: draw %.2f snapshot %.2f upload %.2f image %.2f copy %.2f "
-                        "download %.2f clut %.2f capture %.2f\n",
-                        ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7]);
+                        "download %.2f clut %.2f capture %.2f wave %.2f\n",
+                        ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7], ms[8]);
             std::printf("gs_gpu CLUT per frame: loads gpu %.1f cpu %.1f, up %.1f down %.1f, versions %.1f; "
                         "captures gpu %.2f cpu %.2f\n",
                         pf(d.gpu_cluts, gpu0.gpu_cluts), pf(d.cpu_cluts, gpu0.cpu_cluts),

@@ -140,6 +140,8 @@ public:
     /// M12 G3: the device runs 64-bit integer shader arithmetic
     /// (shaderInt64, enabled when present); the draw kernels need it.
     bool int64() const { return int64_; }
+    /// maxComputeWorkGroupInvocations (Vulkan guarantees 128).
+    u32 max_group() const { return max_group_; }
 
     /// `host` = host-visible and coherent, mapped for its whole life;
     /// otherwise device-local (falls back to any type the buffer allows).
@@ -168,7 +170,7 @@ public:
     /// submit() returns, whatever the caller keeps per slot() (host-visible
     /// regions the GPU reads) is free to refill. wait_all() blocks until
     /// every submission is done; submit_wait() is submit() then wait_all().
-    static constexpr u32 kSlots = 3;
+    static constexpr u32 kSlots = 6;
     VkCommandBuffer begin();
     VkCommandBuffer cmd() const { return cmd_[cur_]; }
     u32 slot() const { return cur_; }
@@ -185,7 +187,7 @@ public:
     /// since the previous mark of the same command buffer (or its start)
     /// is added to gpu_ns(tag) when the submission is waited for. Off by
     /// default; false if the queue has no timestamps.
-    static constexpr u32 kTimerTags = 8;
+    static constexpr u32 kTimerTags = 16;
     static constexpr u32 kMaxMarks = 4096;  ///< per command buffer; later marks are dropped
     bool enable_timers();
     void mark(u32 tag);
@@ -226,6 +228,7 @@ private:
     std::string name_;
     bool cpu_ = false;
     bool int64_ = false;
+    u32 max_group_ = 128;
     // PS2EMU_VK_STATS=1 (diagnostics): the driver's statistics of every
     // kernel (registers, spills...) to stderr, via
     // VK_KHR_pipeline_executable_properties when the device has it.

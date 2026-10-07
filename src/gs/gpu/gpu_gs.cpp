@@ -15,6 +15,7 @@
 #include "shaders/clut.spv.h"
 #include "shaders/copy.spv.h"
 #include "shaders/draw.spv.h"
+#include "shaders/draw_wave.spv.h"
 #include "shaders/upload.spv.h"
 
 namespace ps2::gs {
@@ -71,6 +72,11 @@ struct CapturePush {
     u32 psm0, psm1, dbx0, dby0, dbx1, dby1, width, height, bg, flags, alp, at;
 };
 static_assert(sizeof(CapturePush) <= 128);
+
+struct WavePush {
+    u32 base;  ///< the prim's record
+    u32 a, b;  ///< level = a * dx + b * dy (draw_wave.comp)
+};
 
 struct DrawPush {
     u32 tiles;  ///< the batch's first tile header in bins
@@ -168,6 +174,14 @@ bool GpuGs::init(std::string* err) {
             return false;
         const gpu::Buffer* db[8] = {&vram_, &classes_, &lut_, &recs_, &stats_, &bins_, &snap_, &cluts_};
         vk_->bind(draw_k_, db);
+        // #124: self-sampling prims drawn in levels need 256 invocations a
+        // workgroup (Vulkan guarantees 128); without them they stay on the CPU.
+        if (vk_->max_group() >= 256) {
+            if (!vk_->create_kernel(std::span<const u32>(draw_wave_spv, sizeof draw_wave_spv / 4), 8,
+                                    sizeof(WavePush), wave_k_, err))
+                return false;
+            vk_->bind(wave_k_, db);
+        }
         page_surf_.assign(kGsPages, 0);
         gcls_.assign(kGsPages, 0);
         tile_count_.assign(kTiles, 0);
@@ -187,6 +201,7 @@ GpuGs::~GpuGs() {
     vk_->destroy(clut_k_);
     vk_->destroy(cap_k_);
     if (draw_k_.valid()) vk_->destroy(draw_k_);
+    if (wave_k_.valid()) vk_->destroy(wave_k_);
     for (gpu::Buffer* b :
          {&vram_, &classes_, &lut_, &staging_, &readback_, &recs_, &stats_, &bins_, &snap_, &cluts_, &cap_})
         if (b->valid()) vk_->destroy(*b);
@@ -585,17 +600,19 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     // writer and class (snap_tab) and picks the class a read sees on the
     // CPU; otherwise every class the read could see must give the
     // snapshot's notes - the writers' class is the texture's and the pages
-    // hold no other (0 is none).
+    // read hold no other (0 is none). The pages read are the ones the
+    // prim's taps exactly read (self_order_ok, #124), not its footprint.
     bool snap = false;
-    const bool sure = (!st.ate || st.atst == 1) && (!st.date || st.fbits == 24) &&
+    // `sure`: no test stops a covered pixel's frame write (when there is a
+    // frame) or Z write (when Z is written) - Pipe::tail: an alpha failure
+    // still writes the frame with AFAIL FB_ONLY / RGB_ONLY and Z with
+    // ZB_ONLY (#124).
+    const bool apass = !st.ate || st.atst == 1;
+    const bool sure = (st.fbits == 0 || apass || st.afail == 1 || st.afail == 3) &&
+                      (!(st.zvalid && !st.zmsk) || apass || st.afail == 2) && (!st.date || st.fbits == 24) &&
                       (!(st.zvalid && st.zte) || st.ztst == 1);
-    if (self && !rows && !fz && (p.type == prim_type::SPRITE || p.type == prim_type::TRIANGLE)) {
-        const u16 ok = static_cast<u16>(1u | (1u << st.tsw.cls));
-        snap = sure ||
-               ((!tp.meets(fp) || st.fsw.cls == st.tsw.cls) && (!tp.meets(zp) || st.zsw.cls == st.tsw.cls));
-        if (!sure) (tp & written).each([&](u32 pg) { snap = snap && (classes_of(pg) & ~ok) == 0; });
-    }
-    if (rows || fz || (self && !snap)) {
+    const bool own = self && !rows && !fz && (p.type == prim_type::SPRITE || p.type == prim_type::TRIANGLE);
+    if (rows || fz || (self && !own)) {
         ++diag_.cpu_draw_why[1];
         ++diag_.serial_why[rows ? 0 : fz ? 1 : 2];
         return false;
@@ -640,11 +657,34 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         cy0 = tr.y0;
         cy1 = tr.y1;
     }
-    if (snap && ((p.type == prim_type::TRIANGLE && tr.stq) ||
-                 !self_order_ok(st, zacc, p.type == prim_type::TRIANGLE, sp, tr, sure ? &snap_tab_ : nullptr))) {
-        ++diag_.cpu_draw_why[1];
-        ++diag_.serial_why[2];
-        return false;
+    u8 waves = 0;
+    PageSet reads;      // the pages its texel taps read (self_order_ok)
+    bool wave = false;  // #124: drawn alone by draw_wave.comp, in levels
+    if (own) {
+        const bool tri = p.type == prim_type::TRIANGLE;
+        const bool ordered = !(tri && tr.stq) && self_order_ok(st, zacc, tri, sp, tr, sure ? &snap_tab_ : nullptr,
+                                                               waves, reads);
+        // Classes the reads can see, against `ok`: the writers' class must
+        // be ok where the reads meet the written buffer, and the pages read
+        // (all of them, or the written ones) may hold no other.
+        const u16 ok = static_cast<u16>(1u | (1u << st.tsw.cls));
+        auto quiet = [&](bool all) {
+            bool q = (!reads.meets(fp) || st.fsw.cls == st.tsw.cls) && (!reads.meets(zp) || st.zsw.cls == st.tsw.cls);
+            (all ? reads : reads & written).each([&](u32 pg) { q = q && (classes_of(pg) & ~ok) == 0; });
+            return q;
+        };
+        snap = ordered && (sure || quiet(false));
+        // Otherwise drawn in levels, its texels live from vram. With
+        // `sure` its reads see their classes as the snapshot path's do (the
+        // pre-prim classes and the first-writer table: DR_SNAP 2);
+        // otherwise no read may note a cross-format class at all.
+        const bool still = !snap && (sure || quiet(true));
+        wave = !snap && waves != 0 && wave_k_.valid() && still && !(tri && tr.stq);
+        if (!snap && !wave) {
+            ++diag_.cpu_draw_why[1];
+            ++diag_.serial_why[2];
+            return false;
+        }
     }
 
     // The pixels it may draw, for binning (a line: its box in the scissor).
@@ -667,12 +707,12 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         (fp & batch_w_).each([&](u32 pg) { clash = clash || page_surf_[pg] != fkey; });
     if (!clash)
         (zp & batch_w_).each([&](u32 pg) { clash = clash || page_surf_[pg] != zkey; });
-    if (clash) flush_draws();
+    if (clash || wave) flush_draws();  // a wave prim runs alone, after the batch
     if (slot_prims_ >= kSubmitPrims) {  // closes the batch too
         cause_ = 8;
         submit();
     }
-    const u32 tab_words = snap && sure ? kGsPages : 0u;
+    const u32 tab_words = (snap || wave) && sure ? kGsPages : 0u;
     if (recs_used_ == kMaxRecs * (vk_->slot() + 1u) ||
         bins_used_ + tab_words + 5u * (batch_entries_ + tiles) > kBinWords * (vk_->slot() + 1u) ||
         (clut && clut_ver_ == 0 && clut_vers_used_ == kMaxCluts * (vk_->slot() + 1u))) {
@@ -752,12 +792,16 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     r[DR_TA1] = st.ta1;
     r[DR_AEM] = st.aem;
     r[DR_NEED_OLD] = st.need_old;
-    r[DR_SNAP] = snap;
+    r[DR_SNAP] = snap ? 1u : wave && tab_words != 0 ? 2u : 0u;
     r[DR_SNAP_TAB] = tab_at;
     if (tex && tab_at == 0) {
         const u16 quiet = static_cast<u16>(1u | (1u << st.tsw.cls));
         bool nocross = true;
         tp.each([&](u32 pg) { nocross = nocross && (classes_of(pg) & ~quiet) == 0; });
+        // A wave prim without the table: draw_gpu proved it on the pages
+        // its taps read (the footprint is a superset), and the live classes
+        // must not be consulted - another level may be writing them.
+        if (wave) nocross = true;
         r[DR_NOCROSS] = nocross;
         ++diag_.tex_prims;
         diag_.nocross_prims += nocross;
@@ -840,6 +884,33 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         r[DR_CLUT_C16] = c16;
     }
     std::memcpy(static_cast<u32*>(recs_.map) + base, r, sizeof r);
+    if (wave) {
+        // The standing schedule with the fewest steps of 256 pixels.
+        const u64 w = static_cast<u64>(cx1 - cx0 + 1), h = static_cast<u64>(cy1 - cy0 + 1);
+        auto groups = [](u64 n) { return (n + 255u) / 256u; };
+        const u64 steps[3] = {h * groups(w), w * groups(h), (w + h - 1u) * groups(std::min(w, h))};
+        unsigned s = 3;
+        for (unsigned i = 0; i < 3; ++i)
+            if ((waves & (1u << i)) && (s == 3 || steps[i] < steps[s])) s = i;
+        const WavePush push{base, s == 0 ? 0u : 1u, s == 1 ? 0u : 1u};
+        record();
+        if (tab_words != 0) {
+            // DR_SNAP 2: the classes before the prim.
+            const VkBufferCopy cls{0, GsMemory::kBytes, kGsPages * 4u};
+            vk_->fn().CmdCopyBuffer(vk_->cmd(), classes_.buf, snap_.buf, 1, &cls);
+            vk_->barrier_all();
+        }
+        vk_->dispatch(wave_k_, bytes_of(push), 1);
+        vk_->barrier_all();
+        vk_->mark(TWave);
+        stats_dirty_ = true;
+        newer_on_gpu(fp, st.fsw.cls);
+        newer_on_gpu(zp, st.zsw.cls);
+        ++diag_.gpu_draws;
+        ++diag_.wave_draws[s];
+        diag_.wave_steps += steps[s];
+        return true;
+    }
 
     s32 tri = -1;
     if (p.type == prim_type::TRIANGLE) {
@@ -886,7 +957,7 @@ void GpuGs::newer_on_gpu(const PageSet& ps, u8 cls) {
 }
 
 bool GpuGs::self_order_ok(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
-                          const Rasterizer::TriSetup& tr, std::vector<u32>* tab) {
+                          const Rasterizer::TriSetup& tr, std::vector<u32>* tab, u8& waves, PageSet& reads) {
     const phase::Scope ph(phase::GpuSelfOrder);
     // The key: every value self_order_walk reads. A Swz is its table
     // pointer and scalars (GsMemory::swz of psm, bp, bw), a Wrap its four
@@ -925,20 +996,28 @@ bool GpuGs::self_order_ok(const detail::State& st, bool zacc, bool tri, const Ra
         ++diag_.selfo_hits;
 #if defined(PS2EMU_CHECK)
         std::vector<u32> t2;
-        PS2_ASSERT(self_order_walk(st, zacc, tri, sp, tr, tab ? &t2 : nullptr) == m.ok);
-        PS2_ASSERT(!tab || !m.ok || t2 == m.tab);
+        u8 w2 = 0;
+        PageSet r2;
+        PS2_ASSERT(self_order_walk(st, zacc, tri, sp, tr, tab ? &t2 : nullptr, &w2, &r2) == m.ok);
+        PS2_ASSERT(!tab || t2 == m.tab);
+        PS2_ASSERT(m.ok || (w2 == m.waves && std::memcmp(r2.w, m.reads.w, sizeof r2.w) == 0));
 #endif
-        if (tab && m.ok) *tab = m.tab;
+        if (tab) *tab = m.tab;
+        waves = m.waves;
+        reads = m.reads;
         return m.ok;
     }
-    m.ok = self_order_walk(st, zacc, tri, sp, tr, tab);
+    m.reads.clear();
+    m.ok = self_order_walk(st, zacc, tri, sp, tr, tab, &m.waves, &m.reads);
     m.key = k;
-    if (tab && m.ok) m.tab = *tab;
+    if (tab) m.tab = *tab;
+    waves = m.waves;
+    reads = m.reads;
     return m.ok;
 }
 
 bool GpuGs::self_order_walk(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
-                            const Rasterizer::TriSetup& tr, std::vector<u32>* tab) {
+                            const Rasterizer::TriSetup& tr, std::vector<u32>* tab, u8* waves, PageSet* reads) {
     // Two passes over the pixels in the CPU's order (rows top down, each
     // left to right; Drawer::sprite / triangle), numbered k = 1, 2, ...:
     // every frame and Z word gets the first k that may write it, then no
@@ -946,8 +1025,25 @@ bool GpuGs::self_order_walk(const detail::State& st, bool zacc, bool tri, const 
     // its own pixel or before its writer then reads the same before the
     // prim as at its turn on the CPU. Coverage, u and v are draw.comp's
     // (proven equal to the CPU's); assuming every covered pixel writes
-    // only adds writers, so a false pass is impossible.
-    if (ord_.empty()) ord_.assign(GsMemory::kWords, 0);
+    // only adds writers, so a false pass is impossible. A bilinear tap
+    // whose weight is 0 (fu or fv 0) adds 0 whatever it reads, so only the
+    // others count (#124; its class note comes from the snapshot and the
+    // first-writer table, never from the word).
+    //
+    // `waves` (#124): the schedules draw_wave.comp may draw the prim in -
+    // bit 0 rows (level dy), bit 1 columns (dx), bit 2 anti-diagonals
+    // (dx + dy). A schedule stands when each frame / Z word's writers have
+    // strictly rising levels in CPU order, and every texel word a pixel at
+    // order k and level d reads is written only before k on lower levels
+    // or after k on higher ones (its own word aside): with first and last
+    // writers f <= l, k < f needs level(f) > d, k > l needs level(l) < d,
+    // k = f or l is its own word, and f < k < l fails. `reads`: every page
+    // a texel tap reads, zero-weight taps too (each notes its page's class),
+    // for draw_gpu's class proof of a wave prim.
+    if (ord_.empty()) {
+        ord_.assign(GsMemory::kWords, 0);
+        ordl_.assign(GsMemory::kWords, 0);
+    }
     if (++ord_gen_ == 0) {
         std::fill(ord_.begin(), ord_.end(), 0);
         ord_gen_ = 1;
@@ -973,13 +1069,25 @@ bool GpuGs::self_order_walk(const detail::State& st, bool zacc, bool tri, const 
     // `sure`): frame words when there is a frame, Z words with ZMSK clear.
     if (tab) tab->assign(kGsPages, kSnapNoWriter);
     const bool fw = st.fbits != 0, zw = st.zvalid && !st.zmsk;
+    u8 wv = 7;  // the schedules still standing
+    auto level = [&](u64 k, unsigned s) {
+        const u64 dx = (k - 1) % w, dy = (k - 1) / w;
+        return s == 0 ? dy : s == 1 ? dx : dx + dy;
+    };
     for (s64 y = y0; y <= y1; ++y)
         for (s64 x = x0; x <= x1; ++x) {
             if (!covered(x, y)) continue;
             const u64 k = static_cast<u64>(y - y0) * w + static_cast<u64>(x - x0) + 1;
             auto mark = [&](u32 word, bool writes, u8 cls) {
                 u64& e = ord_[word];
-                if ((e >> 32) != ord_gen_) e = gen | k;
+                if ((e >> 32) != ord_gen_) {
+                    e = gen | k;
+                    ordl_[word] = static_cast<u32>(k);
+                } else if (ordl_[word] != k) {
+                    for (unsigned s = 0; s < 3; ++s)
+                        if (level(k, s) <= level(ordl_[word], s)) wv = static_cast<u8>(wv & ~(1u << s));
+                    ordl_[word] = static_cast<u32>(k);
+                }
                 if (tab && writes) {
                     u32& t = (*tab)[word >> 11];
                     if ((t & kSnapNoWriter) > k) t = (u32{cls} << 28) | static_cast<u32>(k);
@@ -988,6 +1096,7 @@ bool GpuGs::self_order_walk(const detail::State& st, bool zacc, bool tri, const 
             mark(st.fsw.at(static_cast<u32>(x), static_cast<u32>(y)).word, fw, st.fsw.cls);
             if (zacc) mark(st.zsw.at(static_cast<u32>(x), static_cast<u32>(y)).word, zw, st.zsw.cls);
         }
+    bool snap_ok = true;
     for (s64 y = y0; y <= y1; ++y)
         for (s64 x = x0; x <= x1; ++x) {
             if (!covered(x, y)) continue;
@@ -1000,19 +1109,39 @@ bool GpuGs::self_order_walk(const detail::State& st, bool zacc, bool tri, const 
                 u = sp.u0 + (x * 16 - sp.ax) * sp.du / sp.den;
                 v = sp.v0 + (y * 16 - sp.ay) * sp.dv / sp.dy;
             }
-            auto early = [&](u32 tx, u32 ty) {
-                const u64 e = ord_[st.tsw.at(tx, ty).word];
-                return (e >> 32) == ord_gen_ && (e & 0xFFFFFFFFu) < k;
+            auto read = [&](u32 tx, u32 ty, bool counts) {
+                const u32 word = st.tsw.at(tx, ty).word;
+                if (reads) reads->set(word >> 11);
+                if (!counts) return;
+                const u64 e = ord_[word];
+                if ((e >> 32) != ord_gen_) return;  // the prim never writes it
+                const u64 f = e & 0xFFFFFFFFu, l = ordl_[word];
+                if (f < k) snap_ok = false;
+                for (unsigned s = 0; s < 3; ++s) {
+                    if (!(wv & (1u << s))) continue;
+                    const u64 d = level(k, s);
+                    const bool ok = k < f ? level(f, s) > d : k > l ? level(l, s) < d : (k == f || k == l);
+                    if (!ok) wv = static_cast<u8>(wv & ~(1u << s));
+                }
             };
             if (!st.bilinear) {
-                if (early(st.wu(u >> 8), st.wv(v >> 8))) return false;
+                read(st.wu(u >> 8), st.wv(v >> 8), true);
             } else {
                 const s64 i0 = (u - 128) >> 8, j0 = (v - 128) >> 8;
+                const bool fu = ((u - 128) & 255) != 0, fv = ((v - 128) & 255) != 0;
                 const u32 xa = st.wu(i0), xb = st.wu(i0 + 1), ya = st.wv(j0), yb = st.wv(j0 + 1);
-                if (early(xa, ya) || early(xb, ya) || early(xa, yb) || early(xb, yb)) return false;
+                read(xa, ya, true);
+                read(xb, ya, fu);
+                read(xa, yb, fv);
+                read(xb, yb, fu && fv);
+            }
+            if (!snap_ok && wv == 0) {
+                if (waves) *waves = 0;
+                return false;
             }
         }
-    return true;
+    if (waves) *waves = wv;
+    return snap_ok;
 }
 
 void GpuGs::clut_load(u64 tex0, u64 texclut) {

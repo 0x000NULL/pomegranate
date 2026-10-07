@@ -119,7 +119,10 @@
 #define DR_LN_COUNT 162
 #define DR_LN_DEN 163
 // 1: the prim samples pages it writes; its texels and their pages' classes
-// come from the snapshot (binding 6) taken before its batch.
+// come from the snapshot (binding 6) taken before its batch. 2 (a prim
+// draw_wave.comp draws, #124): its texels are read live and the classes
+// from the snapshot's class block, copied just before it, with the
+// first-writer table below.
 #define DR_SNAP 165
 // With DR_SNAP, nonzero when every covered pixel writes: one plus the word
 // in bins[] of a table by page of (class << 28 | k), the first pixel to

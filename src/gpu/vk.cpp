@@ -162,6 +162,7 @@ bool Context::init(std::string* err) {
         VkPhysicalDeviceProperties p{};
         fn_.GetPhysicalDeviceProperties(phys_, &p);
         ts_ns_ = p.limits.timestampPeriod;
+        max_group_ = p.limits.maxComputeWorkGroupInvocations;
         char buf[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 64];
         std::snprintf(buf, sizeof buf, "%s (%s, Vulkan %u.%u.%u)", p.deviceName, type_name(p.deviceType),
                       VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion),

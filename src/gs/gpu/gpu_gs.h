@@ -23,8 +23,12 @@
 // it writes (self_order_ok): it reads its texels from a snapshot of those
 // pages taken before its batch, the page classes it sees mid-prim from a
 // first-writer table or, when a test may stop writes, only where every
-// class it could see gives the same notes. Every other prim is drawn on
-// the CPU by the Rasterizer; prims keep program order either way. A GPU
+// class it could see gives the same notes. One whose pixels do read what
+// earlier pixels wrote (God of War II's recursive blur, KH2's in-place
+// rescales) runs alone in draw_wave.comp when self_order_walk proves a
+// schedule - rows, columns or anti-diagonals, a barrier between levels -
+// that gives every read the CPU's value (#124). Every other prim is drawn
+// on the CPU by the Rasterizer; prims keep program order either way. A GPU
 // draw's pixel and texel counts and cross-format reads come back at the
 // next submit (flush) into Rasterizer::stats and GsMemory, its layout
 // classes with its pages.
@@ -100,6 +104,8 @@ public:
         u64 snap_draws = 0;                   ///< GPU prims sampling their own pages from a snapshot
         u64 selfo_pixels = 0;                 ///< pixels self_order_ok walked (each pass counted once)
         u64 selfo_hits = 0;                   ///< self_order_ok calls answered from its memo
+        u64 wave_draws[3]{};  ///< prims drawn by draw_wave.comp in rows, columns, anti-diagonals (#124)
+        u64 wave_steps = 0;   ///< their levels times their 256-pixel steps
         u64 bin_tested = 0;                   ///< tiles in the binned prims' boxes (flush_draws)
         u64 cpu_draw_why[4]{};  ///< CPU: kernel lacks the type, serial pixels, no shaderInt64, 64-bit range
         u64 serial_why[3]{};    ///< serial: frame/Z rows not one to one, frame meets Z, texture meets frame/Z
@@ -117,7 +123,7 @@ public:
     const Diag& diag() const { return diag_; }
     /// G5 diagnostics: GPU time by kind (bench --gs-stats); false if the
     /// device has no timestamps.
-    enum GpuTimer : u32 { TDraw, TSnap, TUpload, TImage, TCopy, TDownload, TClut, TCapture, TCount };
+    enum GpuTimer : u32 { TDraw, TSnap, TUpload, TImage, TCopy, TDownload, TClut, TCapture, TWave, TCount };
     bool enable_timers() { return vk_->enable_timers(); }
     double gpu_ns(GpuTimer t) const { return vk_->gpu_ns(t); }
 
@@ -177,12 +183,14 @@ private:
     /// a snapshot of them taken before it: no pixel reads a word an earlier
     /// pixel of the prim (in the CPU's order) writes. `tri` picks `tr`,
     /// else `sp`. With `tab`, also each page's first writer (DR_SNAP_TAB).
-    /// Answered from memo_ when the same inputs came before (#122).
+    /// Answered from memo_ when the same inputs came before (#122). When
+    /// it fails, `waves` holds the schedules draw_wave.comp may draw the
+    /// prim in (self_order_walk, #124).
     bool self_order_ok(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
-                       const Rasterizer::TriSetup& tr, std::vector<u32>* tab);
+                       const Rasterizer::TriSetup& tr, std::vector<u32>* tab, u8& waves, PageSet& reads);
     /// self_order_ok's two passes over the pixels.
     bool self_order_walk(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
-                         const Rasterizer::TriSetup& tr, std::vector<u32>* tab);
+                         const Rasterizer::TriSetup& tr, std::vector<u32>* tab, u8* waves, PageSet* reads);
 
     GsMemory& mem_;
     Rasterizer& raster_;
@@ -191,7 +199,7 @@ private:
     gpu::Buffer vram_, classes_, lut_, staging_, readback_;
     gpu::Buffer recs_;   ///< draw records (draw_rec.h), host-visible, refilled after each submit
     gpu::Buffer stats_;  ///< the draw kernels' counters (draw_rec.h ST_*), host-visible
-    gpu::Kernel upload_k_, copy_k_, draw_k_, clut_k_;
+    gpu::Kernel upload_k_, copy_k_, draw_k_, clut_k_, wave_k_;
     /// The GPU's CLUT (clut.comp's layout): the current one, then per slot
     /// the versions recorded draws read. Where the newest CLUT is: both
     /// sides, the mirror only (the GPU's is stale) or the GPU only.
@@ -237,6 +245,7 @@ private:
     PageSet batch_snap_;
     std::vector<u16> gcls_;  ///< by page, for pages in gpu_newer_: classes_of
     std::vector<u64> ord_;   ///< self_order_ok: by word, generation << 32 | first writer's order
+    std::vector<u32> ordl_;  ///< and the last writer's order (valid with ord_'s generation)
     u32 ord_gen_ = 0;
     std::vector<u32> snap_tab_;  ///< self_order_ok's first-writer table
     // self_order_ok's answers by every input it reads (#122): its result is
@@ -246,6 +255,8 @@ private:
     struct OrderMemo {
         std::vector<u64> key;  ///< empty: unused
         bool ok = false;
+        u8 waves = 0;          ///< when not ok: self_order_walk's schedules
+        PageSet reads;         ///< and the pages its texel taps read
         std::vector<u32> tab;  ///< the first-writer table (keys with a table)
     };
     static constexpr u32 kOrderMemo = 512;

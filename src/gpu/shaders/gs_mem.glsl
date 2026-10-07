@@ -5,8 +5,13 @@
 //
 // Bindings 0..2 are the same in every kernel that includes this file.
 
-layout(std430, set = 0, binding = 0) buffer Vram { uint vram[]; };
-layout(std430, set = 0, binding = 1) buffer Classes { uint page_class[]; };
+// GS_MEM_QUAL: `coherent` in a kernel whose invocations read each other's
+// stores across a barrier (draw_wave.comp); empty otherwise.
+#ifndef GS_MEM_QUAL
+#define GS_MEM_QUAL
+#endif
+layout(std430, set = 0, binding = 0) GS_MEM_QUAL buffer Vram { uint vram[]; };
+layout(std430, set = 0, binding = 1) GS_MEM_QUAL buffer Classes { uint page_class[]; };
 layout(std430, set = 0, binding = 2) readonly buffer Lut { uint lut[]; };
 
 const uint kWordMask = 0xFFFFFu;  // GsMemory::kWords - 1
