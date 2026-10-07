@@ -4,8 +4,10 @@
 // ledger, regress and save states are unchanged by it.
 //
 // G2: host->local transfers and local->local copies run on the GPU; CRTC
-// captures run on the CPU through the reference code (Crtc) over the
-// machine's GsMemory, which stays the mirror the rest of the emulator reads
+// captures run on the GPU too (capture.comp over Crtc::layout, read back up
+// to kCaptureLag frames later, #123; on the CPU through the reference code
+// only when the frame is too large for a slot's region). The
+// machine's GsMemory stays the mirror the rest of the emulator reads
 // (downloads, save states, state_hash, the accessors). CLUT loads run where
 // their source is current (clut_load): on the CPU mirror when the mirror
 // holds the source and the CLUT, else on the GPU (clut.comp), whose CLUT
@@ -82,7 +84,7 @@ public:
     void sync(u8 wait_tag = phase::GsWaitSync) override;
     bool take_capture(Frame& out, u64& index) override;
     u64 captures_in_flight() const override { return caps_.size(); }
-    void wait_capture() override {}
+    void wait_capture() override;
 
     const std::string& device_name() const { return vk_->device_name(); }
 
@@ -109,12 +111,13 @@ public:
         u64 submit_why[9]{};
         u64 pages_up = 0, pages_down = 0;
         u64 gpu_cluts = 0, cpu_cluts = 0;  ///< CLUT loads by where they ran
+        u64 gpu_captures = 0, cpu_captures = 0;  ///< captures by where they ran
         u64 clut_ups = 0, clut_downs = 0, clut_vers = 0;  ///< CLUT moves, and versions copied for draws
     };
     const Diag& diag() const { return diag_; }
     /// G5 diagnostics: GPU time by kind (bench --gs-stats); false if the
     /// device has no timestamps.
-    enum GpuTimer : u32 { TDraw, TSnap, TUpload, TImage, TCopy, TDownload, TClut, TCount };
+    enum GpuTimer : u32 { TDraw, TSnap, TUpload, TImage, TCopy, TDownload, TClut, TCapture, TCount };
     bool enable_timers() { return vk_->enable_timers(); }
     double gpu_ns(GpuTimer t) const { return vk_->gpu_ns(t); }
 
@@ -259,11 +262,22 @@ private:
     GsMemory::Trx img_before_, img_after_;
     u64 img_off_ = 0, img_len_ = 0;
     PageSet img_dst_;
+    // Captures in issue order. A GPU one (#123) is drawn into its slot's
+    // region of cap_ and read back once that slot's submission is done:
+    // when take_capture finds it done, wait_capture waits for it, or at the
+    // latest before the slot is recorded again (reset_slot).
     struct Capture {
         Frame frame;
         u64 index = 0;
+        bool pending = false;  ///< on the GPU, frame not read back yet
+        u32 slot = 0;
     };
     std::deque<Capture> caps_;
+    gpu::Kernel cap_k_;
+    gpu::Buffer cap_;  ///< per slot kCapWords: the layout tables, then the frame
+    CrtcLayout cap_layout_;
+    /// Reads back the GPU captures of slot `s`, which must be done.
+    void retire_slot_captures(u32 s);
     Diag diag_;
 };
 

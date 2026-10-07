@@ -147,8 +147,11 @@ public:
     /// type (the BAR window, or all of VRAM with Resizable BAR), for data
     /// the CPU writes and kernels read per pixel - host-visible memory is
     /// otherwise system RAM, every load a PCIe round trip (#120).
+    /// `cached` (with `host`, not `local`): host-cached memory when the
+    /// device has it, for data the GPU writes and the CPU reads back
+    /// (uncached reads are slow, #123).
     bool create_buffer(u64 size, VkBufferUsageFlags usage, bool host, Buffer& out, std::string* err,
-                       bool local = false);
+                       bool local = false, bool cached = false);
     void destroy(Buffer& b);
 
     /// A kernel from SPIR-V words (entry point "main").
@@ -172,6 +175,10 @@ public:
     bool submit(std::string* err);
     bool wait_all(std::string* err);
     bool submit_wait(std::string* err);
+    /// Slot s's last submission: whether it is done, without blocking
+    /// (#123), and waiting for it.
+    bool slot_done(u32 s, std::string* err);
+    bool wait_slot(u32 s, std::string* err);
 
     /// G5 diagnostics: GPU time by tag. With timers on, mark(tag) records a
     /// timestamp once everything recorded before it is done, and the time
@@ -207,7 +214,6 @@ private:
     VkFence fence_[kSlots]{};
     bool pending_[kSlots]{};  ///< submitted, not yet waited for
     u32 cur_ = 0;
-    bool wait_slot(u32 s, std::string* err);
     // Timers (enable_timers).
     bool timers_ = false;
     double ts_ns_ = 1.0;  ///< nanoseconds per timestamp tick

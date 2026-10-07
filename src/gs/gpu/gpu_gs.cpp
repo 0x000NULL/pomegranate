@@ -11,6 +11,7 @@
 #include "gpu/shaders/draw_rec.h"
 #include "gs/gs_raster_state.h"
 #include "gs/gs_swizzle_tables.h"
+#include "shaders/capture.spv.h"
 #include "shaders/clut.spv.h"
 #include "shaders/copy.spv.h"
 #include "shaders/draw.spv.h"
@@ -35,6 +36,9 @@ constexpr u32 kSubmitPrims = 256;
 constexpr u32 kTiles = 256 * 256;    ///< 8x8 tiles over the 2048 x 2048 address space
 constexpr u32 kSnapNoWriter = 0x0FFFFFFFu;  ///< DR_SNAP_TAB: no pixel of the prim writes the page
 constexpr u32 kClutWords = 768;  ///< a CLUT in cluts_ (clut.comp's layout)
+/// A slot's capture region (capture.comp's layout): 1M words holds a
+/// 1024 x 1000 frame and its tables; a larger one is captured on the CPU.
+constexpr u32 kCapWords = 1u << 20;
 /// CLUT versions per submit (per slot): at most one per GPU prim.
 constexpr u32 kMaxCluts = 2 * kSubmitPrims;
 constexpr u64 kClutDown = GsMemory::kBytes + kGsPages * 4u;  ///< the CLUT's bytes in readback_
@@ -61,6 +65,12 @@ struct ClutPush {
     u32 csm2, t8, c16, base, x0, y0;
 };
 static_assert(sizeof(ClutPush) <= 128);
+
+struct CapturePush {
+    GSwz s0, s1;
+    u32 psm0, psm1, dbx0, dby0, dbx1, dby1, width, height, bg, flags, alp, at;
+};
+static_assert(sizeof(CapturePush) <= 128);
 
 struct DrawPush {
     u32 tiles;  ///< the batch's first tile header in bins
@@ -122,14 +132,19 @@ bool GpuGs::init(std::string* err) {
         !vk_->create_buffer(lut.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, lut_, err, true) ||
         !vk_->create_buffer(kStagingBytes * kSlots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                             true, staging_, err) ||
-        !vk_->create_buffer(kClutDown + kClutWords * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, readback_, err) ||
+        !vk_->create_buffer(kClutDown + kClutWords * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, readback_, err, false,
+                            true) ||
         !vk_->create_buffer(u64{kClutWords} * (1u + kMaxCluts * kSlots) * 4u, dev, false, cluts_, err))
         return false;
     std::memcpy(lut_.map, lut.data(), lut.size() * 4u);
     if (!vk_->create_kernel(std::span<const u32>(upload_spv, sizeof upload_spv / 4), 4, sizeof(UploadPush), upload_k_,
                             err) ||
         !vk_->create_kernel(std::span<const u32>(copy_spv, sizeof copy_spv / 4), 3, sizeof(CopyPush), copy_k_, err) ||
-        !vk_->create_kernel(std::span<const u32>(clut_spv, sizeof clut_spv / 4), 4, sizeof(ClutPush), clut_k_, err))
+        !vk_->create_kernel(std::span<const u32>(clut_spv, sizeof clut_spv / 4), 4, sizeof(ClutPush), clut_k_, err) ||
+        !vk_->create_buffer(u64{kCapWords} * kSlots * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, cap_, err, false,
+                            true) ||
+        !vk_->create_kernel(std::span<const u32>(capture_spv, sizeof capture_spv / 4), 4, sizeof(CapturePush),
+                            cap_k_, err))
         return false;
     const gpu::Buffer* ub[4] = {&vram_, &classes_, &lut_, &staging_};
     vk_->bind(upload_k_, ub);
@@ -137,6 +152,8 @@ bool GpuGs::init(std::string* err) {
     vk_->bind(copy_k_, cb);
     const gpu::Buffer* kb[4] = {&vram_, &classes_, &lut_, &cluts_};
     vk_->bind(clut_k_, kb);
+    const gpu::Buffer* pb[4] = {&vram_, &classes_, &lut_, &cap_};
+    vk_->bind(cap_k_, pb);
     // G3: draws need 64-bit shader integers; without them every draw runs
     // on the CPU.
     if (vk_->int64()) {
@@ -168,8 +185,10 @@ GpuGs::~GpuGs() {
     vk_->destroy(upload_k_);
     vk_->destroy(copy_k_);
     vk_->destroy(clut_k_);
+    vk_->destroy(cap_k_);
     if (draw_k_.valid()) vk_->destroy(draw_k_);
-    for (gpu::Buffer* b : {&vram_, &classes_, &lut_, &staging_, &readback_, &recs_, &stats_, &bins_, &snap_, &cluts_})
+    for (gpu::Buffer* b :
+         {&vram_, &classes_, &lut_, &staging_, &readback_, &recs_, &stats_, &bins_, &snap_, &cluts_, &cap_})
         if (b->valid()) vk_->destroy(*b);
 }
 
@@ -224,6 +243,7 @@ void GpuGs::flush() {
 
 void GpuGs::reset_slot() {
     const u32 s = vk_->slot();
+    retire_slot_captures(s);  // done: submit() waited for the slot
     staged_ = kStagingBytes * s;
     recs_used_ = kMaxRecs * s;
     bins_used_ = kBinWords * s;
@@ -1160,12 +1180,80 @@ void GpuGs::capture(const GsPriv& priv, bool odd_field, u64 index) {
     const phase::Scope ph(phase::GpuCapture);
     PageSet shown;
     capture_pages(priv, shown);
-    cause_ = 4;
-    to_cpu(shown);
     Capture c;
-    crtc_.readback(priv, mem_, odd_field, c.frame);
     c.index = index;
+    CrtcLayout& l = cap_layout_;
+    Crtc::layout(priv, odd_field, l);
+    const u64 tables = 2u * (u64{l.width} + l.height), words = tables + u64{l.width} * l.height;
+    if (words > kCapWords) {
+        // Too large for a slot's region: the reference code on the mirror.
+        cause_ = 4;
+        to_cpu(shown);
+        crtc_.readback(priv, mem_, odd_field, c.frame);
+        caps_.push_back(std::move(c));
+        ++diag_.cpu_captures;
+        return;
+    }
+    // #123: on the GPU, after everything recorded before it (the open
+    // transfer and batch: submit() below would record them after it) and
+    // over the mirror's newer pages.
+    flush_image();
+    flush_draws();
+    to_gpu(shown);
+    record();
+    const u32 s = vk_->slot();
+    u32* w = static_cast<u32*>(cap_.map) + u64{kCapWords} * s;
+    for (unsigned i = 0; i < 2; ++i) {
+        std::memcpy(w + i * l.width, l.col[i].data(), l.width * 4u);
+        std::memcpy(w + 2u * l.width + i * l.height, l.row[i].data(), l.height * 4u);
+    }
+    CapturePush push{};
+    push.s0 = gswz(l.c[0].sw, lut_off_);
+    push.s1 = gswz(l.c[1].sw, lut_off_);
+    push.psm0 = l.c[0].psm;
+    push.psm1 = l.c[1].psm;
+    push.dbx0 = l.c[0].dbx;
+    push.dby0 = l.c[0].dby;
+    push.dbx1 = l.c[1].dbx;
+    push.dby1 = l.c[1].dby;
+    push.width = l.width;
+    push.height = l.height;
+    push.bg = l.bg;
+    push.flags = (l.slbg ? 1u : 0u) | (l.mmod ? 2u : 0u);
+    push.alp = l.alp;
+    push.at = kCapWords * s;
+    vk_->dispatch(cap_k_, bytes_of(push), (l.width + 7u) / 8u, (l.height + 7u) / 8u);
+    vk_->barrier_all();
+    vk_->mark(TCapture);
+    c.pending = true;
+    c.slot = s;
+    c.frame.width = l.width;
+    c.frame.height = l.height;
     caps_.push_back(std::move(c));
+    ++diag_.gpu_captures;
+    cause_ = 4;
+    submit();  // queued, not waited for
+}
+
+void GpuGs::retire_slot_captures(u32 s) {
+    for (Capture& c : caps_) {
+        if (!c.pending || c.slot != s) continue;
+        const u32* w = static_cast<const u32*>(cap_.map) + u64{kCapWords} * s +
+                       2u * (u64{c.frame.width} + c.frame.height);
+        c.frame.rgba.assign(w, w + u64{c.frame.width} * c.frame.height);
+        c.pending = false;
+    }
+}
+
+void GpuGs::wait_capture() {
+    if (caps_.empty() || !caps_.front().pending) return;
+    std::string err;
+    const phase::Scope ph(phase::GpuWait);
+    if (!vk_->wait_slot(caps_.front().slot, &err)) {
+        std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
+        std::abort();
+    }
+    retire_slot_captures(caps_.front().slot);
 }
 
 void GpuGs::sync(u8) {
@@ -1179,8 +1267,20 @@ void GpuGs::sync(u8) {
 
 bool GpuGs::take_capture(Frame& out, u64& index) {
     if (caps_.empty()) return false;
-    out = std::move(caps_.front().frame);
-    index = caps_.front().index;
+    Capture& c = caps_.front();
+    if (c.pending) {
+        std::string err;
+        if (!vk_->slot_done(c.slot, &err)) {
+            if (!err.empty()) {
+                std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
+                std::abort();
+            }
+            return false;
+        }
+        retire_slot_captures(c.slot);
+    }
+    out = std::move(c.frame);
+    index = c.index;
     caps_.pop_front();
     return true;
 }

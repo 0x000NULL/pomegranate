@@ -1,0 +1,76 @@
+// A CRTC capture on the GPU (M12, DECISIONS #123): Crtc::readback's pixel
+// loop over a CrtcLayout (gs/gs_crtc.h) that GpuGs (gs/gpu/gpu_gs.cpp)
+// computed on the CPU from the privileged registers. Every rule (format
+// expansion, the merge, the forced alpha) is gs_crtc.cpp's, integer for
+// integer.
+//
+// Binding 3 is the capture buffer; from word `at`: each circuit's source
+// column per output column (width words, circuit 1 then 2), its source
+// row per output line (height words, circuit 1 then 2; kOff where the
+// circuit does not cover), then the frame, width x height RGBA words.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "gs_mem.glsl"
+
+layout(std430, set = 0, binding = 3) buffer Cap { uint cap[]; };
+
+layout(push_constant) uniform Push {
+    Swz s0, s1;              // circuit 1, circuit 2 (all zero when invalid: reads 0)
+    uint psm0, psm1;
+    uint dbx0, dby0, dbx1, dby1;
+    uint width, height;
+    uint bg;                 // BGCOLOR, RGB
+    uint flags;              // 1: SLBG, 2: MMOD
+    uint alp;
+    uint at;
+} pc;
+
+const uint kOff = 0xFFFFFFFFu;
+
+uint read_swz(Swz s, uint x, uint y) { return swz_get(s, swz_at(s, x, y)); }
+
+// gs_crtc.cpp fetch: R | G << 8 | B << 16 | A << 24, A on the 0x80 = 1.0 scale.
+uint fetch(uint psm, Swz s, uint x, uint y) {
+    if (psm == 0x00u) return read_swz(s, x, y);                             // CT32
+    if (psm == 0x01u) return (read_swz(s, x, y) & 0xFFFFFFu) | 0x80000000u;  // CT24
+    if (psm == 0x02u || psm == 0x0Au) {                                     // CT16, CT16S
+        const uint v = read_swz(s, x, y);
+        const uint r = (v & 0x1Fu) << 3, g = ((v >> 5) & 0x1Fu) << 3, b = ((v >> 10) & 0x1Fu) << 3;
+        const uint a = (v & 0x8000u) != 0u ? 0x80u : 0u;
+        return r | (g << 8) | (b << 16) | (a << 24);
+    }
+    return 0u;
+}
+
+uint blend(uint top, uint under, uint a) {
+    uint o = 0u;
+    for (uint s = 0u; s < 24u; s += 8u) {
+        const uint c1 = (top >> s) & 0xFFu, c2 = (under >> s) & 0xFFu;
+        o |= ((c1 * a + c2 * (255u - a) + 127u) / 255u) << s;
+    }
+    return o;
+}
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height) return;
+    const uint col0 = cap[pc.at + x], col1 = cap[pc.at + pc.width + x];
+    const uint row0 = cap[pc.at + 2u * pc.width + y], row1 = cap[pc.at + 2u * pc.width + pc.height + y];
+    const bool in1 = row0 != kOff && col0 != kOff;
+    const bool in2 = row1 != kOff && col1 != kOff;
+    uint under = pc.bg;
+    if (in2) under = fetch(pc.psm1, pc.s1, pc.dbx1 + col1, pc.dby1 + row1);
+    uint pix = under;
+    if (in1) {
+        const uint top = fetch(pc.psm0, pc.s0, pc.dbx0 + col0, pc.dby0 + row0);
+        if ((pc.flags & 1u) != 0u) under = pc.bg;
+        uint a = pc.alp;
+        if ((pc.flags & 2u) == 0u) {
+            const uint pa = top >> 24;
+            a = pa >= 0x80u ? 255u : pa * 2u;
+        }
+        pix = blend(top, under, a);
+    }
+    cap[pc.at + 2u * (pc.width + pc.height) + y * pc.width + x] = (pix & 0xFFFFFFu) | 0xFF000000u;
+}

@@ -799,3 +799,84 @@ TEST_CASE("GPU GS: CLUT loads on the GPU and the CPU match the synchronous GS") 
         g_counters.clear();
     }
 }
+
+// M12 (#123): CRTC captures on the GPU (capture.comp over Crtc::layout)
+// are Crtc::readback's frames. Random display registers - one or both
+// circuits, every merge (MMOD, SLBG, ALP), FIELD / FRAME interlace with
+// both fields, magnification, the display formats and invalid ones, now
+// and then a frame too large for a slot (the CPU path) - between random
+// prims and transfers, so the open batch and pages newer on either side
+// come before a capture. Captures are collected as Machine does (at most
+// two in flight), then all of them after a sync, in order.
+TEST_CASE("GPU GS: captures on the GPU are the reference readback") {
+    namespace R = ::ps2::ee::gs;
+    static constexpr u32 kDispPsm[] = {psm::CT32, psm::CT32, psm::CT24, psm::CT16, psm::CT16S, psm::T8, 0x1Fu};
+    for (u64 seed = 1; seed <= 3; ++seed) {
+        Rng r{seed * 0x9E3779B97F4A7C15ull};
+        Rig g({0u, kGpu});
+        g.fill(r);
+        random_globals(r, g);
+        random_context(r, g, 0, true);
+        GsBackend& be = *g.v[1]->be;
+        std::vector<Frame> want;
+        std::vector<Frame> got;
+        auto collect = [&](bool all) {
+            Frame f;
+            u64 index = 0;
+            for (;;) {
+                while (be.take_capture(f, index)) {
+                    CHECK(index == got.size());
+                    got.push_back(std::move(f));
+                }
+                if (be.captures_in_flight() <= (all ? 0u : 2u)) return;
+                be.wait_capture();
+            }
+        };
+        for (u64 n = 0; n < 120; ++n) {
+            for (unsigned k = r.below(6); k > 0; --k) {
+                if (r.chance(70)) random_prim(r, g);
+                else random_transfer(r, g, true);
+            }
+            GsPriv p;
+            p.pmode = (r.chance(85) ? R::pmode::EN1 : 0u) | (r.chance(50) ? R::pmode::EN2 : 0u) |
+                      (r.chance(50) ? R::pmode::MMOD : 0u) | (r.chance(30) ? R::pmode::SLBG : 0u) |
+                      (u64{r.below(256)} << R::pmode::ALP_SHIFT);
+            p.smode2 = r.below(4);  // INT, FFMD
+            p.bgcolor = r.next() & 0xFFFFFFu;
+            const bool huge = r.chance(5);
+            for (unsigned c = 0; c < 2; ++c) {
+                const u32 magh = r.chance(50) ? 3u : r.below(16), magv = r.below(2);
+                const u32 dw = huge ? 4095u : (r.chance(70) ? 640u * (magh + 1u) - 1u : r.below(1500));
+                const u32 dh = huge ? 2047u : (r.chance(70) ? 447u : r.below(600));
+                p.dispfb[c] = u64{r.below(64)} | (u64{r.chance(70) ? 10u : r.below(64)} << R::dispfb::FBW_SHIFT) |
+                              (u64{r.pick(kDispPsm)} << R::dispfb::PSM_SHIFT) |
+                              (u64{r.chance(70) ? 0u : r.below(2048)} << R::dispfb::DBX_SHIFT) |
+                              (u64{r.chance(70) ? 0u : r.below(2048)} << R::dispfb::DBY_SHIFT);
+                p.display[c] = u64{r.below(700)} | (u64{r.below(60)} << R::display::DY_SHIFT) |
+                               (u64{magh} << R::display::MAGH_SHIFT) | (u64{magv} << R::display::MAGV_SHIFT) |
+                               (u64{dw} << R::display::DW_SHIFT) | (u64{dh} << R::display::DH_SHIFT);
+            }
+            const bool odd = r.chance(50);
+            Frame f;
+            Crtc{}.readback(p, g.v[0]->mem, odd, f);
+            want.push_back(std::move(f));
+            be.capture(p, odd, n);
+            collect(false);
+        }
+        be.sync();
+        collect(true);
+        REQUIRE(got.size() == want.size());
+        for (size_t i = 0; i < want.size(); ++i) {
+            INFO("seed " << seed << " capture " << i);
+            CHECK(got[i].width == want[i].width);
+            CHECK(got[i].height == want[i].height);
+            CHECK(got[i].rgba == want[i].rgba);
+        }
+        CHECK(g.same("captures"));
+        const GpuGs& gpu = static_cast<const GpuGs&>(be);
+        MESSAGE("seed " << seed << ": captures gpu " << gpu.diag().gpu_captures << " cpu "
+                        << gpu.diag().cpu_captures);
+        CHECK(gpu.diag().gpu_captures > 90);
+        g_counters.clear();
+    }
+}

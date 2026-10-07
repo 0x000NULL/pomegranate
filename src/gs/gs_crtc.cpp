@@ -104,8 +104,8 @@ Circuit decode(u64 dispfb, u64 display) {
 }
 
 /// One source pixel as R | G << 8 | B << 16 | A << 24 (A on the 0x80 = 1.0
-/// scale).
-u32 fetch(const GsMemory& mem, const Circuit& c, u32 px, u32 py) {
+/// scale). gpu/shaders/capture.comp is the same function.
+u32 fetch(const GsMemory& mem, const CrtcLayout::Circuit& c, u32 px, u32 py) {
     const u32 x = c.dbx + px, y = c.dby + py;
     switch (c.psm) {
         case psm::CT32: return mem.read(c.sw, x, y);
@@ -143,16 +143,25 @@ bool Frame::nonblack() const {
     return false;
 }
 
-void Crtc::readback(const GsPriv& priv, const GsMemory& mem, bool odd_field, Frame& out) const {
-    const u32 bg = static_cast<u32>(priv.bgcolor & 0xFFFFFFu);
+void Crtc::layout(const GsPriv& priv, bool odd_field, CrtcLayout& out) {
+    constexpr u32 kOff = CrtcLayout::kOff;
+    out.bg = static_cast<u32>(priv.bgcolor & 0xFFFFFFu);
+    out.slbg = (priv.pmode & R::pmode::SLBG) != 0;
+    out.mmod = (priv.pmode & R::pmode::MMOD) != 0;
+    out.alp = static_cast<u32>((priv.pmode & R::pmode::ALP_MASK) >> R::pmode::ALP_SHIFT);
     Circuit c[2];
     if (priv.pmode & R::pmode::EN1) c[0] = decode(priv.dispfb[0], priv.display[0]);
     if (priv.pmode & R::pmode::EN2) c[1] = decode(priv.dispfb[1], priv.display[1]);
+    for (unsigned i = 0; i < 2; ++i) out.c[i] = CrtcLayout::Circuit{c[i].on, c[i].psm, c[i].dbx, c[i].dby, c[i].sw};
 
     if (!c[0].on && !c[1].on) {
+        // No circuit: a 1x1 frame of BGCOLOR (every table entry off).
         out.width = 1;
         out.height = 1;
-        out.rgba.assign(1, bg | 0xFF000000u);
+        for (unsigned i = 0; i < 2; ++i) {
+            out.col[i].assign(1, kOff);
+            out.row[i].assign(1, kOff);
+        }
         return;
     }
 
@@ -171,39 +180,28 @@ void Crtc::readback(const GsPriv& priv, const GsMemory& mem, bool odd_field, Fra
     u32 height = (y1 - y0 + vstep - 1) / vstep;
     if (width > kMaxDim) width = kMaxDim;
     if (height > kMaxDim) height = kMaxDim;
+    out.width = width;
+    out.height = height;
 
     const bool field_mode = (priv.smode2 & R::smode2::INT) && !(priv.smode2 & R::smode2::FFMD);
     const bool frame_il = (priv.smode2 & R::smode2::INT) && (priv.smode2 & R::smode2::FFMD);
     const u32 odd = odd_field ? 1u : 0u;
-    const bool slbg = (priv.pmode & R::pmode::SLBG) != 0;
-    const bool mmod = (priv.pmode & R::pmode::MMOD) != 0;
-    const u32 alp = static_cast<u32>((priv.pmode & R::pmode::ALP_MASK) >> R::pmode::ALP_SHIFT);
-
-    out.width = width;
-    out.height = height;
-    out.rgba.assign(static_cast<size_t>(width) * height, 0);
 
     // Per output column and circuit: the source column, or kOff where the
-    // circuit does not cover that VCK (the same for every line).
-    constexpr u32 kOff = 0xFFFFFFFFu;
-    std::vector<u32> col[2];
+    // circuit does not cover that VCK (the same for every line); per
+    // output line and circuit: the source row, or kOff.
     for (unsigned i = 0; i < 2; ++i) {
-        col[i].assign(width, kOff);
-        if (!c[i].on) continue;
+        const Circuit& k = c[i];
+        out.col[i].assign(width, kOff);
+        out.row[i].assign(height, kOff);
+        if (!k.on) continue;
         for (u32 x = 0; x < width; ++x) {
             const u32 vck = x0 + x * hstep;
-            if (vck >= c[i].dx && vck < c[i].x_end) col[i][x] = (vck - c[i].dx) / c[i].hmag;
+            if (vck >= k.dx && vck < k.x_end) out.col[i][x] = (vck - k.dx) / k.hmag;
         }
-    }
-
-    for (u32 y = 0; y < height; ++y) {
-        const u32 line = y0 + y * vstep;
-        // Per circuit: source row for this output line, or none.
-        bool row_on[2] = {false, false};
-        u32 row[2] = {0, 0};
-        for (unsigned i = 0; i < 2; ++i) {
-            const Circuit& k = c[i];
-            if (!k.on || line < k.dy || line >= k.y_end) continue;
+        for (u32 y = 0; y < height; ++y) {
+            const u32 line = y0 + y * vstep;
+            if (line < k.dy || line >= k.y_end) continue;
             u32 r = (line - k.dy) / k.vmag;
             if (field_mode) {
                 r = (r & ~1u) | odd;
@@ -211,21 +209,32 @@ void Crtc::readback(const GsPriv& priv, const GsMemory& mem, bool odd_field, Fra
             } else if (frame_il) {
                 r >>= 1;
             }
-            row_on[i] = true;
-            row[i] = r;
+            out.row[i][y] = r;
         }
-        u32* dst = &out.rgba[static_cast<size_t>(y) * width];
-        for (u32 x = 0; x < width; ++x) {
-            const bool in1 = row_on[0] && col[0][x] != kOff;
-            const bool in2 = row_on[1] && col[1][x] != kOff;
-            u32 under = bg;
-            if (in2) under = fetch(mem, c[1], col[1][x], row[1]);
+    }
+}
+
+void Crtc::readback(const GsPriv& priv, const GsMemory& mem, bool odd_field, Frame& out) const {
+    constexpr u32 kOff = CrtcLayout::kOff;
+    CrtcLayout& l = layout_;
+    layout(priv, odd_field, l);
+    out.width = l.width;
+    out.height = l.height;
+    out.rgba.assign(static_cast<size_t>(l.width) * l.height, 0);
+    for (u32 y = 0; y < l.height; ++y) {
+        const u32 row0 = l.row[0][y], row1 = l.row[1][y];
+        u32* dst = &out.rgba[static_cast<size_t>(y) * l.width];
+        for (u32 x = 0; x < l.width; ++x) {
+            const bool in1 = row0 != kOff && l.col[0][x] != kOff;
+            const bool in2 = row1 != kOff && l.col[1][x] != kOff;
+            u32 under = l.bg;
+            if (in2) under = fetch(mem, l.c[1], l.col[1][x], row1);
             u32 pix = under;
             if (in1) {
-                const u32 top = fetch(mem, c[0], col[0][x], row[0]);
-                if (slbg) under = bg;
-                u32 a = alp;
-                if (!mmod) {
+                const u32 top = fetch(mem, l.c[0], l.col[0][x], row0);
+                if (l.slbg) under = l.bg;
+                u32 a = l.alp;
+                if (!l.mmod) {
                     const u32 pa = top >> 24;
                     a = pa >= 0x80u ? 255u : pa * 2u;
                 }

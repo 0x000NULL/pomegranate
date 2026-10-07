@@ -19,11 +19,10 @@
 #include <vector>
 
 #include "common/types.h"
+#include "gs/gs_mem.h"
 #include "gs/gs_state.h"
 
 namespace ps2::gs {
-
-class GsMemory;
 
 /// RGBA8 image, row-major, pixel = R | G << 8 | B << 16 | A << 24.
 struct Frame {
@@ -35,10 +34,34 @@ struct Frame {
     bool nonblack() const;
 };
 
+/// M12 (#123): what readback computes from the registers alone, before it
+/// reads GS memory - the frame size, the merge, each circuit's source, and
+/// per output column / line each circuit's source column / row (kOff where
+/// it does not cover). Output pixel (x, y) is then a function of these and
+/// two fetches; the GPU GS draws a capture from it (capture.comp).
+struct CrtcLayout {
+    static constexpr u32 kOff = 0xFFFFFFFFu;
+    struct Circuit {
+        bool on = false;
+        u32 psm = 0, dbx = 0, dby = 0;
+        GsMemory::Swz sw;
+    };
+    u32 width = 1, height = 1;
+    u32 bg = 0;  ///< BGCOLOR, RGB
+    bool slbg = false, mmod = false;
+    u32 alp = 0;
+    Circuit c[2];
+    std::vector<u32> col[2], row[2];
+};
+
 class Crtc {
 public:
     /// `odd_field` selects the field in interlaced FIELD mode.
     void readback(const GsPriv& priv, const GsMemory& mem, bool odd_field, Frame& out) const;
+    static void layout(const GsPriv& priv, bool odd_field, CrtcLayout& out);
+
+private:
+    mutable CrtcLayout layout_;  ///< readback's scratch (derived, never saved)
 };
 
 /// PNG encoding of a frame (stb_image_write into memory; no file I/O in the

@@ -268,7 +268,7 @@ int Context::memory_type(u32 type_bits, VkMemoryPropertyFlags want) const {
 }
 
 bool Context::create_buffer(u64 size, VkBufferUsageFlags usage, bool host, Buffer& out, std::string* err,
-                            bool local) {
+                            bool local, bool cached) {
     out = Buffer{};
     VkBufferCreateInfo bci{};
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -296,6 +296,7 @@ bool Context::create_buffer(u64 size, VkBufferUsageFlags usage, bool host, Buffe
             type = -1;
         }
     }
+    if (type < 0 && host && cached) type = memory_type(req.memoryTypeBits, want | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     if (type < 0) type = memory_type(req.memoryTypeBits, want);
     if (type < 0 && !host) type = memory_type(req.memoryTypeBits, 0);
     if (type < 0) {
@@ -523,6 +524,14 @@ bool Context::wait_slot(u32 s, std::string* err) {
     pending_[s] = false;
     read_timers(s);
     return true;
+}
+
+bool Context::slot_done(u32 s, std::string* err) {
+    if (!pending_[s]) return true;
+    const VkResult r = fn_.GetFenceStatus(device_, fence_[s]);
+    if (r == VK_NOT_READY) return false;
+    if (r != VK_SUCCESS) return fail(err, "vkGetFenceStatus failed", r);
+    return wait_slot(s, err);  // done: collects its timers
 }
 
 bool Context::submit(std::string* err) {
