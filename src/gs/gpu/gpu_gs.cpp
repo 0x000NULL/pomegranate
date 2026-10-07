@@ -175,6 +175,19 @@ GpuGs::~GpuGs() {
 
 // --- recording ---------------------------------------------------------------------------
 
+void GpuGs::copy_pages(const PageSet& ps, const gpu::Buffer& src, const gpu::Buffer& dst) {
+    copy_regions_.clear();
+    ps.each([&](u32 p) {
+        if (!copy_regions_.empty() && copy_regions_.back().srcOffset + copy_regions_.back().size == u64{p} * kPageBytes)
+            copy_regions_.back().size += kPageBytes;
+        else
+            copy_regions_.push_back({u64{p} * kPageBytes, u64{p} * kPageBytes, kPageBytes});
+    });
+    if (!copy_regions_.empty())
+        vk_->fn().CmdCopyBuffer(vk_->cmd(), src.buf, dst.buf, static_cast<u32>(copy_regions_.size()),
+                                copy_regions_.data());
+}
+
 void GpuGs::record() {
     if (recording_) return;
     vk_->begin();
@@ -186,7 +199,7 @@ void GpuGs::submit() {
     flush_draws();
     if (recording_) {
         std::string err;
-        const phase::Scope ph(phase::GpuWait);  // waits only for the slot two submits back
+        const phase::Scope ph(phase::GpuWaitRing);  // waits only for the slot two submits back
         if (!vk_->submit(&err)) {
             std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
             std::abort();  // the GS's memory is gone: nothing can continue exactly
@@ -221,32 +234,75 @@ void GpuGs::reset_slot() {
 
 void GpuGs::flush_draws() {
     if (batch_.empty()) return;
-    const phase::Scope ph(phase::GpuRecord);
+    const phase::Scope ph(phase::GpuBin);
     // Counting sort by tile, kick order kept within each tile; triangles
-    // skip the tiles of their box they cannot cover (TriCull).
-    auto hit = [&](const BatchPrim& b, u32 tx, u32 ty) {
+    // skip the tiles of their box they cannot cover (TriCull): tile (tx,
+    // ty) when every edge's best corner of it, clipped to the box, passes.
+    // In one tile row that corner's x is monotone in tx (min(x1, 8 tx + 7)
+    // for a > 0, max(x0, 8 tx) for a < 0), so each edge passes on a prefix
+    // or suffix of the row and all three on one run of tiles, found by a
+    // binary search per edge (#122): the tiles tested before, exactly.
+    auto run = [&](const BatchPrim& b, u32 ty, u32& lo, u32& hi) {
+        lo = b.tx0;
+        hi = b.tx1;
         if (b.tri < 0) return true;
         const TriCull& t = batch_tri_[static_cast<u32>(b.tri)];
-        const s64 x0 = std::max<s64>(t.x0, s64{tx} * 8), x1 = std::min<s64>(t.x1, s64{tx} * 8 + 7);
         const s64 y0 = std::max<s64>(t.y0, s64{ty} * 8), y1 = std::min<s64>(t.y1, s64{ty} * 8 + 7);
         for (unsigned i = 0; i < 3; ++i) {
-            const s64 mx = t.a[i] * (t.a[i] > 0 ? x1 : x0) + t.b[i] * (t.b[i] > 0 ? y1 : y0) + t.c[i];
-            if (mx < t.bias[i]) return false;
+            const s64 a = t.a[i], ym = t.b[i] * (t.b[i] > 0 ? y1 : y0) + t.c[i];
+            auto ok = [&](u32 tx) {
+                const s64 x = a > 0 ? std::min<s64>(t.x1, s64{tx} * 8 + 7) : std::max<s64>(t.x0, s64{tx} * 8);
+                return a * x + ym >= t.bias[i];
+            };
+            if (a > 0) {  // passes from some tx on
+                if (!ok(hi)) return false;
+                u32 l = lo, h = hi;
+                while (l < h) {
+                    const u32 m = l + (h - l) / 2;
+                    if (ok(m)) h = m;
+                    else l = m + 1;
+                }
+                lo = l;
+            } else if (a < 0) {  // passes up to some tx
+                if (!ok(lo)) return false;
+                u32 l = lo, h = hi;
+                while (l < h) {
+                    const u32 m = l + (h - l + 1) / 2;
+                    if (ok(m)) l = m;
+                    else h = m - 1;
+                }
+                hi = l;
+            } else if (!ok(lo)) {
+                return false;
+            }
         }
         return true;
     };
     tile_list_.clear();
-    for (const BatchPrim& b : batch_)
-        for (u32 ty = b.ty0; ty <= b.ty1; ++ty)
-            for (u32 tx = b.tx0; tx <= b.tx1; ++tx)
-                if (hit(b, tx, ty) && tile_count_[ty * 256u + tx]++ == 0) tile_list_.push_back(ty * 256u + tx);
+    bin_hits_.clear();
+    for (const BatchPrim& b : batch_) {
+        diag_.bin_tested += static_cast<u64>(b.ty1 - b.ty0 + 1) * static_cast<u64>(b.tx1 - b.tx0 + 1);
+        for (u32 ty = b.ty0; ty <= b.ty1; ++ty) {
+            u32 lo, hi;
+            if (!run(b, ty, lo, hi)) continue;
+            for (u32 tx = lo; tx <= hi; ++tx) {
+                const u32 tile = ty * 256u + tx;
+                if (tile_count_[tile]++ == 0) tile_list_.push_back(tile);
+                bin_hits_.push_back(u64{tile} << 32 | b.base);
+            }
+        }
+    }
     const u32 ntiles = static_cast<u32>(tile_list_.size());
-    u32* bins = static_cast<u32*>(bins_.map);
     const u32 tiles_at = bins_used_, index_at = bins_used_ + 4u * ntiles;
+    // Built in host memory and copied once: bins_ is write-combined device
+    // memory (#120), where scattered word stores are slow.
+    bin_words_.resize(4u * ntiles + bin_hits_.size());
+    u32* const hw = bin_words_.data();
+    u32* const iw = hw + 4u * ntiles;
     u32 pos = 0, longest = 0;
     for (u32 i = 0; i < ntiles; ++i) {
         const u32 t = tile_list_[i];
-        u32* h = bins + tiles_at + 4u * i;
+        u32* h = hw + 4u * i;
         h[0] = t % 256u;
         h[1] = t / 256u;
         h[2] = pos;
@@ -255,21 +311,41 @@ void GpuGs::flush_draws() {
         tile_pos_[t] = pos;
         pos += tile_count_[t];
     }
-    for (const BatchPrim& b : batch_)
-        for (u32 ty = b.ty0; ty <= b.ty1; ++ty)
-            for (u32 tx = b.tx0; tx <= b.tx1; ++tx)
-                if (hit(b, tx, ty)) bins[index_at + tile_pos_[ty * 256u + tx]++] = b.base;
+    for (u64 e : bin_hits_) iw[tile_pos_[e >> 32]++] = static_cast<u32>(e);
     for (u32 t : tile_list_) tile_count_[t] = 0;
+#if defined(PS2EMU_CHECK)
+    {
+        // The runs bin exactly the tiles the per-tile test passes.
+        u32 n = 0;
+        for (const BatchPrim& b : batch_)
+            for (u32 ty = b.ty0; ty <= b.ty1; ++ty) {
+                u32 lo, hi;
+                const bool any = run(b, ty, lo, hi);
+                for (u32 tx = b.tx0; tx <= b.tx1; ++tx) {
+                    bool in = true;
+                    if (b.tri >= 0) {
+                        const TriCull& t = batch_tri_[static_cast<u32>(b.tri)];
+                        const s64 x0 = std::max<s64>(t.x0, s64{tx} * 8), x1 = std::min<s64>(t.x1, s64{tx} * 8 + 7);
+                        const s64 y0 = std::max<s64>(t.y0, s64{ty} * 8), y1 = std::min<s64>(t.y1, s64{ty} * 8 + 7);
+                        for (unsigned i = 0; i < 3; ++i)
+                            if (t.a[i] * (t.a[i] > 0 ? x1 : x0) + t.b[i] * (t.b[i] > 0 ? y1 : y0) + t.c[i] < t.bias[i])
+                                in = false;
+                    }
+                    PS2_ASSERT(in == (any && tx >= lo && tx <= hi));
+                    n += in;
+                }
+            }
+        PS2_ASSERT(n == pos);
+    }
+#endif
+    std::memcpy(static_cast<u32*>(bins_.map) + tiles_at, hw, bin_words_.size() * 4u);
     bins_used_ = index_at + pos;
     record();
     if (!batch_snap_.empty()) {
         // The snapshot: the pages self-sampling prims read, and every page
         // class, as the batch finds them (earlier batches are complete:
         // barrier_all after each).
-        batch_snap_.each([&](u32 p) {
-            const VkBufferCopy c{u64{p} * kPageBytes, u64{p} * kPageBytes, kPageBytes};
-            vk_->fn().CmdCopyBuffer(vk_->cmd(), vram_.buf, snap_.buf, 1, &c);
-        });
+        copy_pages(batch_snap_, vram_, snap_);
         const VkBufferCopy cls{0, GsMemory::kBytes, kGsPages * 4u};
         vk_->fn().CmdCopyBuffer(vk_->cmd(), classes_.buf, snap_.buf, 1, &cls);
         vk_->barrier_all();
@@ -371,10 +447,7 @@ void GpuGs::to_cpu(const PageSet& need, bool clut) {
         const VkBufferCopy c{0, kClutDown, GsMemory::kClutHalfwords * 4u};
         vk_->fn().CmdCopyBuffer(vk_->cmd(), cluts_.buf, readback_.buf, 1, &c);
     }
-    down.each([&](u32 p) {
-        const VkBufferCopy c{u64{p} * kPageBytes, u64{p} * kPageBytes, kPageBytes};
-        vk_->fn().CmdCopyBuffer(vk_->cmd(), vram_.buf, readback_.buf, 1, &c);
-    });
+    copy_pages(down, vram_, readback_);
     const VkBufferCopy cls{0, GsMemory::kBytes, kGsPages * 4u};
     vk_->fn().CmdCopyBuffer(vk_->cmd(), classes_.buf, readback_.buf, 1, &cls);
     vk_->barrier_all();
@@ -601,8 +674,9 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     }
     const u32 base = recs_used_++ * DR_WORDS;
     ++slot_prims_;
-    u32* r = static_cast<u32*>(recs_.map) + base;
-    std::memset(r, 0, DR_WORDS * 4u);
+    // Built here and copied once: recs_ is write-combined device memory
+    // (#120), where a memset and scattered field stores are slow (#122).
+    u32 r[DR_WORDS]{};
     auto put_swz = [&](u32 at, const GsMemory::Swz& s) {
         const GSwz g = gswz(s, lut_off_);
         std::memcpy(r + at, &g, sizeof g);
@@ -745,6 +819,7 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         r[DR_CLUT_MASK] = c16 ? 511u : 255u;
         r[DR_CLUT_C16] = c16;
     }
+    std::memcpy(static_cast<u32*>(recs_.map) + base, r, sizeof r);
 
     s32 tri = -1;
     if (p.type == prim_type::TRIANGLE) {
@@ -792,6 +867,58 @@ void GpuGs::newer_on_gpu(const PageSet& ps, u8 cls) {
 
 bool GpuGs::self_order_ok(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
                           const Rasterizer::TriSetup& tr, std::vector<u32>* tab) {
+    const phase::Scope ph(phase::GpuSelfOrder);
+    // The key: every value self_order_walk reads. A Swz is its table
+    // pointer and scalars (GsMemory::swz of psm, bp, bw), a Wrap its four
+    // terms; Z addressing only counts when the prim accesses Z.
+    std::vector<u64>& k = memo_key_;
+    k.clear();
+    auto swz = [&](const GsMemory::Swz& s) {
+        k.insert(k.end(), {static_cast<u64>(reinterpret_cast<uintptr_t>(s.lut)), s.pw_log, s.ph_log, s.ppr, s.base,
+                           s.mask, s.xshift, s.psm, s.cls});
+    };
+    auto wrap = [&](const detail::Wrap& w) {
+        k.insert(k.end(), {static_cast<u64>(w.andm), static_cast<u64>(w.orm), static_cast<u64>(w.lo),
+                           static_cast<u64>(w.hi)});
+    };
+    k.insert(k.end(), {u64{tri}, u64{zacc}, u64{tab != nullptr}, st.scanmsk, u64{st.fbits != 0},
+                       u64{st.zvalid && !st.zmsk}, u64{st.bilinear}});
+    swz(st.fsw);
+    if (zacc) swz(st.zsw);
+    swz(st.tsw);
+    wrap(st.wu);
+    wrap(st.wv);
+    auto add = [&](std::initializer_list<s64> v) {
+        for (s64 x : v) k.push_back(static_cast<u64>(x));
+    };
+    if (tri) {
+        add({tr.x0, tr.x1, tr.y0, tr.y1, tr.sign, tr.area});
+        for (unsigned i = 0; i < 3; ++i) add({tr.vx[i], tr.vy[i], tr.bias[i], tr.s[i], tr.t[i]});
+    } else {
+        add({sp.x0, sp.x1, sp.y0, sp.y1, sp.u0, sp.ax, sp.du, sp.den, sp.v0, sp.ay, sp.dv, sp.dy});
+    }
+    u64 h = 0xCBF29CE484222325ull;
+    for (u64 x : k) h = (h ^ x) * 0x100000001B3ull;
+    if (memo_.empty()) memo_.resize(kOrderMemo);
+    OrderMemo& m = memo_[(h ^ (h >> 32)) % kOrderMemo];
+    if (m.key == k) {
+        ++diag_.selfo_hits;
+#if defined(PS2EMU_CHECK)
+        std::vector<u32> t2;
+        PS2_ASSERT(self_order_walk(st, zacc, tri, sp, tr, tab ? &t2 : nullptr) == m.ok);
+        PS2_ASSERT(!tab || !m.ok || t2 == m.tab);
+#endif
+        if (tab && m.ok) *tab = m.tab;
+        return m.ok;
+    }
+    m.ok = self_order_walk(st, zacc, tri, sp, tr, tab);
+    m.key = k;
+    if (tab && m.ok) m.tab = *tab;
+    return m.ok;
+}
+
+bool GpuGs::self_order_walk(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
+                            const Rasterizer::TriSetup& tr, std::vector<u32>* tab) {
     // Two passes over the pixels in the CPU's order (rows top down, each
     // left to right; Drawer::sprite / triangle), numbered k = 1, 2, ...:
     // every frame and Z word gets the first k that may write it, then no
@@ -808,6 +935,7 @@ bool GpuGs::self_order_ok(const detail::State& st, bool zacc, bool tri, const Ra
     const u64 gen = u64{ord_gen_} << 32;
     const s64 x0 = tri ? tr.x0 : sp.x0, x1 = tri ? tr.x1 : sp.x1, y0 = tri ? tr.y0 : sp.y0, y1 = tri ? tr.y1 : sp.y1;
     const u64 w = static_cast<u64>(x1 - x0 + 1);
+    diag_.selfo_pixels += w * static_cast<u64>(y1 - y0 + 1);
     s64 wt[3]{};
     auto covered = [&](s64 x, s64 y) {
         if ((st.scanmsk == 2 && (y & 1) == 0) || (st.scanmsk == 3 && (y & 1) == 1)) return false;

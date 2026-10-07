@@ -30,6 +30,9 @@ enum : u8 {
     GpuCpu,     ///< ... drawing prims on the CPU mirror (the ones the kernel cannot)
     GpuClut,    ///< ... CLUT loads (on the CPU mirror)
     GpuCapture,  ///< ... captures (on the CPU mirror)
+    GpuBin,      ///< ... binning a batch's prims into tiles (flush_draws)
+    GpuSelfOrder,  ///< ... proving a self-sampling prim's pixel order (self_order_ok)
+    GpuWaitRing,  ///< ... a submit waiting for its ring slot (GpuWait is then a full wait: flush)
     Count
 };
 
@@ -37,7 +40,8 @@ inline constexpr const char* kNames[Count] = {"other",          "ee",          "
                                               "vu",             "spu2",        "events",        "gs_wait_ring",
                                               "gs_wait_bytes",  "gs_wait_sync", "gs_wait_cap",  "gs_wait_download",
                                               "gpu_wait",       "gpu_record",  "gpu_cpu",      "gpu_clut",
-                                              "gpu_capture"};
+                                              "gpu_capture",
+                                              "gpu_bin",        "gpu_selforder", "gpu_wait_ring"};
 
 inline std::atomic<u8> g_current{Other};
 

@@ -96,6 +96,9 @@ public:
         u64 tex_prims = 0, nocross_prims = 0;  ///< textured GPU prims, and those that skip the cross check
         u64 chain = 0;                        ///< per batch, the most prims one tile walks (summed)
         u64 snap_draws = 0;                   ///< GPU prims sampling their own pages from a snapshot
+        u64 selfo_pixels = 0;                 ///< pixels self_order_ok walked (each pass counted once)
+        u64 selfo_hits = 0;                   ///< self_order_ok calls answered from its memo
+        u64 bin_tested = 0;                   ///< tiles in the binned prims' boxes (flush_draws)
         u64 cpu_draw_why[4]{};  ///< CPU: kernel lacks the type, serial pixels, no shaderInt64, 64-bit range
         u64 serial_why[3]{};    ///< serial: frame/Z rows not one to one, frame meets Z, texture meets frame/Z
         u64 submits = 0;
@@ -157,6 +160,9 @@ private:
     void take_stats();
     /// Records the open batch of GPU prims as one dispatch over its tiles.
     void flush_draws();
+    /// Records one copy of the pages `ps` from `src` to the same offsets in
+    /// `dst` (runs of pages as one region; the command buffer is open).
+    void copy_pages(const PageSet& ps, const gpu::Buffer& src, const gpu::Buffer& dst);
     /// The layout classes page `p` may have (bit c: class c): exact unless
     /// a GPU draw may or may not have written the page since the mirror
     /// last held it.
@@ -168,8 +174,12 @@ private:
     /// a snapshot of them taken before it: no pixel reads a word an earlier
     /// pixel of the prim (in the CPU's order) writes. `tri` picks `tr`,
     /// else `sp`. With `tab`, also each page's first writer (DR_SNAP_TAB).
+    /// Answered from memo_ when the same inputs came before (#122).
     bool self_order_ok(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
                        const Rasterizer::TriSetup& tr, std::vector<u32>* tab);
+    /// self_order_ok's two passes over the pixels.
+    bool self_order_walk(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
+                         const Rasterizer::TriSetup& tr, std::vector<u32>* tab);
 
     GsMemory& mem_;
     Rasterizer& raster_;
@@ -214,6 +224,9 @@ private:
     gpu::Buffer bins_;            ///< tile lists (draw_rec.h's Bins), host-visible, refilled after each submit
     u32 bins_used_ = 0;           ///< the next free word (absolute, in the current slot's region)
     std::vector<u32> tile_count_, tile_pos_, tile_list_;  ///< binning scratch (256 x 256 tiles)
+    std::vector<u64> bin_hits_;   ///< binning: tile << 32 | record base, in kick order
+    std::vector<u32> bin_words_;  ///< binning: tile headers then index, before the copy to bins_
+    std::vector<VkBufferCopy> copy_regions_;  ///< copy_pages scratch
     // Prims sampling their own pages read texels and classes from snap_, a
     // copy of the batch's snapshot pages (and of every page class) taken
     // before the batch's dispatch.
@@ -223,6 +236,18 @@ private:
     std::vector<u64> ord_;   ///< self_order_ok: by word, generation << 32 | first writer's order
     u32 ord_gen_ = 0;
     std::vector<u32> snap_tab_;  ///< self_order_ok's first-writer table
+    // self_order_ok's answers by every input it reads (#122): its result is
+    // a function of the prim's registers and vertices alone, never of GS
+    // memory, and post effects repeat the same prims every frame. Direct
+    // mapped by a hash, the key compared in full. Derived, never saved.
+    struct OrderMemo {
+        std::vector<u64> key;  ///< empty: unused
+        bool ok = false;
+        std::vector<u32> tab;  ///< the first-writer table (keys with a table)
+    };
+    static constexpr u32 kOrderMemo = 512;
+    std::vector<OrderMemo> memo_;
+    std::vector<u64> memo_key_;  ///< scratch
     u32 lut_off_[8]{};  ///< per swizzle layout (swz::kLayouts), into lut_
     bool recording_ = false;
     u8 cause_ = 0;  ///< Diag::submit_why's index for the next submit

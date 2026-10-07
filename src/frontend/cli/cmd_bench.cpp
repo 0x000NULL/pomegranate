@@ -462,6 +462,10 @@ int cmd_bench(int argc, char** argv) {
                         pf(d.pages_down, gpu0.pages_down));
             std::printf("gs_gpu tiles per frame: %.1f walking %.1f prims, longest walks %.1f\n",
                         pf(d.tiles, gpu0.tiles), pf(d.tile_prims, gpu0.tile_prims), pf(d.chain, gpu0.chain));
+            std::printf("gs_gpu recording per frame: box tiles %.1f, self-sampling prims %.1f, self_order_ok "
+                        "memo hits %.1f, pixels walked %.1f\n",
+                        pf(d.bin_tested, gpu0.bin_tested), pf(d.snap_draws, gpu0.snap_draws),
+                        pf(d.selfo_hits, gpu0.selfo_hits), pf(d.selfo_pixels, gpu0.selfo_pixels));
             std::printf("gs_gpu textured prims per frame: %.1f (%.1f skip the cross check); cross reads %.1f, texels %.1f\n",
                         pf(d.tex_prims, gpu0.tex_prims), pf(d.nocross_prims, gpu0.nocross_prims),
                         pf(m.gs_mem().cross_format_reads(), cross0), pf(m.raster().stats.texels, texels0));

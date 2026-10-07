@@ -702,13 +702,19 @@ TEST_CASE("GPU GS: prims sampling their own frame or Z buffer match the synchron
                                     (u64{(2048u + static_cast<u32>(py)) * 16u} << 16) | (u64{r.next()} << 32));
             };
             const u32 flags = (1u << 4) | (fst ? 1u << 8 : 0u) | (r.chance(30) ? 1u << 6 : 0u);
-            if (tri) {
-                g.reg(RG::PRIM, prim_type::TRIANGLE | flags);
-                vert(0, 0), vert(1, 0), vert(0, 1);
-                vert(1, 0), vert(1, 1), vert(0, 1);
-            } else {
-                g.reg(RG::PRIM, prim_type::SPRITE | flags);
-                vert(0, 0), vert(1, 1);
+            // Now and then the same geometry again (new colours and Z), as a
+            // blur's passes repeat: self_order_ok answers from its memo, and
+            // the check build re-walks every answer it gives that way.
+            const unsigned reps = r.chance(30) ? 2u : 1u;
+            for (unsigned rep = 0; rep < reps; ++rep) {
+                if (tri) {
+                    g.reg(RG::PRIM, prim_type::TRIANGLE | flags);
+                    vert(0, 0), vert(1, 0), vert(0, 1);
+                    vert(1, 0), vert(1, 1), vert(0, 1);
+                } else {
+                    g.reg(RG::PRIM, prim_type::SPRITE | flags);
+                    vert(0, 0), vert(1, 1);
+                }
             }
             if (n % 40 == 39 && !g.same("self")) break;
         }
@@ -716,8 +722,9 @@ TEST_CASE("GPU GS: prims sampling their own frame or Z buffer match the synchron
         const GpuGs& gpu = static_cast<const GpuGs&>(*g.v[1]->be);
         MESSAGE("seed " << seed << ": draws gpu " << gpu.diag().gpu_draws << " (snapshot " << gpu.diag().snap_draws
                         << ") cpu " << gpu.diag().cpu_draws << " (sampling own pages " << gpu.diag().serial_why[2]
-                        << ")");
+                        << "), self_order_ok memo hits " << gpu.diag().selfo_hits);
         CHECK(gpu.diag().snap_draws > 40);
+        CHECK(gpu.diag().selfo_hits > 10);
         CHECK(gpu.diag().serial_why[2] > 10);
         g_counters.clear();
     }
