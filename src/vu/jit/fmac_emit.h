@@ -31,6 +31,18 @@ void emit_fmac_fast(ee::jit::X64& a, FmacForm::Op op, const ee::jit::Mem& acc, e
 void emit_fmac_store(ee::jit::X64& a, unsigned dest, bool dst_ok, const ee::jit::Mem& dst,
                      const ee::jit::Mem& mac, const ee::jit::Mem& status, ee::jit::Reg t = ee::jit::RAX);
 
+/// M12 S5 (DECISIONS #127): vu_ops_upper.cpp's M9 wave 2c handlers inline,
+/// instruction for instruction (exact for every input: no cold path).
+/// xmm0 = fs in; xmm0 = the result out (CLIP: the clip register updated in
+/// place from xmm0 = fs and xmm1 = ft). xmm0-xmm5, and for CLIP rcx, rdx,
+/// r8, r9. ITOF needs AVX-512 (its {rz-sae} conversion).
+void emit_ftoi(ee::jit::X64& a, unsigned shift, ee::jit::Reg t);
+void emit_itof(ee::jit::X64& a, unsigned shift, ee::jit::Reg t);
+void emit_abs(ee::jit::X64& a, ee::jit::Reg t);
+void emit_clip(ee::jit::X64& a, const ee::jit::Mem& clip, ee::jit::Reg t);
+/// xmm0's `dest` lanes to `dst` (store_dest), through xmm3 / xmm4.
+void emit_dest_store(ee::jit::X64& a, unsigned dest, const ee::jit::Mem& dst, ee::jit::Reg t);
+
 /// The constant table the emitted code addresses through `t`.
 const void* fmac_table();
 

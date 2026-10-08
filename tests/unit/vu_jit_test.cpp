@@ -12,7 +12,9 @@
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
 #include <doctest.h>
 
+#include <array>
 #include <cstring>
+#include <vector>
 
 #include "common/counters.h"
 #include "common/ps2float_avx512.h"
@@ -176,6 +178,78 @@ TEST_CASE("VU JIT: every inline FMAC form on edge operands matches, operand by o
         }
         for (u32 i = 0; i < 12; ++i) {
             const u32 v = edge_value(r);
+            std::memcpy(a.data(1) + i * 4, &v, 4);
+            std::memcpy(b.data(1) + i * 4, &v, 4);
+        }
+        a.vu1.start(0);
+        b.vu1.start(0);
+        t += 200;
+        a.vu1.run_to(t);
+        b.vu1.run_to(t);
+        INFO("iteration " << it);
+        const bool same = state_of(a, 1) == state_of(b, 1);
+        CHECK(same);
+        if (!same) break;
+    }
+    CHECK(a.vu1.jit_stats()->blocks_run > 0);
+    g_counters.clear();
+}
+
+TEST_CASE("VU JIT: inline FTOI / ITOF / ABS / CLIP match on edge operands") {
+    // M12 S5 (DECISIONS #127): every shift, full and partial dests, vf0 as
+    // the target, CLIP twice (the clip register shifts), against the generic
+    // decoder. Operands: the FMAC edge floats, exponents round FTOI's
+    // saturation (142-160), and edge integers for ITOF.
+    constexpr u32 FTOI[] = {0x17C, 0x17D, 0x17E, 0x17F}, ITOF[] = {0x13C, 0x13D, 0x13E, 0x13F};
+    constexpr u32 ABS = 0x1FD, CLIP = 0x1FF;
+    auto LQ = [](unsigned ft, u32 imm) { return (XYZW << 21) | (ft << 16) | imm; };
+    std::vector<std::array<u32, 2>> prog = {{NOPU, LQ(1, 0)}, {NOPU, LQ(2, 1)}, {NOPU, LQ(3, 2)}};
+    unsigned fd = 4;
+    for (unsigned s = 0; s < 4; ++s) {
+        prog.push_back({up11(FTOI[s], XYZW, 1, fd++), NOPL});
+        prog.push_back({up11(FTOI[s], 0x5, 2, fd++), NOPL});
+        prog.push_back({up11(ITOF[s], XYZW, 3, fd++), NOPL});
+        prog.push_back({up11(ITOF[s], 0xA, 1, fd++), NOPL});
+    }
+    prog.push_back({up11(ABS, XYZW, 2, fd++), NOPL});
+    prog.push_back({up11(ABS, 0x3, 3, fd++), NOPL});
+    prog.push_back({up11(FTOI[1], XYZW, 1, 0), NOPL});  // to vf0: nothing written
+    prog.push_back({up11(CLIP, 0xE, 1, 2), NOPL});
+    prog.push_back({up11(CLIP, 0xE, 3, 1), NOPL});
+    // The Q forms inline (#127): DIV q = vf1x / vf2y, then MULq / ADDq /
+    // MADDq / SUBq while it is pending (the old Q) and after it lands.
+    constexpr u32 MULq = 0x1C, ADDq = 0x20, MADDq = 0x21, SUBq = 0x24;
+    prog.push_back({NOPU, (0x40u << 25) | (1u << 23) | (0u << 21) | (2u << 16) | (1u << 11) | 0x3BCu});
+    prog.push_back({up6(MULq, XYZW, 26, 3, 0), NOPL});
+    prog.push_back({up6(ADDq, 0x9, 27, 1, 0), NOPL});
+    prog.push_back({up6(MADDq, XYZW, 28, 2, 0), NOPL});
+    for (unsigned k = 0; k < 6; ++k) prog.push_back({NOPU, NOPL});
+    prog.push_back({up6(MULq, XYZW, 29, 3, 0), NOPL});
+    prog.push_back({up6(SUBq, 0x6, 30, 1, 0), NOPL});
+    prog.push_back({NOPU | EB, NOPL});
+    prog.push_back({NOPU, NOPL});
+    auto operand = [](Rng& r) -> u32 {
+        switch (r.below(4)) {
+            case 0: return edge_value(r);
+            case 1: return (r.chance(50) ? 0x80000000u : 0u) | ((140u + r.below(21)) << 23) | (r.next() & 0x7FFFFFu);
+            case 2: {
+                static constexpr u32 kInt[] = {0u, 1u, 0xFFFFFFFFu, 0x7FFFFFFFu, 0x80000000u, 0x01000000u, 0x01000001u,
+                                               0xFEFFFFFFu, 0x00FFFFFFu, 0x80000001u};
+                return kInt[r.below(sizeof kInt / sizeof kInt[0])];
+            }
+            default: return r.next();
+        }
+    };
+    Rng r{0xC0F70001u};
+    Rig a(true, true, true), b(false, false);
+    Cycles t = 100;
+    for (unsigned it = 0; it < 4000; ++it) {
+        for (u32 pc = 0; pc < prog.size(); ++pc) {
+            put_pair(a, 1, pc, prog[pc][0], prog[pc][1]);
+            put_pair(b, 1, pc, prog[pc][0], prog[pc][1]);
+        }
+        for (u32 i = 0; i < 12; ++i) {
+            const u32 v = operand(r);
             std::memcpy(a.data(1) + i * 4, &v, 4);
             std::memcpy(b.data(1) + i * 4, &v, 4);
         }

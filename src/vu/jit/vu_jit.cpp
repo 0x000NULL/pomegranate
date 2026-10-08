@@ -58,7 +58,7 @@ constexpr u32 kUpperT = 1u << 27;
 /// unit (Vu is not standard layout).
 struct Offs {
     s32 clock, pc, next_pc, running, branch_pending, branch_target, end_pending, end_bits, vf_ready;
-    s32 q_active, p_active, flags, flag_head, kick_active, kick_refused, kick_at, kick_stall;
+    s32 q_active, p_active, q_ready, q_value, flags, flag_head, kick_active, kick_refused, kick_at, kick_stall;
     s32 ialu_valid, ialu_vi, ialu_old, ialu_next, pairs;
 };
 
@@ -91,6 +91,8 @@ struct VuAccess {
         o.vf_ready = off(&v.vf_ready_[0]);
         o.q_active = off(&v.q_.active);
         o.p_active = off(&v.p_.active);
+        o.q_ready = off(&v.q_.ready);
+        o.q_value = off(&v.q_.value);
         o.flags = off(&v.flags_[0]);
         o.flag_head = off(&v.flag_head_);
         o.kick_active = off(&v.kick_.active);
@@ -354,7 +356,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
     // AVX-512 hosts (the handler as the cold path for unsafe lanes), else
     // the pair cache's handler or exec_upper.
     const FmacForm fm = fmac_form(upper);
-    const bool inline_fmac = !d.up.nop && fm.ok && fm.b != FmacForm::Q && ps2f::avx512::enabled();
+    const bool inline_fmac = !d.up.nop && fm.ok && ps2f::avx512::enabled();
     X64::Label upper_done = 0;
     if (inline_fmac) {
         const X64::Label cold = a_.new_label();
@@ -368,6 +370,22 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         switch (fm.b) {
             case FmacForm::Ft: a_.vmovdqu_load(1, vf(fm.ft, 0)); break;
             case FmacForm::Bc: a_.vpbroadcastd(1, vf(fm.ft, fm.bc)); break;
+            case FmacForm::Q: {
+                // M12 S5 (#127): Vu::q_visible() - a pending FDIV result once due.
+                const X64::Label rq = a_.new_label(), got = a_.new_label();
+                a_.cmp8_imm(mem(RBX, o_.q_active), 0);
+                a_.jcc8(CC_E, rq);
+                a_.alu(CMP, R12, mem(RBX, o_.q_ready), true);
+                a_.jcc8(CC_L, rq);
+                a_.load32(RAX, mem(RBX, o_.q_value));
+                a_.jmp8(got);
+                a_.bind(rq);
+                a_.load32(RAX, mem(R14, static_cast<s32>(offsetof(VuRegs, q))));
+                a_.bind(got);
+                a_.vmovd_from(1, RAX);
+                a_.vpbroadcastd(1, 1);
+                break;
+            }
             default: a_.vpbroadcastd(1, mem(R14, static_cast<s32>(offsetof(VuRegs, i)))); break;
         }
         emit_fmac_fast(a_, fm.op, acc, cold, RBP);
@@ -388,7 +406,54 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
             a_.alu_imm(ADD, mem(RAX), 1, true);
         }
     }
-    if (!d.up.nop) {
+    // M12 S5 (DECISIONS #127): FTOI / ITOF / ABS / CLIP inline (exact; the
+    // pair cache's handlers instruction for instruction, fmac_emit.cpp).
+    enum class Conv { None, Ftoi, Itof, Abs, Clip } conv = Conv::None;
+    unsigned conv_shift = 0;
+    if (!d.up.nop && !inline_fmac && (upper & 0x3Cu) == 0x3Cu) {
+        static constexpr unsigned kShift[4] = {0, 4, 12, 15};
+        switch (upper & 0x7FFu) {
+            case 0x17C: case 0x17D: case 0x17E: case 0x17F:  // FTOI0/4/12/15
+                conv = Conv::Ftoi;
+                conv_shift = kShift[upper & 3u];
+                break;
+            case 0x13C: case 0x13D: case 0x13E: case 0x13F:  // ITOF0/4/12/15
+                if (ps2f::avx512::enabled()) {
+                    conv = Conv::Itof;
+                    conv_shift = kShift[upper & 3u];
+                }
+                break;
+            case 0x1FD: conv = Conv::Abs; break;
+            case 0x1FF: conv = Conv::Clip; break;
+            default: break;
+        }
+    }
+    if (conv != Conv::None) {
+        if (upper_calls_) {
+            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 4 + 2));
+            a_.alu_imm(ADD, mem(RAX), 1, true);
+        }
+        const unsigned fs = (upper >> 11) & 31u, ft = (upper >> 16) & 31u, dest = (upper >> 21) & 15u;
+        a_.vmovdqu_load(0, vf(fs, 0));
+        if (conv == Conv::Clip) {
+            a_.vmovdqu_load(1, vf(ft, 0));
+            emit_clip(a_, mem(R14, static_cast<s32>(offsetof(VuRegs, clip))), RBP);
+            a_.alu_imm(OR, R13, 1, false);  // clip_written: the flags change
+        } else {
+            switch (conv) {
+                case Conv::Ftoi: emit_ftoi(a_, conv_shift, RBP); break;
+                case Conv::Itof: emit_itof(a_, conv_shift, RBP); break;
+                default: emit_abs(a_, RBP); break;
+            }
+            // store_dest / mark_written: fd = ft, vf0 never written.
+            if (ft != 0 && dest != 0) {
+                emit_dest_store(a_, dest, vf(ft, 0), RBP);
+                a_.lea(RCX, mem(R12, 4));
+                a_.store64(mem(RBX, static_cast<s32>(o_.vf_ready + 8 * ft)), RCX);
+            }
+        }
+    }
+    if (!d.up.nop && conv == Conv::None) {
         flush_clock();  // Q-source ops read q_visible()
         a_.store32_imm(mem(RSP, kUo), 0xFFFFFFFFu);  // vf_written = -1
         a_.store32_imm(mem(RSP, kUo + 4), 0);        // acc / flags / clip written = false

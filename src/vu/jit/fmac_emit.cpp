@@ -7,7 +7,12 @@ using namespace ::ps2::ee::jit;
 namespace {
 
 // Four equal lanes per constant, then the dest blend masks.
-enum K : int { kZero, kFF, k253, k63, kSign, kMag, k1, k2, k5, k127, k380, k255, kCount };
+enum K : int {
+    kZero, kFF, k253, k63, kSign, kMag, k1, k2, k5, k127, k380, k255,
+    // M12 S5: FTOI's saturation thresholds (157 - shift) and the 2^shift
+    // exponent steps (shift << 23) for shifts 4, 12, 15.
+    k157, k153, k145, k142, kE4, kE12, kE15, kCount
+};
 
 struct alignas(16) Table {
     u32 c[kCount][4];
@@ -16,7 +21,9 @@ struct alignas(16) Table {
 
 constexpr Table make_table() {
     Table t{};
-    const u32 v[kCount] = {0u, 0xFFu, 253u, 63u, 0x80000000u, 0x7FFFFFFFu, 1u, 2u, 5u, 127u, 380u, 255u};
+    const u32 v[kCount] = {0u,   0xFFu, 253u, 63u,  0x80000000u, 0x7FFFFFFFu, 1u,      2u,       5u,
+                           127u, 380u,  255u, 157u, 153u,        145u,        142u,    4u << 23, 12u << 23,
+                           15u << 23};
     for (int i = 0; i < kCount; ++i)
         for (int l = 0; l < 4; ++l) t.c[i][l] = v[i];
     for (u32 d = 0; d < 16; ++d)
@@ -189,6 +196,105 @@ void emit_fmac_store(X64& a, unsigned dest, bool dst_ok, const Mem& dst, const M
         return;
     }
     if (t == RAX) a.mov_imm64(RAX, reinterpret_cast<u64>(&kTable));
+    a.vmovdqu_load(3, dst);
+    a.vmovdqu_load(4, kdest(t, dest));
+    a.vpblendvb(0, 3, 0, 4);
+    a.vmovdqu_store(dst, 0);
+}
+
+namespace {
+int thr(unsigned shift) { return shift == 0 ? k157 : shift == 4 ? k153 : shift == 12 ? k145 : k142; }
+int step(unsigned shift) { return shift == 4 ? kE4 : shift == 12 ? kE12 : kE15; }
+void table(X64& a, Reg t) {
+    if (t == RAX) a.mov_imm64(RAX, reinterpret_cast<u64>(&kTable));
+}
+}  // namespace
+
+void emit_ftoi(X64& a, unsigned shift, Reg t) {
+    table(a, t);
+    expo(a, t, 2, 0);                            // e
+    a.vop(VPCMPEQD, 3, 2, k(t, kZero));          // zero: exponent 0
+    a.vop(VPCMPGTD, 4, 2, k(t, thr(shift)));     // sat: e + shift > 157
+    if (shift != 0)
+        a.vop(VPADDD, 5, 0, k(t, step(shift)));  // x * 2^shift (exact on the kept lanes)
+    else
+        a.vmovdqa(5, 0);
+    a.vop(VPOR, 2, 3, 4);
+    a.vop(VPANDN, 2, 2, 5);                      // zero / sat lanes converted as 0.0
+    a.vcvttps2dq(5, 2);
+    a.vshift(VPSRAD, 2, 0, 31);
+    a.vop(VPXOR, 2, 2, k(t, kMag));              // + -> INT_MAX, - -> INT_MIN
+    a.vpblendvb(0, 5, 2, 4);                     // sat ? that : the conversion
+    a.vop(VPANDN, 0, 3, 0);                      // exponent 0 -> 0
+}
+
+void emit_itof(X64& a, unsigned shift, Reg t) {
+    table(a, t);
+    a.vop(VPCMPEQD, 2, 0, k(t, kZero));          // i == 0 -> +0
+    a.vcvtdq2ps_rz(1, 0);                        // xmm0's upper zmm lanes are 0 (VEX writes)
+    a.vzeroupper();
+    if (shift != 0) a.vop(VPSUBD, 1, 1, k(t, step(shift)));  // / 2^shift: the exponent only
+    a.vop(VPANDN, 0, 2, 1);
+}
+
+void emit_abs(X64& a, Reg t) {
+    table(a, t);
+    a.vop(VPAND, 0, 0, k(t, kMag));
+}
+
+void emit_clip(X64& a, const Mem& clip, Reg t) {
+    table(a, t);
+    // kv = cmp_key4(fs): neg ? -mag : mag, exponent 0 -> 0.
+    a.vop(VPAND, 2, 0, k(t, kMag));
+    a.vshift(VPSRAD, 3, 0, 31);
+    a.vop(VPXOR, 2, 2, 3);
+    a.vop(VPSUBD, 2, 2, 3);
+    expo(a, t, 3, 0);
+    a.vop(VPCMPEQD, 3, 3, k(t, kZero));
+    a.vop(VPANDN, 2, 3, 2);
+    // kw = cmp_key4(|ft|), lane w broadcast.
+    a.vop(VPAND, 1, 1, k(t, kMag));
+    expo(a, t, 3, 1);
+    a.vop(VPCMPEQD, 3, 3, k(t, kZero));
+    a.vop(VPANDN, 1, 3, 1);
+    a.vpshufd(1, 1, 0xFF);
+    a.vop(VPCMPGTD, 3, 2, 1);                    // plus: kv > kw
+    a.vop(VPXOR, 4, 4, 4);
+    a.vop(VPSUBD, 4, 4, 1);                      // -kw
+    a.vop(VPCMPGTD, 4, 4, 2);                    // minus: -kw > kv
+    // f = spread(plus xyz) | spread(minus xyz) << 1 (bits 0, 2, 4 / 1, 3, 5).
+    auto spread = [&](Reg m, Reg out) {
+        a.mov32(out, m);
+        a.alu_imm(AND, out, 1, false);
+        a.mov32(R8, m);
+        a.alu_imm(AND, R8, 2, false);
+        a.shift_imm(SHL, R8, 1, false);
+        a.alu(OR, out, R8, false);
+        a.alu_imm(AND, m, 4, false);
+        a.shift_imm(SHL, m, 2, false);
+        a.alu(OR, out, m, false);
+    };
+    a.vmovmskps(RCX, 3);
+    spread(RCX, RDX);
+    a.vmovmskps(RCX, 4);
+    spread(RCX, R9);
+    a.shift_imm(SHL, R9, 1, false);
+    a.alu(OR, RDX, R9, false);
+    a.load32(R8, clip);
+    a.shift_imm(SHL, R8, 6, false);
+    a.alu(OR, R8, RDX, false);
+    a.alu_imm(AND, R8, 0xFFFFFF, false);
+    a.store32(clip, R8);
+}
+
+void emit_dest_store(X64& a, unsigned dest, const Mem& dst, Reg t) {
+    dest &= 15u;
+    if (dest == 0) return;
+    if (dest == 15u) {
+        a.vmovdqu_store(dst, 0);
+        return;
+    }
+    table(a, t);
     a.vmovdqu_load(3, dst);
     a.vmovdqu_load(4, kdest(t, dest));
     a.vpblendvb(0, 3, 0, 4);

@@ -260,6 +260,10 @@ public:
         byte(0xF8);
         byte(0x77);
     }
+    /// d = s's four floats truncated to s32 (0x80000000 out of range).
+    void vcvttps2dq(Xmm d, Xmm s) { vrr(kF3, 1, 0x5B, d, 0, s); }
+    /// zmm d = zmm s's s32 lanes as floats, rounded toward zero ({rz-sae}).
+    void vcvtdq2ps_rz(Xmm d, Xmm s) { evex_rz(0x5B, d, 0, s); }
     /// zmm d = zmm a + zmm b, rounded toward zero, no exceptions ({rz-sae}).
     void vaddps_rz(Xmm d, Xmm a, Xmm b) { evex_rz(0x58, d, a, b); }
     /// zmm d = zmm a * zmm b, {rz-sae}.
