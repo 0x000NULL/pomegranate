@@ -1151,3 +1151,100 @@ TEST_CASE("VU ops: EFU vs efu.expected - 195/208 rows exact, the rest pinned to 
     }
     CHECK(exact == 195);
 }
+
+// M12 S5: the EFU's integer square root and top-bit search were replaced by
+// faster exact ones; the bit-at-a-time originals are frozen here as the
+// oracle for ESQRT / ERSQRT / ERCPR over a sweep of every exponent.
+namespace {
+
+namespace frozen_efu {
+using u128i = unsigned __int128;
+int top_bit(u128i v) {
+    int p = -1;
+    while (v) {
+        v >>= 1;
+        ++p;
+    }
+    return p;
+}
+u128i isqrt(u128i n) {
+    u128i x = 0;
+    u128i bit = u128i{1} << 126;
+    while (bit > n) bit >>= 2;
+    while (bit) {
+        if (n >= x + bit) {
+            n -= x + bit;
+            x = (x >> 1) + bit;
+        } else {
+            x >>= 1;
+        }
+        bit >>= 2;
+    }
+    return x;
+}
+u32 make_biased(bool neg, u128i mag, s64 scale, u32 bias) {
+    constexpr int kGuard = 16;
+    const int p = top_bit(mag);
+    u128i m = (p >= 23 + kGuard) ? (mag >> (p - 23 - kGuard)) : (mag << (23 + kGuard - p));
+    s64 unbiased = static_cast<s64>(p) + scale;
+    m += u128i{bias} << (kGuard - 8);
+    if (m >> (24 + kGuard)) {
+        m >>= 1;
+        ++unbiased;
+    }
+    const u32 sign = neg ? 0x80000000u : 0u;
+    const s64 biased = unbiased + 127;
+    if (biased >= 256) return sign | 0x7FFFFFFFu;
+    if (biased <= 0) return sign;
+    return sign | (static_cast<u32>(biased) << 23) | (static_cast<u32>(m >> kGuard) & 0x7FFFFFu);
+}
+u32 rcp(u32 x, u32 bias) {
+    const bool neg = (x & 0x80000000u) != 0;
+    const u32 e = (x >> 23) & 0xFFu;
+    if (e == 0) return (neg ? 0x80000000u : 0u) | 0x7FFFFFFFu;
+    const u32 m = (x & 0x7FFFFFu) | 0x800000u;
+    const u128i q = (u128i{1} << 64) / m;
+    return make_biased(neg, q, 150 - static_cast<s64>(e) - 64, bias);
+}
+u32 sqrt_abs(u32 x, u32 bias) {
+    const u32 e = (x >> 23) & 0xFFu;
+    if (e == 0) return 0;
+    u128i m = (x & 0x7FFFFFu) | 0x800000u;
+    s64 E = static_cast<s64>(e) - 150;
+    if (E & 1) {
+        m <<= 1;
+        E -= 1;
+    }
+    return make_biased(false, isqrt(m << 64), (E - 64) / 2, bias);
+}
+}  // namespace frozen_efu
+
+}  // namespace
+
+TEST_CASE("VU ops: ESQRT / ERSQRT / ERCPR match the frozen bit-loop reference") {
+    Fx f;
+    auto p_of = [&](u32 op11, u32 x) {
+        f.vf(1, x, x, x, x);
+        LowerOut o{};
+        exec_lower(f.vu, l_t4(op11, 2, 1, 0, 0), o);
+        return o.p_value;
+    };
+    unsigned n = 0;
+    // Every exponent and sign, 1,031 mantissas each (stride 8,141 plus the
+    // ends), so both parities of the exponent and the mantissa edges meet.
+    for (u32 se = 0; se < 512; ++se) {
+        for (u32 k = 0; k <= 1030; ++k) {
+            const u32 mant = k == 1030 ? 0x7FFFFFu : (k * 8141u) & 0x7FFFFFu;
+            const u32 x = (se << 23) | mant;
+            const bool ok = p_of(L::ESQRT, x) == frozen_efu::sqrt_abs(x, 48) &&
+                            p_of(L::ERSQRT, x) == frozen_efu::rcp(frozen_efu::sqrt_abs(x, 48), 64) &&
+                            p_of(L::ERCPR, x) == frozen_efu::rcp(x, 212);
+            if (!ok) {
+                INFO("x = " << std::hex << x);
+                CHECK(ok);
+                if (++n > 10) return;
+            }
+        }
+    }
+    CHECK(n == 0);
+}

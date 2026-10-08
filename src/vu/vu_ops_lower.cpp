@@ -38,6 +38,8 @@
 //   - XGKICK and the EFU ops exist only on VU1; on VU0 they are reported
 //     invalid (TODO(verify): the hardware behaviour is undocumented).
 //   - XTOP / XITOP read the VIF's TOP / ITOP (10 bits, ps2tek VIF ITOP).
+#include <bit>
+#include <cmath>
 #include <cstdio>
 
 #include "common/ps2float.h"
@@ -112,28 +114,20 @@ u32 fadd(u32 a, u32 b) { return ps2f::add(ps2float{a}, ps2float{b}).v.bits; }
 u32 fmul(u32 a, u32 b) { return ps2f::mul(ps2float{a}, ps2float{b}).v.bits; }
 u32 fdiv(u32 a, u32 b) { return ps2f::div(ps2float{a}, ps2float{b}).v.bits; }
 
+/// The index of v's highest set bit, -1 for 0.
 int top_bit(u128i v) {
-    int p = -1;
-    while (v) {
-        v >>= 1;
-        ++p;
-    }
-    return p;
+    const u64 hi = static_cast<u64>(v >> 64), lo = static_cast<u64>(v);
+    if (hi) return 127 - std::countl_zero(hi);
+    return lo ? 63 - std::countl_zero(lo) : -1;
 }
 
+/// floor(sqrt(n)) for n < 2^126 (M12 S5: the bit-pair loop it replaces is
+/// kept in vu_ops_test as the oracle). The host double only seeds it: its
+/// error is under one, and the two loops make the integer result exact.
 u128i isqrt(u128i n) {
-    u128i x = 0;
-    u128i bit = u128i{1} << 126;
-    while (bit > n) bit >>= 2;
-    while (bit) {
-        if (n >= x + bit) {
-            n -= x + bit;
-            x = (x >> 1) + bit;
-        } else {
-            x >>= 1;
-        }
-        bit >>= 2;
-    }
+    u128i x = static_cast<u128i>(std::sqrt(static_cast<double>(n)));
+    while (x * x > n) --x;
+    while ((x + 1) * (x + 1) <= n) ++x;
     return x;
 }
 
@@ -323,25 +317,26 @@ u32 lower_vf_reads(u32 w) {
 }
 
 void exec_fdiv(Vu& vu, u32 w, LowerOut& out, u32 op) {
-    VuRegs s = vu.regs();
-    s.status = 0;
-    const Vec4 fs = read_vf(s, dec::fs(w));
-    const Vec4 ft = read_vf(s, dec::ft(w));
+    // M12 S5: computed without a copy of the register file.
+    const VuRegs& r = vu.regs();
+    const ps2float a = read_vf(r, dec::fs(w)).c[dec::fsf(w)];
+    const ps2float b = read_vf(r, dec::ft(w)).c[dec::ftf(w)];
     unsigned lat = kDivLatency;
+    FdivValue v;
     switch (op) {
-        case lo::DIV: fdiv_div(s, fs.c[dec::fsf(w)], ft.c[dec::ftf(w)]); break;
+        case lo::DIV: v = fdiv_div_value(a, b); break;
         case lo::SQRT:
-            fdiv_sqrt(s, ft.c[dec::ftf(w)]);
+            v = fdiv_sqrt_value(b);
             lat = kSqrtLatency;
             break;
         default:
-            fdiv_rsqrt(s, fs.c[dec::fsf(w)], ft.c[dec::ftf(w)]);
+            v = fdiv_rsqrt_value(a, b);
             lat = kRsqrtLatency;
             break;
     }
     out.q_start = true;
-    out.q_value = s.q;
-    out.q_status = s.status & (stat::I | stat::D);
+    out.q_value = v.q;
+    out.q_status = v.cur;
     out.q_latency = lat;
 }
 
@@ -437,30 +432,18 @@ void exec_special(Vu& vu, u32 w, LowerOut& out) {
             return;
         }
         case lo::RNEXT: {
-            VuRegs s = r;
-            rnext(s);
+            const u32 nr = rnext_value(r.r);
             out.r_write = true;
-            out.r_value = s.r;
-            rget(s, ftn, DXYZW);
-            set_vf(out, ftn, s.vf[ftn], dest);
+            out.r_value = nr;
+            set_vf(out, ftn, splat_u128(rget_value(nr)), dest);
             return;
         }
-        case lo::RGET: {
-            VuRegs s = r;
-            rget(s, ftn, DXYZW);
-            set_vf(out, ftn, s.vf[ftn], dest);
-            return;
-        }
+        case lo::RGET: set_vf(out, ftn, splat_u128(rget_value(r.r)), dest); return;
         case lo::RINIT:
         case lo::RXOR: {
-            VuRegs s = r;
             const ps2float x = read_vf(r, fsn).c[dec::fsf(w)];
-            if (op == lo::RINIT)
-                rinit(s, x);
-            else
-                rxor(s, x);
             out.r_write = true;
-            out.r_value = s.r;
+            out.r_value = op == lo::RINIT ? rinit_value(x) : rxor_value(r.r, x);
             return;
         }
         case lo::MFP: set_vf(out, ftn, to_u128(splat(vu.p_visible())), dest); return;

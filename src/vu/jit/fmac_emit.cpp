@@ -11,29 +11,57 @@ enum K : int {
     kZero, kFF, k253, k63, kSign, kMag, k1, k2, k5, k127, k380, k255,
     // M12 S5: FTOI's saturation thresholds (157 - shift) and the 2^shift
     // exponent steps (shift << 23) for shifts 4, 12, 15.
-    k157, k153, k145, k142, kE4, kE12, kE15, kCount
+    k157, k153, k145, k142, kE4, kE12, kE15, k7, kCount
 };
 
 struct alignas(16) Table {
     u32 c[kCount][4];
     u32 dest[16][4];  ///< lane c all ones when dest has bit 3 - c (x = bit 3)
+    u32 pack[4];      ///< M12 S5: lane c's flags shifted to bits 3c..3c+2
 };
 
 constexpr Table make_table() {
     Table t{};
     const u32 v[kCount] = {0u,   0xFFu, 253u, 63u,  0x80000000u, 0x7FFFFFFFu, 1u,      2u,       5u,
                            127u, 380u,  255u, 157u, 153u,        145u,        142u,    4u << 23, 12u << 23,
-                           15u << 23};
+                           15u << 23, 7u};
     for (int i = 0; i < kCount; ++i)
         for (int l = 0; l < 4; ++l) t.c[i][l] = v[i];
     for (u32 d = 0; d < 16; ++d)
         for (u32 l = 0; l < 4; ++l) t.dest[d][l] = (d & (8u >> l)) ? 0xFFFFFFFFu : 0u;
+    for (u32 l = 0; l < 4; ++l) t.pack[l] = 3u * l;
     return t;
 }
 const Table kTable = make_table();
 
+// M12 S5 (DECISIONS #128): fmac_store4's MAC and current status bits for
+// every combination of the four lanes' flags (lane c's Z 1 / S 2 / U 4 at
+// bits 3c..3c+2 of the index, lanes outside dest already 0): MAC in bits
+// 0..15 (Z lanes 0-3, S 4-7, U 8-11, x = the high bit of each group),
+// status Z / S / U at bits 16.. (any lane).
+struct FlagLut {
+    u32 e[4096];
+};
+constexpr FlagLut make_flag_lut() {
+    FlagLut t{};
+    for (u32 i = 0; i < 4096; ++i) {
+        u32 zm = 0, sm = 0, um = 0;
+        for (u32 l = 0; l < 4; ++l) {
+            const u32 f = (i >> (3u * l)) & 7u, bit = 8u >> l;
+            if (f & 1u) zm |= bit;
+            if (f & 2u) sm |= bit;
+            if (f & 4u) um |= bit;
+        }
+        const u32 cur = (zm ? stat::Z : 0u) | (sm ? stat::S : 0u) | (um ? stat::U : 0u);
+        t.e[i] = (zm | (sm << 4) | (um << 8)) | (cur << 16);
+    }
+    return t;
+}
+const FlagLut kFlagLut = make_flag_lut();
+
 Mem k(Reg t, int i) { return mem(t, 16 * i); }
 Mem kdest(Reg t, unsigned d) { return mem(t, static_cast<s32>(offsetof(Table, dest) + 16u * (d & 15u))); }
+Mem kpack(Reg t) { return mem(t, static_cast<s32>(offsetof(Table, pack))); }
 
 /// d = the exponent fields of s (inl::expo).
 void expo(X64& a, Reg t, Xmm d, Xmm s) {
@@ -148,38 +176,24 @@ void emit_fmac_store(X64& a, unsigned dest, bool dst_ok, const Mem& dst, const M
                      Reg t) {
     dest &= 15u;
     if (dest != 0) {
-        // Lanes reversed so a sign mask is in MAC order (x = bit 3).
-        a.vpshufd(4, 5, 0x1B);
-        a.vshift(VPSLLD, 3, 4, 31);
-        a.vmovmskps(RCX, 3);
-        a.alu_imm(AND, RCX, static_cast<s32>(dest), false);  // Z lanes
-        a.vshift(VPSLLD, 3, 4, 30);
-        a.vmovmskps(RDX, 3);
-        a.alu_imm(AND, RDX, static_cast<s32>(dest), false);  // S lanes
-        a.vshift(VPSLLD, 3, 4, 29);
-        a.vmovmskps(R8, 3);
-        a.alu_imm(AND, R8, static_cast<s32>(dest), false);  // U lanes
+        // M12 S5: the dest lanes' flags packed into a 12-bit index of
+        // kFlagLut (MAC | current status << 16).
+        if (t == RAX) a.mov_imm64(RAX, reinterpret_cast<u64>(&kTable));
+        a.vop(VPAND, 4, 5, kdest(t, dest));
+        a.vop(VPAND, 4, 4, k(t, k7));
+        a.vpsllvd(4, 4, kpack(t));
+        a.vpshufd(3, 4, 0x4E);
+        a.vop(VPOR, 4, 4, 3);
+        a.vpshufd(3, 4, 0xB1);
+        a.vop(VPOR, 4, 4, 3);
+        a.vmovd_to(RCX, 4);
+        a.mov_imm64(RDX, reinterpret_cast<u64>(&kFlagLut));
+        a.load32(RDX, mem(RDX, RCX, 4, 0));
         a.mov32(R9, RDX);
-        a.shift_imm(SHL, R9, 4, false);
-        a.alu(OR, R9, RCX, false);
-        a.mov32(R10, R8);
-        a.shift_imm(SHL, R10, 8, false);
-        a.alu(OR, R9, R10, false);
+        a.alu_imm(AND, R9, 0xFFFF, false);
         a.store32(mac, R9);
-        // cur = Z | S | U for any dest lane
-        a.alu(XOR, R10, R10, false);
-        a.test(RCX, RCX, false);
-        a.setcc(CC_NE, R10);
-        a.alu(XOR, R11, R11, false);
-        a.test(RDX, RDX, false);
-        a.setcc(CC_NE, R11);
-        a.shift_imm(SHL, R11, 1, false);
-        a.alu(OR, R10, R11, false);
-        a.alu(XOR, R11, R11, false);
-        a.test(R8, R8, false);
-        a.setcc(CC_NE, R11);
-        a.shift_imm(SHL, R11, 2, false);
-        a.alu(OR, R10, R11, false);
+        a.mov32(R10, RDX);
+        a.shift_imm(SHR, R10, 16, false);  // cur = Z | S | U for any dest lane
         a.load32(R11, status);
         a.alu_imm(AND, R11, static_cast<s32>(~(stat::Z | stat::S | stat::U | stat::O)), false);
         a.alu(OR, R11, R10, false);

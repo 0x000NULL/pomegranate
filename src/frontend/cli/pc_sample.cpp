@@ -13,6 +13,8 @@
 
 extern "C" char __executable_start;
 extern "C" char etext;
+#elif defined(_WIN32)
+#include <windows.h>
 #endif
 
 namespace ps2::cli {
@@ -66,6 +68,80 @@ unsigned pc_sample_stop(const char* path) {
             const char* ph = g_ph[i] < phase::Count ? phase::kNames[g_ph[i]] : "?";
             if (g_pc[i] >= lo && g_pc[i] < hi)
                 std::fprintf(f, "%lx %s\n", g_pc[i] - lo, ph);
+            else
+                std::fprintf(f, "jit %s\n", ph);
+        }
+        std::fclose(f);
+    }
+    return g_n;
+}
+
+#elif defined(_WIN32)
+
+// M12 S5: Windows has no per-thread CPU-time signal, so a sampler thread
+// suspends the emulation thread every ~100 us of wall time, reads its RIP
+// and resumes it. The offsets are RVAs: add the image base (0x140000000
+// for the mingw build) for `nm`. Pin the emulation thread to one logical
+// CPU and leave the sampler another (affinity 0x50).
+namespace {
+
+constexpr unsigned kSamples = 1u << 22;
+unsigned long long g_pc[kSamples];
+unsigned char g_ph[kSamples];
+unsigned g_n = 0;
+HANDLE g_target = nullptr, g_sampler = nullptr;
+volatile LONG g_stop = 0;
+
+DWORD WINAPI sampler(void*) {
+    LARGE_INTEGER freq, next, now;
+    QueryPerformanceFrequency(&freq);
+    const long long step = freq.QuadPart / 10000;  // 100 us
+    QueryPerformanceCounter(&next);
+    while (!g_stop && g_n < kSamples) {
+        next.QuadPart += step;
+        do {
+            YieldProcessor();
+            QueryPerformanceCounter(&now);
+        } while (now.QuadPart < next.QuadPart && !g_stop);
+        if (SuspendThread(g_target) == static_cast<DWORD>(-1)) break;
+        CONTEXT c{};
+        c.ContextFlags = CONTEXT_CONTROL;
+        if (GetThreadContext(g_target, &c)) {
+            g_pc[g_n] = c.Rip;
+            g_ph[g_n] = phase::g_current.load(std::memory_order_relaxed);
+            ++g_n;
+        }
+        ResumeThread(g_target);
+    }
+    return 0;
+}
+
+}  // namespace
+
+bool pc_sample_start() {
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_target,
+                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0))
+        return false;
+    g_sampler = CreateThread(nullptr, 0, sampler, nullptr, 0, nullptr);
+    return g_sampler != nullptr;
+}
+
+unsigned pc_sample_stop(const char* path) {
+    if (!g_sampler) return 0;
+    InterlockedExchange(&g_stop, 1);
+    WaitForSingleObject(g_sampler, INFINITE);
+    CloseHandle(g_sampler);
+    CloseHandle(g_target);
+    g_sampler = nullptr;
+    const auto base = reinterpret_cast<unsigned long long>(GetModuleHandleW(nullptr));
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + static_cast<unsigned long long>(dos->e_lfanew));
+    const unsigned long long size = nt->OptionalHeader.SizeOfImage;
+    if (FILE* f = std::fopen(path, "w")) {
+        for (unsigned i = 0; i < g_n; ++i) {
+            const char* ph = g_ph[i] < phase::Count ? phase::kNames[g_ph[i]] : "?";
+            if (g_pc[i] >= base && g_pc[i] < base + size)
+                std::fprintf(f, "%llx %s\n", g_pc[i] - base, ph);
             else
                 std::fprintf(f, "jit %s\n", ph);
         }

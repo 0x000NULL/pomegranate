@@ -48,12 +48,16 @@ static_assert(u32{Flag::Z} == stat::Z && u32{Flag::S} == stat::S && u32{Flag::U}
 
 /// FDIV status update: current I/D (bits 4..5) replaced, sticky IS/DS
 /// (bits 10..11) OR'd. Q takes the value.
-void fdiv_commit(VuRegs& r, const Result& res) {
-    r.q = res.v.bits;
+FdivValue fdiv_value(const Result& res) {
     u32 cur = 0;
     if (res.flags & Flag::I) cur |= stat::I;
     if (res.flags & Flag::D) cur |= stat::D;
-    r.status = (r.status & ~(stat::I | stat::D)) | cur | (cur << 6);
+    return {res.v.bits, cur};
+}
+void fdiv_commit(VuRegs& r, const Result& res) {
+    const FdivValue v = fdiv_value(res);
+    r.q = v.q;
+    r.status = (r.status & ~(stat::I | stat::D)) | v.cur | (v.cur << 6);
 }
 
 }  // namespace
@@ -173,6 +177,9 @@ void mr32(VuRegs& r, unsigned fd, const Vec4& a, unsigned dest) {
 void fdiv_div(VuRegs& r, ps2float a, ps2float b) { fdiv_commit(r, ps2f::div(a, b)); }
 void fdiv_sqrt(VuRegs& r, ps2float b) { fdiv_commit(r, fsqrt(b)); }
 void fdiv_rsqrt(VuRegs& r, ps2float a, ps2float b) { fdiv_commit(r, frsqrt(a, b)); }
+FdivValue fdiv_div_value(ps2float a, ps2float b) { return fdiv_value(ps2f::div(a, b)); }
+FdivValue fdiv_sqrt_value(ps2float b) { return fdiv_value(fsqrt(b)); }
+FdivValue fdiv_rsqrt_value(ps2float a, ps2float b) { return fdiv_value(frsqrt(a, b)); }
 
 // --- CLIP ----------------------------------------------------------------------------------
 
@@ -195,19 +202,27 @@ void rnext(VuRegs& r) {
     // everything shifts up one. ps2tek documents VRNEXT but not the
     // polynomial; this is the widely documented update.
     // TODO(verify): pin against a hardware-recorded VRNEXT sequence at M5.
+    r.r = rnext_value(r.r);
+}
+
+u32 rnext_value(u32 r) {
     LOG_ONCE(vu, "VRNEXT uses the documented-but-unverified 23-bit LFSR (taps 4 and 22)");
-    const u32 x = r.r & kMantMask;
+    const u32 x = r & kMantMask;
     const u32 bit = ((x >> 4) ^ (x >> 22)) & 1u;
-    r.r = ((x << 1) | bit) & kMantMask;
+    return ((x << 1) | bit) & kMantMask;
 }
 
-void rget(VuRegs& r, unsigned fd, unsigned dest) {
-    write_vf(r, fd, splat(ps2f::kOne | (r.r & kMantMask)), dest);
-}
+u32 rget_value(u32 r) { return ps2f::kOne | (r & kMantMask); }
 
-void rinit(VuRegs& r, ps2float x) { r.r = x.bits & kMantMask; }
+void rget(VuRegs& r, unsigned fd, unsigned dest) { write_vf(r, fd, splat(rget_value(r.r)), dest); }
 
-void rxor(VuRegs& r, ps2float x) { r.r = (r.r ^ x.bits) & kMantMask; }
+void rinit(VuRegs& r, ps2float x) { r.r = rinit_value(x); }
+
+void rxor(VuRegs& r, ps2float x) { r.r = rxor_value(r.r, x); }
+
+u32 rinit_value(ps2float x) { return x.bits & kMantMask; }
+
+u32 rxor_value(u32 r, ps2float x) { return (r ^ x.bits) & kMantMask; }
 
 // --- flags -------------------------------------------------------------------------------------
 

@@ -188,7 +188,7 @@ int cmd_bench(int argc, char** argv) {
     s64 frames = 600, warmup = 0;
     bool jit = false, phases = false, vu_jit = true, sync_stats = false, frame_sync = false;
     bool gs_stats = false, jit_stats = false;
-    std::string pc_sample;  // M9: --pc-sample FILE (Linux, pc_sample.h)
+    std::string pc_sample;  // M9: --pc-sample FILE (Linux and Windows, pc_sample.h)
     unsigned gs_threads = 0;
     MachineConfig::GsKind gs_kind = MachineConfig::GsKind::Soft;
     for (int i = 0; i < argc; ++i) {
@@ -293,7 +293,7 @@ int cmd_bench(int argc, char** argv) {
     }
 
     const u64 f0 = m.frames(), ee0 = m.core().s.instructions, iop0 = m.iop_core().s.instructions;
-    const u64 vu0 = m.vu(1).pairs(), px0 = m.raster().stats.pixels;
+    const u64 vu0 = m.vu(1).pairs(), vu0p = m.vu(0).pairs(), px0 = m.raster().stats.pixels;
     const gs::GsThread::Diag gd0 = m.gs_thread_diag();
     const gs::Gs::Traffic tr0 = m.gs().traffic();
     const u64 clut0 = m.gs_mem().clut_generation();
@@ -387,6 +387,7 @@ int cmd_bench(int argc, char** argv) {
     std::printf("ee_mips: %.1f\n", per_s(m.core().s.instructions - ee0));
     std::printf("iop_mips: %.1f\n", per_s(m.iop_core().s.instructions - iop0));
     std::printf("vu1_mpairs: %.2f\n", per_s(m.vu(1).pairs() - vu0));
+    std::printf("vu0_mpairs: %.2f\n", per_s(m.vu(0).pairs() - vu0p));
     std::printf("gs_mpixels: %.2f\n", per_s(m.raster().stats.pixels - px0));
     u64 phase_total = 0;
     for (u64 h : phase_hits) phase_total += h;

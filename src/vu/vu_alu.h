@@ -193,6 +193,16 @@ void fdiv_div(VuRegs& r, ps2float a, ps2float b);
 void fdiv_sqrt(VuRegs& r, ps2float b);
 void fdiv_rsqrt(VuRegs& r, ps2float a, ps2float b);
 
+/// M12 S5: an FDIV op's result without a register file: Q and its current
+/// status I / D bits (the sticky copies are cur << 6).
+struct FdivValue {
+    u32 q = 0;
+    u32 cur = 0;
+};
+FdivValue fdiv_div_value(ps2float a, ps2float b);
+FdivValue fdiv_sqrt_value(ps2float b);
+FdivValue fdiv_rsqrt_value(ps2float a, ps2float b);
+
 // --- CLIP -------------------------------------------------------------------------
 
 /// clip = ((clip << 6) | flags) & 0xFFFFFF with flags: +x bit 0 (fs.x >
@@ -209,6 +219,11 @@ void rget(VuRegs& r, unsigned fd, unsigned dest);
 void rinit(VuRegs& r, ps2float x);
 /// R ^= mantissa bits of x.
 void rxor(VuRegs& r, ps2float x);
+/// M12 S5: rnext's new R from the old one, and the lane value rget writes.
+u32 rnext_value(u32 r);
+u32 rget_value(u32 r);
+u32 rinit_value(ps2float x);
+u32 rxor_value(u32 r, ps2float x);
 
 // --- flags -----------------------------------------------------------------------------
 

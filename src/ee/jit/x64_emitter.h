@@ -260,6 +260,8 @@ public:
         byte(0xF8);
         byte(0x77);
     }
+    /// d = a's lanes shifted left by [m]'s lanes (VPSLLVD, AVX2).
+    void vpsllvd(Xmm d, Xmm a, const Mem& m) { vrm(k66, 2, 0x47, d, a, m); }
     /// d = s's four floats truncated to s32 (0x80000000 out of range).
     void vcvttps2dq(Xmm d, Xmm s) { vrr(kF3, 1, 0x5B, d, 0, s); }
     /// zmm d = zmm s's s32 lanes as floats, rounded toward zero ({rz-sae}).

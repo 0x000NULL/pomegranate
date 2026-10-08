@@ -58,7 +58,7 @@ constexpr u32 kUpperT = 1u << 27;
 /// unit (Vu is not standard layout).
 struct Offs {
     s32 clock, pc, next_pc, running, branch_pending, branch_target, end_pending, end_bits, vf_ready;
-    s32 q_active, p_active, q_ready, q_value, flags, flag_head, kick_active, kick_refused, kick_at, kick_stall;
+    s32 q_active, p_active, q_ready, p_ready, q_value, flags, flag_head, kick_active, kick_refused, kick_at, kick_stall;
     s32 ialu_valid, ialu_vi, ialu_old, ialu_next, pairs;
 };
 
@@ -92,6 +92,7 @@ struct VuAccess {
         o.q_active = off(&v.q_.active);
         o.p_active = off(&v.p_.active);
         o.q_ready = off(&v.q_.ready);
+        o.p_ready = off(&v.p_.ready);
         o.q_value = off(&v.q_.value);
         o.flags = off(&v.flags_[0]);
         o.flag_head = off(&v.flag_head_);
@@ -244,7 +245,15 @@ private:
         a_.movsx16_32(dst, vi(n));
         a_.bind(done);
     }
-    void pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit);
+    /// `exit`: this pair's exit stub (pc and pairs_ as before the pair).
+    /// `last`: the block's last pair (it stores pc; the others leave it to
+    /// the stubs and the next pair, M12 S5).
+    void pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::Label exit);
+    /// pc_ = next_pc_ = `pc` (the pair about to run).
+    void store_pc(u32 pc) {
+        a_.store32_imm(mem(RBX, o_.pc), pc);
+        a_.store32_imm(mem(RBX, o_.next_pc), pc);
+    }
 
     Vu& vu_;
     const Offs& o_;
@@ -257,7 +266,7 @@ private:
     u32 chain_off_ = 0;
 };
 
-void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) {
+void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::Label exit) {
     const u32 lower = static_cast<u32>(d.raw), upper = static_cast<u32>(d.raw >> 32);
     const bool helper = helper_lower(d);    // M12 S5: FDIV / EFU / WAIT / XTOP / ... via helpers
     const Lo L = d.ibit ? Lo::Generic : d.lo;  // Generic here = the I-bit pair, or `helper`
@@ -277,6 +286,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         a_.jcc8(CC_L, none);
         a_.bind(go);
         flush_clock();
+        store_pc(pc);  // the transfer's hooks see the unit at this pair
         a_.mov64(kArg0, RBX);
         call(reinterpret_cast<const void*>(&h_kick));
         // Defensive: leave if the transfer changed the run state.
@@ -295,14 +305,21 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         a_.cmov(CC_L, R12, m, true);
     }
 
-    // Pending Q / P land (flags changed when Q did).
+    // Pending Q / P land (flags changed when Q did). M12 S5: the helper
+    // only when one is due (land_pending(false) does nothing before then).
     a_.alu(XOR, R13, R13, false);
     {
-        const X64::Label none = a_.new_label();
-        a_.movzx8(RAX, mem(RBX, o_.q_active));
-        a_.movzx8(RCX, mem(RBX, o_.p_active));
-        a_.alu(OR, RAX, RCX, false);
+        const X64::Label none = a_.new_label(), go = a_.new_label(), p = a_.new_label();
+        a_.cmp8_imm(mem(RBX, o_.q_active), 0);
+        a_.jcc8(CC_E, p);
+        a_.alu(CMP, R12, mem(RBX, o_.q_ready), true);
+        a_.jcc8(CC_GE, go);
+        a_.bind(p);
+        a_.cmp8_imm(mem(RBX, o_.p_active), 0);
         a_.jcc8(CC_E, none);
+        a_.alu(CMP, R12, mem(RBX, o_.p_ready), true);
+        a_.jcc8(CC_L, none);
+        a_.bind(go);
         flush_clock();
         a_.mov64(kArg0, RBX);
         call(reinterpret_cast<const void*>(&h_land));
@@ -316,6 +333,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
     if (helper) {
         // exec_lower and its stall: the clock may move.
         flush_clock();
+        store_pc(pc);
         a_.mov64(kArg0, RBX);
         a_.mov_imm32(kArg1, lower);
         call(reinterpret_cast<const void*>(&h_lower_pre));
@@ -671,7 +689,9 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         a_.bind(st);
         a_.store32(mem(RBX, o_.pc), RAX);
         a_.store32(mem(RBX, o_.next_pc), RAX);
-    } else {
+    } else if (last) {
+        // M12 S5: only the last pair stores a static pc; an exit before
+        // pair i goes through its stub, which stores pc i (and pairs_).
         a_.store32_imm(mem(RBX, o_.pc), next);
         a_.store32_imm(mem(RBX, o_.next_pc), next);
     }
@@ -679,7 +699,6 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
         a_.store8_imm(mem(RBX, o_.end_pending), 1);
         a_.store32_imm(mem(RBX, o_.end_bits), 0);
     }
-    a_.alu_imm(ADD, mem(RBX, o_.pairs), 1, true);
     a_.alu_imm(ADD, R12, 1, true);
 }
 
@@ -737,7 +756,10 @@ bool Compiler::build(u32 pc0) {
         a_.alu(CMP, RAX, mem(RSI, static_cast<s32>(pcs[i] * 8u)), true);
         a_.jcc(CC_NE, stale);
     }
-    for (unsigned i = 0; i < n; ++i) pair(pcs[i], ds[i], slot[i], exit);
+    X64::Label stubs[VuJit::kMaxPairs];
+    for (unsigned i = 0; i < n; ++i) stubs[i] = a_.new_label();
+    for (unsigned i = 0; i < n; ++i) pair(pcs[i], ds[i], slot[i], i + 1 == n, stubs[i]);
+    a_.alu_imm(ADD, mem(RBX, o_.pairs), static_cast<s32>(n), true);
     // M12 S5 (DECISIONS #126): the block ran to its end. Go on to the block
     // at the new pc without leaving generated code when run_to and
     // VuJit::run would run one there (running, clock < t, no branch or end
@@ -772,6 +794,13 @@ bool Compiler::build(u32 pc0) {
     a_.alu_imm(ADD, RSP, kFrame, true);
     for (size_t i = sizeof kSaved / sizeof kSaved[0]; i-- > 0;) a_.pop(kSaved[i]);
     a_.ret();
+    // M12 S5: pair i's exit stub - the state as before pair i.
+    for (unsigned i = 0; i < n; ++i) {
+        a_.bind(stubs[i]);
+        if (i != 0) a_.alu_imm(ADD, mem(RBX, o_.pairs), static_cast<s32>(i), true);
+        if (i != 0) store_pc(pcs[i]);
+        a_.jmp(exit);
+    }
     a_.bind(stale);
     a_.cmp8_imm(mem(RSP, kChained), 0);
     a_.jcc(CC_NE, exit);  // chained into a stale block: earlier blocks ran
