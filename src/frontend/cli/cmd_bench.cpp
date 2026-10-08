@@ -473,9 +473,11 @@ int cmd_bench(int argc, char** argv) {
                         "memo hits %.1f, pixels walked %.1f\n",
                         pf(d.bin_tested, gpu0.bin_tested), pf(d.snap_draws, gpu0.snap_draws),
                         pf(d.selfo_hits, gpu0.selfo_hits), pf(d.selfo_pixels, gpu0.selfo_pixels));
-            std::printf("gs_gpu waves per frame: rows %.2f columns %.2f diagonals %.2f, steps %.1f\n",
+            std::printf("gs_gpu waves per frame: rows %.2f columns %.2f diagonals %.2f, steps %.1f, prims joined "
+                        "to a group %.2f\n",
                         pf(d.wave_draws[0], gpu0.wave_draws[0]), pf(d.wave_draws[1], gpu0.wave_draws[1]),
-                        pf(d.wave_draws[2], gpu0.wave_draws[2]), pf(d.wave_steps, gpu0.wave_steps));
+                        pf(d.wave_draws[2], gpu0.wave_draws[2]), pf(d.wave_steps, gpu0.wave_steps),
+                        pf(d.wave_joined, gpu0.wave_joined));
             std::printf("gs_gpu textured prims per frame: %.1f (%.1f skip the cross check); cross reads %.1f, texels %.1f\n",
                         pf(d.tex_prims, gpu0.tex_prims), pf(d.nocross_prims, gpu0.nocross_prims),
                         pf(m.gs_mem().cross_format_reads(), cross0), pf(m.raster().stats.texels, texels0));

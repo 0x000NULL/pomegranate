@@ -11,6 +11,13 @@
 // writers of each frame and Z word run in their CPU order: so every read
 // sees what it sees on the CPU. Texels are read live (no snapshot), and
 // GpuGs proved no read can note a cross-format class (DR_NOCROSS).
+//
+// M12 (DECISIONS #130): a dispatch draws a group of such prims, consecutive
+// on the CPU, with disjoint boxes over one buffer (God of War II's blur is
+// eight 32 x 256 strips side by side): levels run over their union box,
+// L = a * (x - X0) + b * (y - Y0), and each pixel is drawn by the member
+// whose box holds it. GpuGs (group_walk) proved the schedule for the
+// members as one sequence in their CPU order.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
@@ -19,9 +26,12 @@ layout(local_size_x = 256) in;
 #include "draw_px.glsl"
 
 layout(push_constant) uniform Push {
-    uint base;  // the prim's record
-    uint a, b;  // the schedule: level = a * dx + b * dy
+    uint n;         // members (1-16)
+    uint a, b;      // the schedule: level = a * dx + b * dy
+    uint base[16];  // their records, in CPU order
 } pc;
+
+shared int m_x0[16], m_y0[16], m_x1[16], m_y1[16];
 
 void main() {
     const uint lid = gl_LocalInvocationIndex;
@@ -31,10 +41,22 @@ void main() {
         wg_cross = 0u;
     }
     if (lid < 64u) wg_page[lid] = 0xFFFFFFFFu;
+    if (lid < pc.n) {
+        g_base = pc.base[lid];
+        m_x0[lid] = RI(DR_X0);
+        m_y0[lid] = RI(DR_Y0);
+        m_x1[lid] = RI(DR_X1);
+        m_y1[lid] = RI(DR_Y1);
+    }
     barrier();
-    g_base = pc.base;
-    const int x0 = RI(DR_X0), y0 = RI(DR_Y0);
-    const uint w = uint(RI(DR_X1) - x0 + 1), h = uint(RI(DR_Y1) - y0 + 1);
+    int x0 = m_x0[0], y0 = m_y0[0], ux1 = m_x1[0], uy1 = m_y1[0];
+    for (uint m = 1u; m < pc.n; ++m) {
+        x0 = min(x0, m_x0[m]);
+        y0 = min(y0, m_y0[m]);
+        ux1 = max(ux1, m_x1[m]);
+        uy1 = max(uy1, m_y1[m]);
+    }
+    const uint w = uint(ux1 - x0 + 1), h = uint(uy1 - y0 + 1);
     const uint levels = pc.a * (w - 1u) + pc.b * (h - 1u) + 1u;
     uint drawn = 0u;
     for (uint l = 0u; l < levels; ++l) {
@@ -60,8 +82,12 @@ void main() {
                 dx = lo + i;
                 dy = l - dx;
             }
-            g_base = pc.base;
-            if (draw_prim(x0 + int(dx), y0 + int(dy))) ++drawn;
+            const int px = x0 + int(dx), py = y0 + int(dy);
+            uint m = 0u;
+            while (m < pc.n && (px < m_x0[m] || px > m_x1[m] || py < m_y0[m] || py > m_y1[m])) ++m;
+            if (m == pc.n) continue;  // between the members' boxes
+            g_base = pc.base[m];
+            if (draw_prim(px, py)) ++drawn;
         }
         memoryBarrierBuffer();
         barrier();

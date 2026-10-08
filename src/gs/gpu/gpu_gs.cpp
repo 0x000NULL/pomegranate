@@ -74,9 +74,11 @@ struct CapturePush {
 static_assert(sizeof(CapturePush) <= 128);
 
 struct WavePush {
-    u32 base;  ///< the prim's record
-    u32 a, b;  ///< level = a * dx + b * dy (draw_wave.comp)
+    u32 n;         ///< members (#130)
+    u32 a, b;      ///< level = a * dx + b * dy (draw_wave.comp)
+    u32 base[16];  ///< their records, in CPU order
 };
+static_assert(sizeof(WavePush) <= 128);
 
 struct DrawPush {
     u32 tiles;  ///< the batch's first tile header in bins
@@ -268,6 +270,7 @@ void GpuGs::reset_slot() {
 }
 
 void GpuGs::flush_draws() {
+    close_wave_group();  // #130: before anything recorded after it
     if (batch_.empty()) return;
     const phase::Scope ph(phase::GpuBin);
     // Counting sort by tile, kick order kept within each tile; triangles
@@ -617,8 +620,8 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         ++diag_.serial_why[rows ? 0 : fz ? 1 : 2];
         return false;
     }
-    Rasterizer::SpriteSetup sp;
-    Rasterizer::TriSetup tr;
+    Rasterizer::SpriteSetup sp{};
+    Rasterizer::TriSetup tr{};
     Rasterizer::LineSetup ln;
     s64 ptu = 0, ptv = 0;    // a point's u, v
     s64 cx0, cx1, cy0, cy1;  // the clipped box (a line's: the scissor)
@@ -660,6 +663,7 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     u8 waves = 0;
     PageSet reads;      // the pages its texel taps read (self_order_ok)
     bool wave = false;  // #124: drawn alone by draw_wave.comp, in levels
+    bool group = false;  // #130: drawn in a group's dispatch, without the first-writer table
     if (own) {
         const bool tri = p.type == prim_type::TRIANGLE;
         const bool ordered = !(tri && tr.stq) && self_order_ok(st, zacc, tri, sp, tr, sure ? &snap_tab_ : nullptr,
@@ -680,6 +684,7 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         // otherwise no read may note a cross-format class at all.
         const bool still = !snap && (sure || quiet(true));
         wave = !snap && waves != 0 && wave_k_.valid() && still && !(tri && tr.stq);
+        group = wave && (sure || quiet(true));
         if (!snap && !wave) {
             ++diag_.cpu_draw_why[1];
             ++diag_.serial_why[2];
@@ -695,6 +700,40 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     if (kx0 > kx1 || ky0 > ky1) return true;  // nothing inside the scissor
     const u64 tiles = static_cast<u64>((kx1 >> 3) - (kx0 >> 3) + 1) * static_cast<u64>((ky1 >> 3) - (ky0 >> 3) + 1);
 
+    // #130: a group prim joins the open group when they share their
+    // buffers, its box meets none of theirs and the schedules still stand
+    // for all of them in CPU order; anything else dispatches the group.
+    WaveMember mem;
+    bool join = false;
+    u8 gw = 0;
+    if (group) {
+        mem.st = st;
+        mem.zacc = zacc;
+        mem.tri = p.type == prim_type::TRIANGLE;
+        mem.sp = sp;
+        mem.tr = tr;
+        mem.x0 = cx0;
+        mem.y0 = cy0;
+        mem.x1 = cx1;
+        mem.y1 = cy1;
+        const u64 px = static_cast<u64>(cx1 - cx0 + 1) * static_cast<u64>(cy1 - cy0 + 1);
+        if (!group_.empty() && group_.size() < kWaveGroup && group_pixels_ + px <= kWaveGroupPixels) {
+            const WaveMember& g0 = group_[0];
+            auto same_swz = [](const GsMemory::Swz& a, const GsMemory::Swz& b) {
+                return a.lut == b.lut && a.base == b.base && a.mask == b.mask && a.psm == b.psm &&
+                       a.pw_log == b.pw_log && a.ph_log == b.ph_log && a.ppr == b.ppr && a.xshift == b.xshift;
+            };
+            join = group_mode_ == (sure ? 2 : 1) && mem.zacc == g0.zacc && same_swz(st.fsw, g0.st.fsw) &&
+                   same_swz(st.tsw, g0.st.tsw) &&
+                   (!zacc || same_swz(st.zsw, g0.st.zsw));
+            for (const WaveMember& o : group_)
+                join = join && (cx1 < o.x0 || cx0 > o.x1 || cy1 < o.y0 || cy0 > o.y1);
+            if (join) gw = group_order(mem);
+            join = join && gw != 0;
+        }
+    }
+    if (!join) close_wave_group();
+
     flush_image();
     // The open batch takes this prim unless it reads a page the batch
     // writes, writes one the batch reads, or writes one another buffer of
@@ -707,7 +746,7 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         (fp & batch_w_).each([&](u32 pg) { clash = clash || page_surf_[pg] != fkey; });
     if (!clash)
         (zp & batch_w_).each([&](u32 pg) { clash = clash || page_surf_[pg] != zkey; });
-    if (clash || wave) flush_draws();  // a wave prim runs alone, after the batch
+    if (!join && (clash || wave)) flush_draws();  // a wave prim runs alone (or in its group), after the batch
     if (slot_prims_ >= kSubmitPrims) {  // closes the batch too
         cause_ = 8;
         submit();
@@ -727,8 +766,13 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     if (clut) clut_to_gpu();
     const u32 clut_at = clut ? clut_version() : 0u;
     u32 tab_at = 0;  // the first-writer table's word in bins_, plus one; 0: none
-    if (tab_words != 0) {
-        std::memcpy(static_cast<u32*>(bins_.map) + bins_used_, snap_tab_.data(), kGsPages * 4u);
+    u32 kb = 0;      // #130: a group member's first order
+    if (group && !group_.empty()) {  // joins (a submit since the decision would have closed it)
+        tab_at = group_tab_at_;
+        kb = static_cast<u32>(group_pixels_);
+    } else if (tab_words != 0) {
+        // A group's table is written when it closes (close_wave_group).
+        if (!group) std::memcpy(static_cast<u32*>(bins_.map) + bins_used_, snap_tab_.data(), kGsPages * 4u);
         tab_at = bins_used_ + 1u;
         bins_used_ += kGsPages;
     }
@@ -792,8 +836,9 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     r[DR_TA1] = st.ta1;
     r[DR_AEM] = st.aem;
     r[DR_NEED_OLD] = st.need_old;
-    r[DR_SNAP] = snap ? 1u : wave && tab_words != 0 ? 2u : 0u;
+    r[DR_SNAP] = snap ? 1u : wave && tab_at != 0 ? 2u : 0u;
     r[DR_SNAP_TAB] = tab_at;
+    r[DR_KBASE] = kb;
     if (tex && tab_at == 0) {
         const u16 quiet = static_cast<u16>(1u | (1u << st.tsw.cls));
         bool nocross = true;
@@ -884,6 +929,33 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         r[DR_CLUT_C16] = c16;
     }
     std::memcpy(static_cast<u32*>(recs_.map) + base, r, sizeof r);
+    if (group) {
+        // #130: into the open group (a submit since the decision closed
+        // it: then this prim starts the next one), dispatched later.
+        mem.base = base;
+        if (sure) mem.tab = snap_tab_;
+        if (group_.empty()) {
+            group_waves_ = waves;
+            group_mode_ = sure ? 2 : 1;
+            group_tab_at_ = tab_at;
+            group_pixels_ = 0;
+            group_key_ = memo_key_;
+            group_key_.push_back(memo_key_.size());
+        } else {
+            group_waves_ = gw;
+            group_key_ = gkey_;
+            ++diag_.wave_joined;
+        }
+        group_pixels_ += static_cast<u64>(cx1 - cx0 + 1) * static_cast<u64>(cy1 - cy0 + 1);
+        group_.push_back(mem);
+        batch_w_ |= written;
+        batch_r_ |= tp;
+        stats_dirty_ = true;
+        newer_on_gpu(fp, st.fsw.cls);
+        newer_on_gpu(zp, st.zsw.cls);
+        ++diag_.gpu_draws;
+        return true;
+    }
     if (wave) {
         // The standing schedule with the fewest steps of 256 pixels.
         const u64 w = static_cast<u64>(cx1 - cx0 + 1), h = static_cast<u64>(cy1 - cy0 + 1);
@@ -892,7 +964,8 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         unsigned s = 3;
         for (unsigned i = 0; i < 3; ++i)
             if ((waves & (1u << i)) && (s == 3 || steps[i] < steps[s])) s = i;
-        const WavePush push{base, s == 0 ? 0u : 1u, s == 1 ? 0u : 1u};
+        WavePush push{1u, s == 0 ? 0u : 1u, s == 1 ? 0u : 1u, {}};
+        push.base[0] = base;
         record();
         if (tab_words != 0) {
             // DR_SNAP 2: the classes before the prim.
@@ -945,6 +1018,195 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     newer_on_gpu(zp, st.zsw.cls);
     ++diag_.gpu_draws;
     return true;
+}
+
+void GpuGs::close_wave_group() {
+    if (group_.empty()) return;
+    s64 x0 = group_[0].x0, y0 = group_[0].y0, x1 = group_[0].x1, y1 = group_[0].y1;
+    for (const WaveMember& m : group_) {
+        x0 = std::min(x0, m.x0);
+        y0 = std::min(y0, m.y0);
+        x1 = std::max(x1, m.x1);
+        y1 = std::max(y1, m.y1);
+    }
+    // The standing schedule with the fewest steps of 256 pixels, over the union box.
+    const u64 w = static_cast<u64>(x1 - x0 + 1), h = static_cast<u64>(y1 - y0 + 1);
+    auto groups = [](u64 n) { return (n + 255u) / 256u; };
+    const u64 steps[3] = {h * groups(w), w * groups(h), (w + h - 1u) * groups(std::min(w, h))};
+    unsigned s = 3;
+    for (unsigned i = 0; i < 3; ++i)
+        if ((group_waves_ & (1u << i)) && (s == 3 || steps[i] < steps[s])) s = i;
+    PS2_ASSERT(s < 3);
+    WavePush push{static_cast<u32>(group_.size()), s == 0 ? 0u : 1u, s == 1 ? 0u : 1u, {}};
+    for (size_t i = 0; i < group_.size(); ++i) push.base[i] = group_[i].base;
+    record();
+    if (group_tab_at_ != 0) {
+        // The group's first-writer table: by page, the first member writing
+        // it (members are in CPU order) with its class and its order run on
+        // past the members before it; then the classes before the group.
+        std::vector<u32>& t = gtab_;
+        t.assign(kGsPages, kSnapNoWriter);
+        u64 kb = 0;
+        for (const WaveMember& m : group_) {
+            for (u32 pg = 0; pg < kGsPages; ++pg) {
+                const u32 e = m.tab[pg];
+                if ((e & kSnapNoWriter) != kSnapNoWriter && t[pg] == kSnapNoWriter)
+                    t[pg] = (e & ~kSnapNoWriter) | static_cast<u32>(kb + (e & kSnapNoWriter));
+            }
+            kb += static_cast<u64>(m.x1 - m.x0 + 1) * static_cast<u64>(m.y1 - m.y0 + 1);
+        }
+        std::memcpy(static_cast<u32*>(bins_.map) + group_tab_at_ - 1u, t.data(), kGsPages * 4u);
+        const VkBufferCopy cls{0, GsMemory::kBytes, kGsPages * 4u};
+        vk_->fn().CmdCopyBuffer(vk_->cmd(), classes_.buf, snap_.buf, 1, &cls);
+        vk_->barrier_all();
+    }
+    vk_->dispatch(wave_k_, bytes_of(push), 1);
+    vk_->barrier_all();
+    vk_->mark(TWave);
+    ++diag_.wave_draws[s];
+    diag_.wave_steps += steps[s];
+    group_.clear();
+    // The batch is empty while a group is open: these were the group's pages.
+    batch_w_.clear();
+    batch_r_.clear();
+}
+
+u8 GpuGs::group_order(const WaveMember& m) {
+    const phase::Scope ph(phase::GpuSelfOrder);
+    // The key: the members' self_order_ok keys in order (each holds every
+    // input self_order_walk reads), then m's (memo_key_, its last call).
+    gkey_ = group_key_;
+    gkey_.insert(gkey_.end(), memo_key_.begin(), memo_key_.end());
+    gkey_.push_back(memo_key_.size());
+    u64 h = 0x84222325CBF29CE4ull;
+    for (u64 x : gkey_) h = (h ^ x) * 0x100000001B3ull;
+    if (gmemo_.empty()) gmemo_.resize(kGroupMemo);
+    GroupMemo& g = gmemo_[(h ^ (h >> 32)) % kGroupMemo];
+    if (g.key == gkey_) {
+        ++diag_.selfo_hits;
+#if defined(PS2EMU_CHECK)
+        PS2_ASSERT(group_walk(m) == g.waves);
+#endif
+        return g.waves;
+    }
+    g.waves = group_walk(m);
+    g.key = gkey_;
+    return g.waves;
+}
+
+u8 GpuGs::group_walk(const WaveMember& extra) {
+    // self_order_walk's schedule conditions over the members and `extra`
+    // in CPU order as one sequence: orders k run on from member to member,
+    // and a pixel's level is y, x or x + y on the buffer - each member's
+    // own levels shifted by one constant, so one member gives its own
+    // answer. Each frame / Z word's writers need strictly rising levels in
+    // CPU order, and a texel word read at order k, level d with first and
+    // last writers f <= l needs level(f) > d when k < f, level(l) < d when
+    // k > l, is its own word when k = f or l, and fails when f < k < l.
+    if (ord_.empty()) {
+        ord_.assign(GsMemory::kWords, 0);
+        ordl_.assign(GsMemory::kWords, 0);
+    }
+    if (posf_.empty()) {
+        posf_.assign(GsMemory::kWords, 0);
+        posl_.assign(GsMemory::kWords, 0);
+    }
+    if (++ord_gen_ == 0) {
+        std::fill(ord_.begin(), ord_.end(), 0);
+        ord_gen_ = 1;
+    }
+    const u64 gen = u64{ord_gen_} << 32;
+    const size_t n = group_.size() + 1u;
+    auto member = [&](size_t i) -> const WaveMember& { return i < group_.size() ? group_[i] : extra; };
+    auto lv = [](u32 pos, unsigned s) -> u64 {
+        const u64 x = pos & 0xFFFFu, y = pos >> 16;
+        return s == 0 ? y : s == 1 ? x : x + y;
+    };
+    u8 wv = 7;
+    for (unsigned pass = 0; pass < 2 && wv != 0; ++pass) {
+        u64 kb = 0;  // orders before this member
+        for (size_t i = 0; i < n && wv != 0; ++i) {
+            const WaveMember& m = member(i);
+            const detail::State& st = m.st;
+            const Rasterizer::SpriteSetup& sp = m.sp;
+            const Rasterizer::TriSetup& tr = m.tr;
+            const u64 w = static_cast<u64>(m.x1 - m.x0 + 1);
+            diag_.selfo_pixels += w * static_cast<u64>(m.y1 - m.y0 + 1);
+            s64 wt[3]{};
+            auto covered = [&](s64 x, s64 y) {
+                if ((st.scanmsk == 2 && (y & 1) == 0) || (st.scanmsk == 3 && (y & 1) == 1)) return false;
+                if (!m.tri) return true;
+                const s64 px = x * 16, py = y * 16;
+                for (unsigned e = 0; e < 3; ++e) {
+                    const unsigned e0 = (e + 1) % 3, e1 = (e + 2) % 3;
+                    wt[e] = ((tr.vx[e1] - tr.vx[e0]) * (py - tr.vy[e0]) - (tr.vy[e1] - tr.vy[e0]) * (px - tr.vx[e0])) *
+                            tr.sign;
+                    if (wt[e] < tr.bias[e]) return false;
+                }
+                return true;
+            };
+            for (s64 y = m.y0; y <= m.y1; ++y)
+                for (s64 x = m.x0; x <= m.x1; ++x) {
+                    if (!covered(x, y)) continue;
+                    const u64 k = kb + static_cast<u64>(y - m.y0) * w + static_cast<u64>(x - m.x0) + 1;
+                    const u32 pos = static_cast<u32>(x) | (static_cast<u32>(y) << 16);
+                    if (pass == 0) {
+                        auto mark = [&](u32 word) {
+                            u64& e = ord_[word];
+                            if ((e >> 32) != ord_gen_) {
+                                e = gen | k;
+                                ordl_[word] = static_cast<u32>(k);
+                                posf_[word] = posl_[word] = pos;
+                            } else if (ordl_[word] != k) {
+                                for (unsigned s = 0; s < 3; ++s)
+                                    if (lv(pos, s) <= lv(posl_[word], s)) wv = static_cast<u8>(wv & ~(1u << s));
+                                ordl_[word] = static_cast<u32>(k);
+                                posl_[word] = pos;
+                            }
+                        };
+                        mark(st.fsw.at(static_cast<u32>(x), static_cast<u32>(y)).word);
+                        if (m.zacc) mark(st.zsw.at(static_cast<u32>(x), static_cast<u32>(y)).word);
+                        continue;
+                    }
+                    s64 u, v;
+                    if (m.tri) {
+                        u = tr.s[0] + floor_div(wt[1] * (tr.s[1] - tr.s[0]) + wt[2] * (tr.s[2] - tr.s[0]), tr.area);
+                        v = tr.t[0] + floor_div(wt[1] * (tr.t[1] - tr.t[0]) + wt[2] * (tr.t[2] - tr.t[0]), tr.area);
+                    } else {
+                        u = sp.u0 + (x * 16 - sp.ax) * sp.du / sp.den;
+                        v = sp.v0 + (y * 16 - sp.ay) * sp.dv / sp.dy;
+                    }
+                    auto read = [&](u32 tx, u32 ty, bool counts) {
+                        if (!counts) return;
+                        const u32 word = st.tsw.at(tx, ty).word;
+                        const u64 e = ord_[word];
+                        if ((e >> 32) != ord_gen_) return;  // no member writes it
+                        const u64 f = e & 0xFFFFFFFFu, l = ordl_[word];
+                        for (unsigned s = 0; s < 3; ++s) {
+                            if (!(wv & (1u << s))) continue;
+                            const u64 d = lv(pos, s);
+                            const bool ok = k < f   ? lv(posf_[word], s) > d
+                                            : k > l ? lv(posl_[word], s) < d
+                                                    : (k == f || k == l);
+                            if (!ok) wv = static_cast<u8>(wv & ~(1u << s));
+                        }
+                    };
+                    if (!st.bilinear) {
+                        read(st.wu(u >> 8), st.wv(v >> 8), true);
+                    } else {
+                        const s64 i0 = (u - 128) >> 8, j0 = (v - 128) >> 8;
+                        const bool fu = ((u - 128) & 255) != 0, fv = ((v - 128) & 255) != 0;
+                        const u32 xa = st.wu(i0), xb = st.wu(i0 + 1), ya = st.wv(j0), yb = st.wv(j0 + 1);
+                        read(xa, ya, true);
+                        read(xb, ya, fu);
+                        read(xa, yb, fv);
+                        read(xb, yb, fu && fv);
+                    }
+                }
+            kb += w * static_cast<u64>(m.y1 - m.y0 + 1);
+        }
+    }
+    return wv;
 }
 
 u16 GpuGs::classes_of(u32 p) const {

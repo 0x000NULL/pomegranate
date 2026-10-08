@@ -521,7 +521,7 @@ bool draw_prim(int x, int y) {
     s_snapc = R(DR_SNAP) != 0u;
     s_nocross = R(DR_NOCROSS) != 0u;
     s_tab = R(DR_SNAP_TAB);
-    g_k = uint(y - RI(DR_Y0)) * uint(RI(DR_X1) - RI(DR_X0) + 1) + uint(x - RI(DR_X0)) + 1u;
+    g_k = R(DR_KBASE) + uint(y - RI(DR_Y0)) * uint(RI(DR_X1) - RI(DR_X0) + 1) + uint(x - RI(DR_X0)) + 1u;
     return pixel(uint(x), uint(y), r, g, b, a, z, fog, u, v);
 }
 

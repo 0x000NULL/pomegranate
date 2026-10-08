@@ -69,6 +69,7 @@
 #include "gs/gs_mem.h"
 #include "gs/gs_pages.h"
 #include "gs/gs_raster.h"
+#include "gs/gs_raster_state.h"
 
 namespace ps2::gs {
 
@@ -106,6 +107,7 @@ public:
         u64 selfo_hits = 0;                   ///< self_order_ok calls answered from its memo
         u64 wave_draws[3]{};  ///< prims drawn by draw_wave.comp in rows, columns, anti-diagonals (#124)
         u64 wave_steps = 0;   ///< their levels times their 256-pixel steps
+        u64 wave_joined = 0;  ///< wave prims drawn in an earlier one's dispatch (#130)
         u64 bin_tested = 0;                   ///< tiles in the binned prims' boxes (flush_draws)
         u64 cpu_draw_why[4]{};  ///< CPU: kernel lacks the type, serial pixels, no shaderInt64, 64-bit range
         u64 serial_why[3]{};    ///< serial: frame/Z rows not one to one, frame meets Z, texture meets frame/Z
@@ -191,6 +193,50 @@ private:
     /// self_order_ok's two passes over the pixels.
     bool self_order_walk(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
                          const Rasterizer::TriSetup& tr, std::vector<u32>* tab, u8* waves, PageSet* reads);
+
+    // M12 (DECISIONS #130): the open group of wave prims - consecutive
+    // prims draw_wave.comp draws in one dispatch, in levels over their
+    // union box. They share one frame, Z and texture buffer (so a page's
+    // writers all leave one class), their boxes are disjoint, and either
+    // every member is `sure` and they share one first-writer table whose
+    // orders run on from member to member (DR_KBASE), or none needs one
+    // (DR_NOCROSS). While a group is open the batch
+    // is empty and batch_w_ / batch_r_ hold the group's pages, so whatever
+    // must come after it calls flush_draws, which dispatches it first.
+    struct WaveMember {
+        detail::State st;
+        bool zacc = false, tri = false;
+        Rasterizer::SpriteSetup sp;
+        Rasterizer::TriSetup tr;
+        u32 base = 0;
+        s64 x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        std::vector<u32> tab;  ///< its own first-writer table (a table group)
+    };
+    static constexpr unsigned kWaveGroup = 16;              ///< draw_wave.comp's push constants
+    static constexpr u64 kWaveGroupPixels = u64{1} << 18;  ///< bounds a group walk's cost
+    std::vector<WaveMember> group_;
+    u8 group_waves_ = 0;          ///< the schedules standing for the whole group
+    u8 group_mode_ = 0;           ///< 2: every member `sure`, one first-writer table (DR_SNAP 2); 1: DR_NOCROSS
+    u32 group_tab_at_ = 0;        ///< the group's table in bins_, plus one (written when it closes)
+    u64 group_pixels_ = 0;        ///< the members' box pixels
+    std::vector<u64> group_key_;  ///< the members' self_order_ok keys, each followed by its length
+    struct GroupMemo {
+        std::vector<u64> key;  ///< empty: unused
+        u8 waves = 0;
+    };
+    static constexpr u32 kGroupMemo = 64;
+    std::vector<GroupMemo> gmemo_;
+    std::vector<u64> gkey_;         ///< scratch: the candidate group's key
+    std::vector<u32> gtab_;         ///< scratch: the group's first-writer table
+    std::vector<u32> posf_, posl_;  ///< group_walk: by word, x | y << 16 of the first / last writer
+    /// Dispatches the open group, if any.
+    void close_wave_group();
+    /// The schedules standing for the open group with `m` appended, its key
+    /// in gkey_ (0: none); memoized like self_order_ok.
+    u8 group_order(const WaveMember& m);
+    /// self_order_walk's schedule conditions over the open group plus `m`
+    /// as one sequence in CPU order, levels a * x + b * y on the buffer.
+    u8 group_walk(const WaveMember& m);
 
     GsMemory& mem_;
     Rasterizer& raster_;

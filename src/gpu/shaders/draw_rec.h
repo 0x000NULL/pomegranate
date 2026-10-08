@@ -144,7 +144,10 @@
 #define DR_CLUT_IDX 169
 #define DR_CLUT_MASK 170
 #define DR_CLUT_C16 171
-#define DR_WORDS 172
+// M12 (#130): a wave group member's first order: its pixels' orders (the
+// first-writer table's k) run on from the members before it.
+#define DR_KBASE 172
+#define DR_WORDS 173
 
 // Kinds (detail::TexKind).
 #define TK_NONE 0

@@ -892,6 +892,96 @@ TEST_CASE("GPU GS: self-sampling prims drawn in levels match the synchronous GS"
     CHECK(cpu > 10);
 }
 
+// M12 (#130): runs of wave prims side by side - God of War II's blur is
+// eight 32 x 256 strips across one buffer - drawn as one group (one
+// draw_wave.comp dispatch, levels over their union box) when they share
+// their buffers and every member's schedule stands for the run in CPU
+// order; strips of random widths, taps that do or do not chain across a
+// strip's edge (blur, shrinks, up-right), alpha tests that always write
+// (one first-writer table for the group) or may not, and now and then an
+// overlapping prim or a plain draw that closes the group. Every step
+// identical to the synchronous GS.
+TEST_CASE("GPU GS: runs of wave prims drawn as one group match the synchronous GS") {
+    static constexpr u32 kWaveFramePsm[] = {psm::CT32, psm::CT24, psm::CT16};
+    u64 joined = 0, waves = 0;
+    for (u64 seed = 1; seed <= 4; ++seed) {
+        Rng r{seed * 0x94D049BB133111EBull};
+        Rig g({0u, kGpu});
+        g.fill(r);
+        random_globals(r, g);
+        g.reg(RG::XYOFFSET_1, u64{2048u * 16u} | (u64{2048u * 16u} << 32));
+        g.reg(RG::SCISSOR_1, u64{0} | (u64{639} << 16) | (u64{0} << 32) | (u64{447} << 48));
+        g.reg(RG::ZBUF_1, u64{200} | (u64{psm::Z32 & 0xFu} << 24) | (u64{1} << 32));  // ZMSK
+        for (unsigned run = 0; run < 24; ++run) {
+            const u32 fpsm = r.pick(kWaveFramePsm);
+            g.reg(RG::FRAME_1, u64{0} | (u64{10} << 16) | (u64{fpsm} << 24));
+            g.reg(RG::TEX0_1, u64{0} | (u64{10} << 14) | (u64{fpsm} << 20) | (u64{10} << 26) | (u64{9} << 30) |
+                                  (u64{1} << 34) | (u64{r.below(2)} << 35));
+            g.reg(RG::TEX1_1, (u64{1} << 5) | (u64{1} << 6));
+            g.reg(RG::CLAMP_1, u64{1} | (u64{1} << 2));
+            g.reg(RG::ALPHA_1, r.chance(50) ? 0u : (u64{1} << 2) | (u64{1} << 6));
+            const u32 at = r.below(3);
+            const u64 atest = at == 0   ? 0u
+                              : at == 1 ? u64{1} | (u64{0} << 1) | (u64{1} << 12)
+                                        : u64{1} | (u64{2 + r.below(5)} << 1) | (u64{r.below(256)} << 4) |
+                                              (u64{r.below(4)} << 12);
+            g.reg(RG::TEST_1, atest | (u64{1} << 16) | (u64{1} << 17));
+            // A run: n strips of width sw side by side (or stacked rows of
+            // height sh), each a sprite with the run's taps.
+            const bool across = r.chance(70);
+            const u32 n = 2u + r.below(10);
+            const u32 sw = across ? 4u + r.below(40) : 16u + r.below(120);
+            const u32 sh = across ? 16u + r.below(200) : 4u + r.below(30);
+            const u32 x = r.below(640 - (across ? sw * n : sw)), y = r.below(448 - (across ? sh : sh * n));
+            const u32 how = r.below(r.chance(80) ? 3u : 4u);
+            for (u32 k = 0; k < n; ++k) {
+                const u32 px0 = across ? x + k * sw : x, py0 = across ? y : y + k * sh;
+                auto vert = [&](u32 px, u32 py) {
+                    s32 u = 0, v = 0;
+                    const s32 sx = static_cast<s32>(px), sy = static_cast<s32>(py);
+                    switch (how) {
+                        case 0: u = sx * 16; v = sy * 16; break;
+                        case 1: u = sx * 16 + 8; v = sy * 15 + 8; break;
+                        case 2: u = sx * 15 + 8; v = sy * 16 + 8; break;
+                        default: u = sx * 16 + 24; v = sy * 16; break;
+                    }
+                    g.reg(RG::RGBAQ, u64{r.next()} | (u64{float_bits(1.0f)} << 32));
+                    g.reg(RG::UV, u64{static_cast<u32>(std::max(0, u))} | (u64{static_cast<u32>(std::max(0, v))} << 16));
+                    g.reg(RG::XYZ2, u64{(2048u + px) * 16u} | (u64{(2048u + py) * 16u} << 16) | (u64{r.next()} << 32));
+                };
+                g.reg(RG::PRIM, prim_type::SPRITE | (1u << 4) | (1u << 8) | (r.chance(20) ? 1u << 6 : 0u));
+                vert(px0, py0);
+                vert(px0 + sw, py0 + sh);
+                if (r.chance(8)) {
+                    // Something that closes the group: an overlapping strip,
+                    // or a plain untextured sprite elsewhere.
+                    if (r.chance(50)) {
+                        g.reg(RG::PRIM, prim_type::SPRITE | (1u << 4) | (1u << 8));
+                        vert(px0 + sw / 2, py0);
+                        vert(px0 + sw / 2 + sw, py0 + sh);
+                    } else {
+                        g.reg(RG::PRIM, prim_type::SPRITE);
+                        g.reg(RG::RGBAQ, u64{r.next()});
+                        g.reg(RG::XYZ2, u64{(2048u + 600u) * 16u} | (u64{(2048u + 400u) * 16u} << 16));
+                        g.reg(RG::XYZ2, u64{(2048u + 620u) * 16u} | (u64{(2048u + 420u) * 16u} << 16));
+                    }
+                }
+            }
+            if (run % 6 == 5 && !g.same("groups")) break;
+        }
+        g.same("groups end");
+        const GpuGs& gpu = static_cast<const GpuGs&>(*g.v[1]->be);
+        const GpuGs::Diag& d = gpu.diag();
+        MESSAGE("seed " << seed << ": wave dispatches " << d.wave_draws[0] + d.wave_draws[1] + d.wave_draws[2]
+                        << ", prims joined " << d.wave_joined << ", cpu " << d.serial_why[2]);
+        joined += d.wave_joined;
+        waves += d.wave_draws[0] + d.wave_draws[1] + d.wave_draws[2];
+        g_counters.clear();
+    }
+    CHECK(joined > 40);
+    CHECK(waves > 20);
+}
+
 // M12 (#123): CRTC captures on the GPU (capture.comp over Crtc::layout)
 // are Crtc::readback's frames. Random display registers - one or both
 // circuits, every merge (MMOD, SLBG, ALP), FIELD / FRAME interlace with
