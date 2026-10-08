@@ -467,6 +467,11 @@ int cmd_bench(int argc, char** argv) {
                         pf(d.cpu_draw_why[2], gpu0.cpu_draw_why[2]), pf(d.cpu_draw_why[3], gpu0.cpu_draw_why[3]),
                         pf(d.batches, gpu0.batches), pf(d.submits, gpu0.submits), pf(d.pages_up, gpu0.pages_up),
                         pf(d.pages_down, gpu0.pages_down));
+            std::printf("gs_gpu pages down per frame by cause: cpu draw %.1f clut %.1f cpu copy %.1f cpu image %.1f "
+                        "capture %.1f sync %.1f\n",
+                        pf(d.pages_down_why[0], gpu0.pages_down_why[0]), pf(d.pages_down_why[1], gpu0.pages_down_why[1]),
+                        pf(d.pages_down_why[2], gpu0.pages_down_why[2]), pf(d.pages_down_why[3], gpu0.pages_down_why[3]),
+                        pf(d.pages_down_why[4], gpu0.pages_down_why[4]), pf(d.pages_down_why[5], gpu0.pages_down_why[5]));
             std::printf("gs_gpu tiles per frame: %.1f walking %.1f prims, longest walks %.1f\n",
                         pf(d.tiles, gpu0.tiles), pf(d.tile_prims, gpu0.tile_prims), pf(d.chain, gpu0.chain));
             std::printf("gs_gpu recording per frame: box tiles %.1f, self-sampling prims %.1f, self_order_ok "

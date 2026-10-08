@@ -26,6 +26,7 @@
 #include "common/types.h"
 #include "gs/gs_crtc.h"
 #include "gs/gs_mem.h"
+#include "gs/gs_pages.h"
 #include "gs/gs_state.h"
 
 namespace ps2::gs {
@@ -50,6 +51,15 @@ public:
     /// Returns when every command so far is done (see the contract above).
     /// `wait_tag` is the bench phase tag (common/phase.h) shown while waiting.
     virtual void sync(u8 wait_tag = phase::GsWaitSync) = 0;
+    /// A local->host transfer is about to read `pages` (GsMemory::trx_read):
+    /// returns when those pages' words in GS memory are final for every
+    /// command so far. Nothing else need be (the CLUT, the page classes and
+    /// the counters wait for the next sync). M12 (DECISIONS #131): the GPU
+    /// GS downloads only those pages.
+    virtual void sync_read(const PageSet& pages, u8 wait_tag) {
+        (void)pages;
+        sync(wait_tag);
+    }
 
     /// The oldest finished capture, if any.
     virtual bool take_capture(Frame& out, u64& index) = 0;

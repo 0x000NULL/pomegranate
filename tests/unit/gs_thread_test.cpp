@@ -1062,3 +1062,74 @@ TEST_CASE("GPU GS: captures on the GPU are the reference readback") {
         g_counters.clear();
     }
 }
+
+// M12 (#131): a local->host download with the GPU GS brings down only the
+// pages it reads (sync_read), not every page the GPU holds, and leaves the
+// rest on the GPU: nothing moves back up afterwards. Downloads of pages the
+// open batch is drawing, of pages drawn in earlier submits and of pages the
+// GPU never touched; every step identical to the synchronous GS.
+TEST_CASE("GPU GS: a local->host download brings down only the pages it reads") {
+    Rng r{0xA0761D6478BD642Full};
+    Rig g({0u, kGpu});
+    g.fill(r);
+    g.reg(RG::FRAME_1, u64{10} << 16);  // FBP 0, FBW 10 (640 pixels), CT32
+    g.reg(RG::SCISSOR_1, (u64{639} << 16) | (u64{447} << 48));
+    const GpuGs& gpu = static_cast<const GpuGs&>(*g.v[1]->be);
+    auto sprites = [&](u32 n) {
+        for (u32 k = 0; k < n; ++k) {
+            const u32 w = 8 + r.below(200), h = 8 + r.below(200);
+            const u32 x = r.below(640 - w), y = r.below(448 - h);
+            g.reg(RG::PRIM, prim_type::SPRITE);
+            g.reg(RG::RGBAQ, r.next());
+            g.reg(RG::XYZ2, u64{x * 16} | (u64{y * 16} << 16));
+            g.reg(RG::XYZ2, u64{(x + w) * 16} | (u64{(y + h) * 16} << 16));
+        }
+    };
+    // The whole frame once, so its pages are on the GPU (again after each
+    // same(), whose sync() hands every page back to the CPU).
+    auto cover = [&] {
+        g.reg(RG::PRIM, prim_type::SPRITE);
+        g.reg(RG::RGBAQ, r.next());
+        g.reg(RG::XYZ2, 0);
+        g.reg(RG::XYZ2, u64{640 * 16} | (u64{448 * 16} << 16));
+    };
+    cover();
+    for (unsigned round = 0; round < 24; ++round) {
+        sprites(round % 3 == 0 ? 300u : 20u);  // some rounds submit, some leave the batch open
+        // A small region: over the frame, or (every fourth round) beyond it,
+        // in pages no draw writes.
+        const u32 w = 4 + r.below(60), h = 4 + r.below(40);
+        const u32 sbp = round % 4 == 3 ? 2048u * 7u / 2u : 0u;  // 3.5 MB: past the 640 x 448 frame
+        const u32 x = r.below(640 - w), y = r.below(448 - h);
+        g.reg(RG::BITBLTBUF, u64{sbp} | (u64{10} << 16));  // SBW 10, CT32
+        g.reg(RG::TRXPOS, u64{x} | (u64{y} << 16));
+        g.reg(RG::TRXREG, u64{w} | (u64{h} << 32));
+        g.reg(RG::TRXDIR, 1);
+        PageSet want;
+        pages::add_rect_wrap(want, GsMemory::swz(psm::CT32, sbp, 10), sbp, x, w, y, h);
+        u32 nwant = 0;
+        want.each([&](u32) { ++nwant; });
+        const u64 down0 = gpu.diag().pages_down;
+        std::vector<std::vector<u8>> got;
+        for (auto& o : g.v) {
+            std::vector<u8> b(size_t{w} * h * 4u + 16u);
+            const size_t n = o->gs.image_read(b);
+            CHECK(n == size_t{w} * h * 4u);
+            b.resize(n);
+            got.push_back(b);
+        }
+        CHECK(got[1] == got[0]);
+        CHECK(gpu.diag().pages_down - down0 <= nwant);
+        // Drawing again over pages that stayed on the GPU uploads nothing.
+        const u64 up0 = gpu.diag().pages_up;
+        sprites(10);
+        CHECK(gpu.diag().pages_up == up0);
+        if (round % 6 == 5) {
+            if (!g.same("download")) break;
+            cover();
+        }
+    }
+    g.same("download end");
+    MESSAGE("pages down " << gpu.diag().pages_down << " up " << gpu.diag().pages_up);
+    g_counters.clear();
+}

@@ -300,7 +300,13 @@ size_t Gs::image_write(std::span<const u8> bytes) {
 
 size_t Gs::image_read(std::span<u8> out) {
     if (!download_active()) return 0;
-    if (async_) async_->sync(phase::GsWaitDownload);  // the download reads memory: every earlier command first
+    if (async_) {
+        // The download reads memory: every earlier command's writes to the
+        // pages it reads first.
+        PageSet ps;
+        pages::add_rect_wrap(ps, GsMemory::swz(trx_.psm, trx_.bp, trx_.bw), trx_.bp, trx_.x0, trx_.w, trx_.y0, trx_.h);
+        async_->sync_read(ps, phase::GsWaitDownload);
+    }
     const size_t n = mem_.trx_read(trx_, out);
     if (n) {
         ++traffic_.download_reads;

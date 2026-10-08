@@ -497,6 +497,7 @@ void GpuGs::to_cpu(const PageSet& need, bool clut) {
         std::memcpy(mem_.words() + u64{p} * (kPageBytes / 4u), rb + u64{p} * kPageBytes, kPageBytes);
         mem_.set_page_class(p, static_cast<u8>(rcls[p]));
         ++diag_.pages_down;
+        ++diag_.pages_down_why[cause_ < 6 ? cause_ : 5];
     });
     gpu_newer_.remove(down);
     if (cl) {
@@ -1654,6 +1655,13 @@ void GpuGs::sync(u8) {
     cpu_only_.all();  // the emulator may now change the mirror (state load, reset)
     clut_at_ = ClutAt::Cpu;
     clut_ver_ = 0;
+}
+
+void GpuGs::sync_read(const PageSet& pages, u8) {
+    // Only the pages read come down; the mirror stays current where it was
+    // (a read changes nothing), so no page moves back up afterwards.
+    cause_ = 5;
+    to_cpu(pages);
 }
 
 bool GpuGs::take_capture(Frame& out, u64& index) {

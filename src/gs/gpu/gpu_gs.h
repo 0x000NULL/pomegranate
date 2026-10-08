@@ -37,7 +37,8 @@
 // both. A GPU op first uploads the pages it touches that only the CPU holds
 // (their words and layout class), then its writes leave those pages newer
 // on the GPU. A CPU op first downloads the pages it touches that are newer
-// on the GPU (a draw its footprint, a capture the pages shown; sync() every
+// on the GPU (a draw its footprint, a capture the pages shown, a
+// local->host transfer the pages it reads - sync_read, #131; sync() every
 // page); a CLUT load whose source is newer on the GPU runs there. After a
 // CPU draw the pages it may write count as newer on the CPU, and after
 // sync() every page does: the emulator may change the mirror then (state
@@ -87,6 +88,7 @@ public:
     void image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::span<const u8> bytes) override;
     void capture(const GsPriv& priv, bool odd_field, u64 index) override;
     void sync(u8 wait_tag = phase::GsWaitSync) override;
+    void sync_read(const PageSet& pages, u8 wait_tag) override;
     bool take_capture(Frame& out, u64& index) override;
     u64 captures_in_flight() const override { return caps_.size(); }
     void wait_capture() override;
@@ -118,6 +120,7 @@ public:
         /// kSubmitPrims recorded.
         u64 submit_why[9]{};
         u64 pages_up = 0, pages_down = 0;
+        u64 pages_down_why[6]{};  ///< pages_down by submit_why's first six causes
         u64 gpu_cluts = 0, cpu_cluts = 0;  ///< CLUT loads by where they ran
         u64 gpu_captures = 0, cpu_captures = 0;  ///< captures by where they ran
         u64 clut_ups = 0, clut_downs = 0, clut_vers = 0;  ///< CLUT moves, and versions copied for draws
