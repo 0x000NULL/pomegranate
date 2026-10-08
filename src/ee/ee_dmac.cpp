@@ -498,6 +498,7 @@ bool EeDmac::move_data(unsigned ch, size_t budget, size_t& moved, bool& stalled)
 void EeDmac::src_step(unsigned ch, Cycles now) {
     Channel& c = ch_[ch];
     Engine& e = eng_[ch];
+    const bool retry = e.stalled;  // a stall retry (a kick clears stalled first)
     e.pending = false;
     e.ev = EventId{};
     e.stalled = false;
@@ -678,7 +679,15 @@ void EeDmac::src_step(unsigned ch, Cycles now) {
         }
     }
 
-    const Cycles delay = stalled ? (e.kick_seen ? Cycles{1} : kDmaStallPoll)
+    // M12 S4: a stall some device will kick waits for the kick (the backstop
+    // only catches a lost one); others poll every kDmaStallPoll.
+    const bool to_mem = ch == dmac::CH_VIF1 && (c.chcr & dmac::chcr::DIR) == 0;
+    const bool woken = ch == dmac::CH_VIF0 || (ch == dmac::CH_VIF1 && !to_mem) || ch == dmac::CH_GIF || mfifo_drain(ch);
+    if (retry && woken && moved + tags != 0) {
+        STUB("ee.dmac", "lost wake: a stalled channel's backstop retry took data");
+        ++probe::g_sync.dma_lost_wake;
+    }
+    const Cycles delay = stalled ? (e.kick_seen ? Cycles{1} : woken ? kDmaStallBackstop : kDmaStallPoll)
                                  : static_cast<Cycles>(std::max<size_t>(moved + tags, 1)) * kEeCyclesPerQw;
     if (probe::g_sync.on && ch < probe::g_sync.dma_poll_armed.size()) {  // M12 S3 diagnostics
         probe::SyncProbe& p = probe::g_sync;

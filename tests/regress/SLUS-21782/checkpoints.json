@@ -4,7 +4,7 @@
     { "frame": 330, "crc": "24ac5e5b", "note": "no memory card dialog: 'No memory card (for PS2) inserted in MEMORY CARD slot 1 ... Start the game anyway?' Yes / No (cursor on No)" },
     { "frame": 1460, "crc": "b83c445c", "tier": "T1", "note": "title menu: Persona 4 logo on the yellow school-corridor art, LOAD GAME / NEW GAME / CONFIG (cursor on LOAD GAME)" },
     { "frame": 2160, "crc": "e6946e5f", "note": "New Game difficulty prompt: 'Once you have begun, this setting cannot be changed without restarting the game. Continue?' with the Yes choice box" },
-    { "frame": 6600, "crc": "cba1fa03", "note": "Velvet Room: Igor and Margaret in the blue limousine interior (opening scene, before Igor's dialogue)" },
+    { "frame": 6600, "crc": "4073835d", "note": "Velvet Room: Igor and Margaret in the blue limousine interior (opening scene, before Igor's dialogue)" },
     { "frame": 7500, "crc": "6ffb1b1f", "tier": "T2", "note": "name entry 'Enter your last name.': empty name field, keyboard cursor on A (before the scripted Right, Right, Cross)" },
     { "frame": 7700, "crc": "5ef01453", "tier": "T2", "note": "same screen after the input: keyboard cursor moved to C and 'C' typed into the last-name field" }
   ]

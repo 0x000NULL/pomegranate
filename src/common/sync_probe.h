@@ -40,6 +40,9 @@ struct SyncProbe {
 
     std::array<u64, static_cast<size_t>(Touch::Count)> touch{};       ///< every touch
     std::array<u64, static_cast<size_t>(Touch::Count)> touch_busy{};  ///< touches while VU1 is busy
+    /// M12 S4: stall backstop retries that took data (a missing kick).
+    /// Counted with or without the probe on; never read by emulation.
+    u64 dma_lost_wake = 0;
     u64 vu1_starts = 0;        ///< VU1 microprogram starts
     u64 idle_restart = 0;      ///< transfer end after the program -> end hook restarted VU1 (split case 1)
     u64 epilogue_restart = 0;  ///< run_to's epilogue restarted VU1 (split case 2)

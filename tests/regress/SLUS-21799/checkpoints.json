@@ -7,8 +7,8 @@
     { "frame": 1980, "crc": "754acaf7", "note": "New Game: Please select a game mode, Beginner / Standard (cursor) / Proud" },
     { "frame": 12900, "crc": "1214fdb3", "note": "opening movie: Sora in the dark surrounded by a flock of pale flying shapes" },
     { "frame": 19500, "crc": "714814e0", "note": "in-engine event: Sora, Donald and Goofy before the door of Castle Oblivion" },
-    { "frame": 24000, "crc": "0d031b66", "note": "SELECT WORLD: the Traverse Town world card with the tip Left analog stick: Select card" },
-    { "frame": 27900, "crc": "d8beb00e", "note": "Traverse Town at night: Sora alone in the first district, This cannot be right speech bubble" },
+    { "frame": 24000, "crc": "624d1b9d", "note": "SELECT WORLD: the Traverse Town world card with the tip Left analog stick: Select card" },
+    { "frame": 27900, "crc": "cf6a27ee", "note": "Traverse Town at night: Sora alone in the first district, This cannot be right speech bubble" },
     { "frame": 34460, "crc": "a5d7e0ad", "tier": "T2", "note": "in game, player control: Sora with the Keyblade in the Traverse Town plaza, card deck HUD bottom left, Left analog stick: Move tip, a Shadow Heartless ahead; stick still centred" },
     { "frame": 34600, "crc": "5244a423", "tier": "T2", "note": "after 120 frames of left stick: Sora has run left to the stone wall and planter and the camera has turned with him" }
   ]

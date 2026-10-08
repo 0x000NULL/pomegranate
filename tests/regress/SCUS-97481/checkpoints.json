@@ -3,8 +3,8 @@
   "mc1": "fresh",
   "checkpoints": [
     { "frame": 120, "crc": "6a7be844", "note": "Sony Computer Entertainment presents card" },
-    { "frame": 600, "crc": "ad43a576", "tier": "T1", "note": "title screen: GOD OF WAR II logo, New Game / Load / Options / Treasures, (X) = Select, dark background" },
-    { "frame": 700, "crc": "98fd38aa", "note": "after Cross on New Game: Choose Difficulty menu, Mortal / Spartan (normal, highlighted) / God / Titan" },
+    { "frame": 600, "crc": "580fe51d", "tier": "T1", "note": "title screen: GOD OF WAR II logo, New Game / Load / Options / Treasures, (X) = Select, dark background" },
+    { "frame": 700, "crc": "8e9f6f7a", "note": "after Cross on New Game: Choose Difficulty menu, Mortal / Spartan (normal, highlighted) / God / Titan" },
     { "frame": 4000, "crc": "2770e1e7", "note": "opening cutscene after Spartan: Kratos and a woman in gold armour talking in the rain" },
     { "frame": 9000, "crc": "dce9c13e", "note": "opening cutscene: a giant glowing Kratos descending in a stone hall, soldiers at the bottom" },
     { "frame": 9120, "crc": "23f3b991", "note": "last lit frame of the cutscene: Kratos standing in the shaft of light in the hall, soldiers in the foreground; the screen goes black at ~9135 and stays black" }

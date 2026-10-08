@@ -151,3 +151,49 @@ TEST_CASE("Scheduler: Rational::nth is exact and overflow-free at large n") {
         CHECK((d == 18743 || d == 18744));
     }
 }
+
+// M12 S4 (DECISIONS #125): each event is dispatched at its own `at`, a
+// running unit's clock is what now() (and schedule_in) stamp with, and an
+// event scheduled under the EE's horizon ends its slice.
+TEST_CASE("Scheduler: events fire at their own time; producers stamp with their clock") {
+    Trace trace;
+    Scheduler s;
+    s.bind(EventKind::Test, &trace, &record_fn);
+    s.schedule(EventKind::Test, 30, 1);
+    s.schedule(EventKind::Test, 10, 2);
+    s.advance_to(100);
+    REQUIRE(trace.nows.size() == 2);
+    CHECK(trace.params[0] == 2);
+    CHECK(trace.nows[0] == 10);
+    CHECK(trace.nows[1] == 30);
+    CHECK(s.now() == 100);
+
+    // A unit ahead of the last dispatch stamps with its own clock.
+    Cycles unit = 140;
+    s.set_clock(&unit);
+    CHECK(s.now() == 140);
+    s.schedule_in(EventKind::Test, 5, 3);
+    unit = 90;  // behind: now() stays at the last dispatch
+    CHECK(s.now() == 100);
+    s.set_clock(nullptr);
+    CHECK(s.next_deadline() == 145);
+    s.advance_to(200);
+    CHECK(trace.nows.back() == 145);
+}
+
+TEST_CASE("Scheduler: an event scheduled under the horizon calls the horizon callback once") {
+    Scheduler s;
+    int stops = 0;
+    s.set_horizon(500, [](void* self) { ++*static_cast<int*>(self); }, &stops);
+    s.schedule(EventKind::Test, 600, 0);  // past the horizon
+    CHECK(stops == 0);
+    s.schedule(EventKind::Test, 300, 0);
+    CHECK(stops == 1);
+    s.schedule(EventKind::Test, 400, 0);  // the horizon moved to 300
+    CHECK(stops == 1);
+    s.schedule(EventKind::Test, 200, 0);
+    CHECK(stops == 2);
+    s.set_horizon(Scheduler::kNoHorizon);
+    s.schedule(EventKind::Test, 1, 0);
+    CHECK(stops == 2);
+}

@@ -4,8 +4,8 @@
   "checkpoints": [
     { "frame": 1500, "crc": "b19186e3", "note": "attract screen: holographic planets over the blue grid, PRESS START BUTTON TO BEGIN" },
     { "frame": 1800, "crc": "01fff569", "note": "after Start: PICK A PROFILE panel (empty list, CREATE), Back/Accept prompts" },
-    { "frame": 3000, "crc": "4a001f69", "tier": "T1", "note": "main menu: Star Wars Battlefront logo, MAIN MENU Singleplayer/Multiplayer/Splitscreen/Tutorials/Options (profile PLAYER 1 created, difficulty chosen and saved to the fresh card on the way)" },
-    { "frame": 6940, "crc": "c6c2999e", "tier": "T2", "note": "in game, Battle of Naboo: battle droid on the grass facing the open hills, an astromech droid to the right, crosshair, minimap bottom left, 50/200 ammo, before the stick input" },
-    { "frame": 7050, "crc": "79107cec", "tier": "T2", "note": "after right stick held right 6950-7010: camera and droid turned away from the hills, now facing a grassy slope with trees at the top; minimap rotated to match" }
+    { "frame": 3000, "crc": "81fef624", "tier": "T1", "note": "main menu: Star Wars Battlefront logo, MAIN MENU Singleplayer/Multiplayer/Splitscreen/Tutorials/Options (profile PLAYER 1 created, difficulty chosen and saved to the fresh card on the way)" },
+    { "frame": 6940, "crc": "c133e52c", "tier": "T2", "note": "in game, Battle of Naboo: battle droid on the grass facing the open hills, an astromech droid to the right, crosshair, minimap bottom left, 50/200 ammo, before the stick input" },
+    { "frame": 7050, "crc": "0880c419", "tier": "T2", "note": "after right stick held right 6950-7010: camera and droid turned away from the hills, now facing a grassy slope with trees at the top; minimap rotated to match" }
   ]
 }

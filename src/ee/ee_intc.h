@@ -8,6 +8,7 @@
 // INT0 level = (stat & mask) != 0, pushed to the IrqLine only on change.
 // Sources: ps2tek "INTC"; ps2sdk ee/kernel/include/kernel.h (line numbers).
 #pragma once
+#include "common/scheduler.h"
 #include "common/triage.h"
 #include "common/types.h"
 #include "ee/io_device.h"
@@ -52,6 +53,12 @@ public:
 
     void serialize(Stream& s);      ///< "INTC" v1
 
+    /// M12 S4 (DECISIONS #125): while VU1 runs ahead of the EE in a slice
+    /// (Machine::run), a raise becomes an EventKind::IntcRaise at `s`'s
+    /// now() - VU1's clock - so the EE sees the line when VU1 raised it, not
+    /// at the slice start. nullptr: raise at once. Transient, never saved.
+    void set_defer(Scheduler* s) { defer_ = s; }
+
     /// M8 hang triage: per-line raise / acknowledge counts and times
     /// (common/triage.h). Diagnostic only: not saved, not hashed, never read
     /// by emulation; reset() clears it. `clock` = the EE cycle counter.
@@ -65,6 +72,7 @@ private:
     u32 stat_ = 0;
     u32 mask_ = 0;
     bool level_ = false;            ///< last level pushed to line_
+    Scheduler* defer_ = nullptr;    ///< set_defer
     triage::IrqLineStats diag_;     ///< diagnostic only (not serialized)
 };
 

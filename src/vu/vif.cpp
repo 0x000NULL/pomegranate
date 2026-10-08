@@ -783,6 +783,7 @@ void Vif::write32(u32 addr, u32 value) {
                 reset();
                 err_ = keep_err;
                 LOG(vif, "%s: reset", name());
+                if (dmac_) dmac_->kick(n_ ? ee::dmac::CH_VIF1 : ee::dmac::CH_VIF0);  // M12 S4: no stall poll
             }
             if (value & V::fbrst::FBK) stat_ |= V::stat::VFS;
             if (value & V::fbrst::STP) {
@@ -807,10 +808,14 @@ void Vif::write32(u32 addr, u32 value) {
             }
             update_vps();
             return;
-        case V::ERR:
+        case V::ERR: {
+            const bool was = stalled_;
             err_ = value & 7u;
             stalled_ = is_stalled(stat_, err_);
+            // M12 S4: a channel held by an ER0/ER1 stall waits for this kick.
+            if (was && !stalled_ && dmac_) dmac_->kick(n_ ? ee::dmac::CH_VIF1 : ee::dmac::CH_VIF0);
             return;
+        }
         case V::MARK:
             mark_ = value & 0xFFFFu;
             stat_ &= ~V::stat::MRK;

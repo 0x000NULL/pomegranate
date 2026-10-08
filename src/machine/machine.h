@@ -280,7 +280,8 @@ public:
     /// slice the EE skipped; `kind` is the event kind at the slice's
     /// deadline (EventKind::Count = the kMaxSlice cap or the budget). Not
     /// saved; the machine never reads anything back from it.
-    enum class SliceMark : u8 { Start, Ee, Iop, Vu, Spu2, Events };
+    /// VuAhead comes before Start (M12 S4: VU1 runs ahead of the EE first).
+    enum class SliceMark : u8 { Start, Ee, Iop, Vu, Spu2, Events, VuAhead };
     using SliceHook = void (*)(void* self, SliceMark mark, bool idle, EventKind kind);
     void set_slice_hook(void* self, SliceHook fn) {
         slice_self_ = self;
@@ -348,6 +349,17 @@ private:
     static void vblank_end_hook(void* self, u64 field);
     static void vu_end_hook(void* self, unsigned n);
     static void gif_free_hook(void* self, unsigned path);
+    /// M12 S4 (DECISIONS #125): Scheduler::set_horizon's callback while the
+    /// EE runs (an event it scheduled lands inside the slice: stop there),
+    /// and the EventKind::IntcRaise handler (a line VU1 raised ahead).
+    static void ee_horizon(void* self);
+    static void intc_raise_event(void* self, u64 line, Cycles now);
+    /// VU1 up to `t` before the EE runs its slice, its effects stamped with
+    /// its own clock and its INTC raises deferred to that clock.
+    void vu1_ahead(Cycles t);
+    /// Both VUs up to `t` after the EE (VU0 lags the EE; VU1 is normally
+    /// there already), each stamping with its own clock.
+    void vu_catch_up(Cycles t);
     void install_maps();
     /// M7 (lane T): with a GS thread, wait until it has done every command
     /// and collect its captures; a no-op without one. Called before anything

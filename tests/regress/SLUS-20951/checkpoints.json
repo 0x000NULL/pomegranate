@@ -2,14 +2,14 @@
   "image": "Viewtiful Joe.chd",
   "checkpoints": [
     { "frame": 400, "crc": "72e23b2c", "note": "no memory card prompt: 'Continue without saving?' Yes / Retry" },
-    { "frame": 3900, "crc": "80418524", "tier": "T1", "note": "title menu: Viewtiful Joe logo, NEW GAME / LOAD GAME / OPTIONS" },
-    { "frame": 4080, "crc": "168f948a", "note": "NEW GAME difficulty choice: SWEET / KIDS / ADULTS, the box on ADULTS" },
+    { "frame": 3900, "crc": "220940d4", "tier": "T1", "note": "title menu: Viewtiful Joe logo, NEW GAME / LOAD GAME / OPTIONS" },
+    { "frame": 4080, "crc": "902cb0d0", "note": "NEW GAME difficulty choice: SWEET / KIDS / ADULTS, the box on ADULTS" },
     { "frame": 7140, "crc": "e24eda56", "note": "in-engine opening inside the film strip frame: the Captain Blue movie logo over the city" },
-    { "frame": 19500, "crc": "42b37feb", "note": "opening: Joe stands alone in the jungle of Movieland" },
-    { "frame": 23400, "crc": "e8c49b90", "note": "first in-game view: LIFE and VFX HUD, Joe on the left and a Bianky robot on the right in the jungle" },
-    { "frame": 23700, "crc": "59455e14", "note": "training lesson 01 Saw That One Comin: Joe and a Bianky, the down arrow and the skull icon, caption box" },
+    { "frame": 19500, "crc": "6671158e", "note": "opening: Joe stands alone in the jungle of Movieland" },
+    { "frame": 23400, "crc": "4792f4e9", "note": "first in-game view: LIFE and VFX HUD, Joe on the left and a Bianky robot on the right in the jungle" },
+    { "frame": 23700, "crc": "8002c6c3", "note": "training lesson 01 Saw That One Comin: Joe and a Bianky, the down arrow and the skull icon, caption box" },
     { "frame": 30420, "crc": "b5b4ee58", "note": "training free practice: Joe and a Bianky on the green spotlight, press SELECT caption" },
-    { "frame": 34400, "crc": "f2b11edf", "tier": "T2", "note": "in game, player control: Act 1 jungle, Joe standing at the left edge, full LIFE, 03 lives; stick still centred" },
-    { "frame": 34540, "crc": "50e033e3", "tier": "T2", "note": "after 120 frames of left stick right: Joe has walked right to the middle and the jungle has scrolled with him" }
+    { "frame": 34400, "crc": "fdcc4b3f", "tier": "T2", "note": "in game, player control: Act 1 jungle, Joe standing at the left edge, full LIFE, 03 lives; stick still centred" },
+    { "frame": 34540, "crc": "c37a3eef", "tier": "T2", "note": "after 120 frames of left stick right: Joe has walked right to the middle and the jungle has scrolled with him" }
   ]
 }

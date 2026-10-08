@@ -19,6 +19,7 @@
 #include "common/memory.h"
 #include "common/savestate.h"
 #include "common/scheduler.h"
+#include "common/sync_probe.h"
 #include "ee/ee_dmac.h"
 #include "ee/ee_regs.h"
 #include "sif/sif.h"
@@ -697,16 +698,18 @@ TEST_CASE("EE DMAC: chain started with QWC > 0 sends MADR data first, CHCR.TAG d
 }
 
 TEST_CASE("EE DMAC: a sink accepting fewer quadwords stalls; the rest is retried kDmaStallPoll later") {
+    // toIPU's sink does not promise a kick (M12 S4): it is polled.
     SrcFix f;
+    f.dmac.attach_sink(dmac::CH_TO_IPU, &f.sink);
     for (u32 i = 0; i < 3; ++i) put(f.ee.ram, 0x1000 + i * 16, dq(i));
     f.sink.limit = 1;
-    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
-    f.set(dmac::CH_GIF, dmac::QWC, 3);
-    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    f.set(dmac::CH_TO_IPU, dmac::MADR, 0x1000);
+    f.set(dmac::CH_TO_IPU, dmac::QWC, 3);
+    f.set(dmac::CH_TO_IPU, dmac::CHCR, kNormal);
     const Cycles q = EeDmac::kEeCyclesPerQw;
     CHECK(f.sink.got.size() == 1);  // the first step, at the STR write
-    CHECK(f.reg(dmac::CH_GIF, dmac::MADR) == 0x1010u);
-    CHECK(f.reg(dmac::CH_GIF, dmac::QWC) == 2u);
+    CHECK(f.reg(dmac::CH_TO_IPU, dmac::MADR) == 0x1010u);
+    CHECK(f.reg(dmac::CH_TO_IPU, dmac::QWC) == 2u);
     run_to(f.sched, kDmaStallPoll - 1);
     CHECK(f.sink.got.size() == 1);
     run_to(f.sched, kDmaStallPoll);
@@ -716,11 +719,39 @@ TEST_CASE("EE DMAC: a sink accepting fewer quadwords stalls; the rest is retried
     for (u32 i = 0; i < 3; ++i) CHECK(same(f.sink.got[i], dq(i)));
     // The last retry accepted everything offered: normal pacing again.
     run_to(f.sched, 2 * kDmaStallPoll + q - 1);
-    CHECK(f.running(dmac::CH_GIF));
+    CHECK(f.running(dmac::CH_TO_IPU));
     run_to(f.sched, 2 * kDmaStallPoll + q);
+    CHECK(!f.running(dmac::CH_TO_IPU));
+}
+
+TEST_CASE("EE DMAC: a VIF / GIF sink that refuses waits for kick(), the backstop only catches a lost one") {
+    // M12 S4 (DECISIONS #125): VIF0/VIF1/GIF always kick a stalled channel
+    // when they can take data again, so it is not polled.
+    SrcFix f;
+    for (u32 i = 0; i < 3; ++i) put(f.ee.ram, 0x1000 + i * 16, dq(i));
+    f.sink.limit = 1;
+    f.set(dmac::CH_GIF, dmac::MADR, 0x1000);
+    f.set(dmac::CH_GIF, dmac::QWC, 3);
+    f.set(dmac::CH_GIF, dmac::CHCR, kNormal);
+    CHECK(f.sink.got.size() == 1);
+    run_to(f.sched, 100 * kDmaStallPoll);
+    CHECK(f.sink.got.size() == 1);  // no poll
+    f.dmac.kick(dmac::CH_GIF);      // at now + 1
+    run_to(f.sched, f.sched.now() + 1);
+    CHECK(f.sink.got.size() == 2);
+    // No kick this time: the backstop retries (a lost wake, counted).
+    const u64 lost = probe::g_sync.dma_lost_wake;
+    const Cycles at = f.sched.now();
+    run_to(f.sched, at + kDmaStallBackstop - 1);
+    CHECK(f.sink.got.size() == 2);
+    run_to(f.sched, at + kDmaStallBackstop);
+    REQUIRE(f.sink.got.size() == 3);
+    CHECK(probe::g_sync.dma_lost_wake == lost + 1);
+    for (u32 i = 0; i < 3; ++i) CHECK(same(f.sink.got[i], dq(i)));
+    run_to(f.sched, f.sched.now() + EeDmac::kEeCyclesPerQw);
     CHECK(!f.running(dmac::CH_GIF));
 
-    // A TTE tag quadword refused: the tag is re-read and resent later.
+    // A TTE tag quadword refused: the tag is re-read and resent at the kick.
     f.sink.got.clear();
     f.sink.limit = 0;
     put(f.ee.ram, 0x2000, tag(dmatag::id::END, 1, 0, false, 5, 6));
@@ -732,6 +763,7 @@ TEST_CASE("EE DMAC: a sink accepting fewer quadwords stalls; the rest is retried
     CHECK(f.running(dmac::CH_VIF1));
     CHECK(f.reg(dmac::CH_VIF1, dmac::TADR) == 0x2000u);
     f.sink.limit = static_cast<size_t>(-1);
+    f.dmac.kick(dmac::CH_VIF1);
     run_to(f.sched, f.sched.now() + 1000);
     REQUIRE(f.sink.got.size() == 2);
     CHECK(same(f.sink.got[0], qw4(0, 0, 5, 6)));

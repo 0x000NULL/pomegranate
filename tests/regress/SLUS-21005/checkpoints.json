@@ -5,7 +5,7 @@
     { "frame": 1590, "crc": "1fc684a9", "tier": "T1", "note": "title screen: Kingdom Hearts II logo, Sora, NEW GAME / LOAD (card detected, no dialog)" },
     { "frame": 1760, "crc": "b3087533", "note": "New Game: 'Select Game Mode.' Beginner / Standard / Proud, cursor on Standard Mode" },
     { "frame": 1960, "crc": "9aef1d91", "note": "New Game: 'Select sound type.' Stereo / Pro Logic II / Monaural, cursor on Stereo" },
-    { "frame": 2760, "crc": "ec4b2245", "note": "opening movie (IPU): 'BUENA VISTA GAMES' over the clouds" },
+    { "frame": 2760, "crc": "bb50c8ac", "note": "opening movie (IPU): 'BUENA VISTA GAMES' over the clouds" },
     { "frame": 3000, "crc": "6211c4d7", "note": "first in-engine scene after Skip Scene: Roxas's room, bookshelf with the K boxes (VU1 microcode geometry, DECISIONS VU conditional-branch VI rule)" },
     { "frame": 3400, "crc": "efe84455", "note": "Roxas's room: star lamp, cork board, desk (camera pan)" },
     { "frame": 4100, "crc": "1990f795", "note": "Roxas sitting up on his bed by the window (skinned character, VU1 skinning program)" },
@@ -13,7 +13,7 @@
     { "frame": 4700, "crc": "206cc2b2", "note": "Roxas opens the window (the cutscene used to stop just after, at ~4760: Sony's store-image routine read the GS download from the VIF1 FIFO by PIO, FQC stayed 0)" },
     { "frame": 4900, "crc": "891ec95d", "note": "Roxas at the window sill, the crystal ornament beside him" },
     { "frame": 5700, "crc": "bee1b8ce", "note": "'Twilight Town' title card over the sunset skyline" },
-    { "frame": 6600, "crc": "4135bec6", "note": "the Usual Spot: Hayner and Pence talking (in-engine cutscene)" },
+    { "frame": 6600, "crc": "d806fc73", "note": "the Usual Spot: Hayner and Pence talking (in-engine cutscene)" },
     { "frame": 7500, "crc": "78fbcc43", "note": "after Skip Scene: Roxas in the square, tutorial 'Move the left analog stick to make Roxas run.' (first free roam)" },
     { "frame": 8700, "crc": "027039f4", "tier": "T2", "note": "T2 before: tutorial messages closed, Roxas standing in the square facing the Armor Shop, left stick pushed up this frame" },
     { "frame": 8800, "crc": "40bd9915", "tier": "T2", "note": "T2 after: Roxas has run up toward the Armor Shop and the camera followed (the shop front fills the view)" }

@@ -2,12 +2,12 @@
   "image": "Beyond Good & Evil.chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 960, "crc": "77f33109", "note": "language menu: ENGLISH / FRANCAIS / ESPANOL over the nebula" },
-    { "frame": 1800, "crc": "68e633a6", "tier": "T1", "note": "title menu: BEYOND GOOD & EVIL logo, NEW GAME / LOAD / OPTIONS / BONUS, copyright line" },
-    { "frame": 3600, "crc": "a7160197", "note": "intro after NEW GAME: the planet Hillys from orbit with the sun flaring behind it" },
-    { "frame": 7500, "crc": "1851e3b4", "note": "intro: the lighthouse on its rock under a swirling green sky, a craft on the water" },
-    { "frame": 10800, "crc": "5d87afbf", "note": "opening fight about to start: green crystal shapes on the grass at night, no HUD yet" },
-    { "frame": 10990, "crc": "b92102a8", "tier": "T2", "note": "player control: fight HUD (Jade portrait, two hearts, 2 Eat, X Fight) over the grass among the green crystal shapes, Jade mostly hidden behind them; stick centred" },
-    { "frame": 11200, "crc": "e66a12d7", "tier": "T2", "note": "after 200 frames of left stick: the view has swung left, the crystal cluster now on the right half and dark open ground on the left, still two hearts" }
+    { "frame": 960, "crc": "49e030ad", "note": "language menu: ENGLISH / FRANCAIS / ESPANOL over the nebula" },
+    { "frame": 1800, "crc": "2de25bd5", "tier": "T1", "note": "title menu: BEYOND GOOD & EVIL logo, NEW GAME / LOAD / OPTIONS / BONUS, copyright line" },
+    { "frame": 3600, "crc": "1bbd0359", "note": "intro after NEW GAME: the planet Hillys from orbit with the sun flaring behind it" },
+    { "frame": 7500, "crc": "063e6265", "note": "intro: the lighthouse on its rock under a swirling green sky, a craft on the water" },
+    { "frame": 10800, "crc": "dd04af54", "note": "opening fight about to start: green crystal shapes on the grass at night, no HUD yet" },
+    { "frame": 10990, "crc": "b858af02", "tier": "T2", "note": "player control: fight HUD (Jade portrait, two hearts, 2 Eat, X Fight) over the grass among the green crystal shapes, Jade mostly hidden behind them; stick centred" },
+    { "frame": 11200, "crc": "8e832695", "tier": "T2", "note": "after 200 frames of left stick: the view has swung left, the crystal cluster now on the right half and dark open ground on the left, still two hearts" }
   ]
 }

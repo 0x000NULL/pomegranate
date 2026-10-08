@@ -97,6 +97,10 @@ Machine::Machine(const MachineConfig& cfg)
     core_.attach(ee_bus_, kernel_);
     core_.jit.enabled = cfg.jit;  // M7 lane J: x86-64 block JIT (--jit)
     vu1_.set_jit(cfg.jit && cfg.vu_jit);  // M9: VU1 block JIT
+    // M12 S4: VU starts at the starter's clock (VU1's interrupts at its own:
+    // EventKind::IntcRaise, bound in reset()).
+    vu0_.set_scheduler(&sched_);
+    vu1_.set_scheduler(&sched_);
     // M8 hang triage: interrupt history timestamps (diagnostic only).
     intc_.set_diag_clock(core_.clock());
     iop_intc_.set_diag_clock(iop_core_.clock());
@@ -140,6 +144,7 @@ Machine::Machine(const MachineConfig& cfg)
     vif0_.set_dmac(&dmac_);
     vif1_.set_dmac(&dmac_);
     gif_.set_path_free_hook(this, &Machine::gif_free_hook);
+    gif_.set_state_hook(this, [](void* self) { static_cast<Machine*>(self)->vif1_.gif_path_free(); });
     // M5 (lane I): IPU.
     hub_.set_route(0x20, 0x20, &ipu_);
     hub_.set_route(0x70, 0x70, &ipu_);
@@ -201,6 +206,28 @@ void Machine::frame_captured() {
 }
 
 void Machine::vu_end_hook(void* self, unsigned n) { static_cast<Machine*>(self)->vif(n).vu_ended(); }
+
+void Machine::ee_horizon(void* self) { static_cast<Machine*>(self)->core_.request_stop(ee::StopReason::SliceDone, 0); }
+
+void Machine::intc_raise_event(void* self, u64 line, Cycles) {
+    static_cast<Machine*>(self)->intc_.raise(static_cast<unsigned>(line));
+}
+
+void Machine::vu1_ahead(Cycles t) {
+    sched_.set_clock(vu1_.clock_ptr());
+    intc_.set_defer(&sched_);
+    vu1_.run_to(t);
+    intc_.set_defer(nullptr);
+    sched_.set_clock(nullptr);
+}
+
+void Machine::vu_catch_up(Cycles t) {
+    sched_.set_clock(vu0_.clock_ptr());
+    vu0_.run_to(t);
+    sched_.set_clock(vu1_.clock_ptr());
+    vu1_.run_to(t);
+    sched_.set_clock(nullptr);
+}
 
 void Machine::gif_free_hook(void* self, unsigned path) {
     Machine* m = static_cast<Machine*>(self);
@@ -328,6 +355,7 @@ void Machine::reset() {
     sif_hw_.bind(sched_);
     dmac_.bind(sched_);
     iop_hle_.bind(sched_);
+    sched_.bind(EventKind::IntcRaise, this, &Machine::intc_raise_event);
 
     intc_.reset();
     timers_.reset();
@@ -598,6 +626,15 @@ RunResult Machine::run(const RunBudget& budget) {
         if (vblank_.frames() >= frame_limit) return finish(StopReason::BudgetFrames);
         if (core_.s.cycles >= limit) return finish(StopReason::BudgetCycles);
 
+        // M12 S4 (DECISIONS #125): VU1 runs ahead to the slice's end first.
+        // Its effects (a VIF1 / GIF kick when its program or PATH1 transfer
+        // ends, an interrupt) are events at its own clock, so the slice is
+        // cut there and the EE meets them on time instead of up to a slice
+        // late. VU1 depends on the EE only through DMA (events, in order)
+        // and a few register touches (COP2 syncs it; --vu-sync-stats counts
+        // the rest while VU1 is busy).
+        if (slice_hook_) slice_hook_(slice_self_, SliceMark::VuAhead, core_.s.idle, EventKind::Count);
+        vu1_ahead(std::min(sched_.next_deadline(), limit));
         const Cycles target = std::min(sched_.next_deadline(), limit);
         // M9 wave 6 (stage 0): bench's per-slice timing marks (host side).
         const bool idle_slice = core_.s.idle;
@@ -619,7 +656,7 @@ RunResult Machine::run(const RunBudget& budget) {
             mark(SliceMark::Ee);
             run_iop_to(target);
             mark(SliceMark::Iop);
-            vu_host_.sync(target);
+            vu_catch_up(target);
             mark(SliceMark::Vu);
             {
                 const phase::Scope ps(phase::Spu2);
@@ -641,8 +678,14 @@ RunResult Machine::run(const RunBudget& budget) {
         }
         ee::StopReason sr;
         {
+            // The EE stamps its effects with its own clock, and an event it
+            // schedules inside the slice ends the slice there.
             const phase::Scope ph(phase::Ee);
+            sched_.set_clock(core_.clock());
+            sched_.set_horizon(target, &Machine::ee_horizon, this);
             sr = core_.run_to(target);
+            sched_.set_horizon(Scheduler::kNoHorizon);
+            sched_.set_clock(nullptr);
         }
         if (cfg_.pc_histograms && !core_.s.idle) {
             ee_hist_.add(core_.s.pc);
@@ -652,7 +695,7 @@ RunResult Machine::run(const RunBudget& budget) {
         run_iop_to(core_.s.cycles);
         if (cfg_.pc_histograms && !iop_core_.s.idle) iop_hist_.add(iop_core_.s.pc);
         mark(SliceMark::Iop);
-        vu_host_.sync(core_.s.cycles);
+        vu_catch_up(core_.s.cycles);
         mark(SliceMark::Vu);
         {
             const phase::Scope ps(phase::Spu2);
@@ -700,6 +743,12 @@ RunResult Machine::run(const RunBudget& budget) {
 
 void Machine::run_iop_to(Cycles t) {
     const phase::Scope ph(phase::Iop);
+    // The IOP stamps its effects (IOP DMA, SIF) with its own clock.
+    struct Clock {
+        Scheduler& s;
+        ~Clock() { s.set_clock(nullptr); }
+    } clock{sched_};
+    sched_.set_clock(iop_core_.clock());
     while (iop_core_.s.cycles < t) {
         if (iop_core_.s.halted) return;
         if (iop_core_.s.idle) {

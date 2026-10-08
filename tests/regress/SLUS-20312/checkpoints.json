@@ -2,10 +2,10 @@
   "image": "Final Fantasy X .chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 2200, "crc": "d246e207", "note": "intro: campfire on the ruins at sunset, in-engine scene between two staff credit cards" },
+    { "frame": 2200, "crc": "d540727a", "note": "intro: campfire on the ruins at sunset, in-engine scene between two staff credit cards" },
     { "frame": 2680, "crc": "611e422f", "tier": "T1", "note": "title menu after Start: PlayOnline banner, FINAL FANTASY X logo, NEW GAME / LOAD / INSTALL, cursor on LOAD (card present)" },
-    { "frame": 9700, "crc": "365bc11f", "note": "New Game opening: Tidus on the cliff over the ruined city, subtitle Listen to my story" },
-    { "frame": 14790, "crc": "44d26d34", "tier": "T2", "note": "Zanarkand at night, the dock: Tidus stands at the top of the ramp under player control, before the input" },
-    { "frame": 14900, "crc": "6aee65f8", "tier": "T2", "note": "after Down held 14800-14890: Tidus has walked down the ramp toward the camera, which panned down to the fans at the bottom" }
+    { "frame": 9700, "crc": "2f29ee0c", "note": "New Game opening: Tidus on the cliff over the ruined city, subtitle Listen to my story" },
+    { "frame": 14790, "crc": "e6e5c67b", "tier": "T2", "note": "Zanarkand at night, the dock: Tidus stands at the top of the ramp under player control, before the input" },
+    { "frame": 14900, "crc": "6c7af1e5", "tier": "T2", "note": "after Down held 14800-14890: Tidus has walked down the ramp toward the camera, which panned down to the fans at the bottom" }
   ]
 }

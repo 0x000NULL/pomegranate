@@ -4,9 +4,12 @@
 # T2: the title cursor starts on Load, so Up at 1300 and Cross at 1340 pick New Game; the Luca concert
 # movie (unskipped) runs to about 14900, the in-engine concert and the first battle (Rikku and Paine,
 # from about 17400) are won by Cross every 30 frames (18030..23700, which also advances the dialogue
-# and a second battle; the last press at 23700 is held until 23850); at about 23730 Rikku stands on
-# the Luca plaza under player control and the left stick held up for 90 frames runs her forward,
+# and a second battle; the last press at 23700 is held until 23850); at about 23730 Rikku stood on
+# the Luca plaza under player control and the left stick held up for 90 frames ran her forward,
 # the camera following, into the next group of goons.
+# DECISIONS #125 (M12 S4, VU1 / DMA timing): the second battle now lasts until about 24060 (the stick
+# at 23850 falls inside it), Rikku is under control from about 24180, and the stick held up from
+# 24250 for 90 frames does the run; the events before 24000 are unchanged.
 # Grammar: common/input.h.
 950 0 start
 956 0 none
@@ -395,3 +398,5 @@
 23700 0 cross
 23850 0 ly=0
 23940 0 none
+24250 0 ly=0
+24340 0 none

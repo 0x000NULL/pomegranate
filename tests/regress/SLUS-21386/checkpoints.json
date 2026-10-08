@@ -4,11 +4,11 @@
   "checkpoints": [
     { "frame": 200, "crc": "b6d8c072", "note": "Notice panel: Checking memory card (PS2) in MEMORY CARD slot 1 (fresh card detected)" },
     { "frame": 1700, "crc": "7ed03c27", "tier": "T1", "note": "title menu: Tales of the Abyss emblem over the library, New Game / Continue / Config, (c) Kosuke Fujishima / Namco Bandai" },
-    { "frame": 4440, "crc": "c3014677", "note": "opening anime after New Game at 1800: close-up of a pale-haired woman in white over a sky and planet backdrop" },
+    { "frame": 4440, "crc": "6c7ec5ac", "note": "opening anime after New Game at 1800: close-up of a pale-haired woman in white over a sky and planet backdrop" },
     { "frame": 7500, "crc": "abd7c92f", "note": "caption on black after the anime: Baticul, the Capital of Light / Kingdom of Kimlasca-Lanvaldear / Remday, Rem-Decan 23, ND2018" },
     { "frame": 9300, "crc": "154d0e48", "note": "first in-engine scene after Cross at 9030: red-haired Luke in close-up in his bedroom, bed and lamp behind him" },
     { "frame": 10800, "crc": "2bc1f0e7", "note": "in-engine cutscene: Luke seen from behind on his balcony between white columns and a vase" },
-    { "frame": 12900, "crc": "656cfa89", "tier": "T2", "note": "player control: high camera over Luke's round bedroom, Luke standing at the left by the window, bed in the middle, gramophone at right; stick still centred" },
+    { "frame": 12900, "crc": "227f467a", "tier": "T2", "note": "player control: high camera over Luke's round bedroom, Luke standing at the left by the window, bed in the middle, gramophone at right; stick still centred" },
     { "frame": 13050, "crc": "0288a2bb", "tier": "T2", "note": "after 90 frames of left stick right: Luke has walked to the left side of the bed head and faces it, the camera has panned so the bed and window shift left" }
   ]
 }

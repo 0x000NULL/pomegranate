@@ -86,6 +86,7 @@
 #include "common/log.h"
 #include "common/phase.h"
 #include "common/savestate.h"
+#include "common/scheduler.h"
 #include "common/sync_probe.h"
 #include "ee/ee_intc.h"
 #include "ee/ee_regs.h"
@@ -365,6 +366,7 @@ void Vu::push_flags(Cycles ready) {
 void Vu::start(u32 pc_dwords) {
     if (running_) VU_COUNT("start while running (restarted)");
     if (n_ == 1 && probe::g_sync.on) ++probe::g_sync.vu1_starts;
+    if (!running_ && sched_) clock_ = std::max(clock_, sched_->now());
     running_ = true;
     pc_ = next_pc_ = pc_dwords & pc_mask();
     branch_pending_ = end_pending_ = false;
@@ -408,7 +410,7 @@ void Vu::run_to(Cycles t) {
         xgkick_continue(running_ ? clock_ : std::max(clock_, t));
         if (n_ == 1 && probe::g_sync.on && !was_running && running_) ++probe::g_sync.epilogue_restart;
     }
-    if (!running_ && clock_ < t) clock_ = t;
+    if (!running_ && clock_ < t && !sched_) clock_ = t;
 }
 
 bool Vu::resolve_kick_stall(Cycles limit) {

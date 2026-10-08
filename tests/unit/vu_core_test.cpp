@@ -195,6 +195,58 @@ TEST_CASE("VU core: run_to advances the clock; idle units follow the target") {
     CHECK(f.vu0.pc() == 110);
 }
 
+// M12 S4 (DECISIONS #125): with the machine's scheduler, an idle unit keeps
+// the clock its program ended at, and start() moves it up to the starter's
+// time; INTC raises deferred by Intc::set_defer land at the raiser's clock.
+TEST_CASE("VU core: with a scheduler, a start moves an idle unit's clock to the starter's time") {
+    Fix f;
+    Scheduler sched;
+    f.vu0.set_scheduler(&sched);
+    f.p0(0, NOPU | EB);
+    f.p0(1, NOPU);
+    f.vu0.start(0);  // clock 100, sched now 0
+    CHECK(f.vu0.clock() == 100);
+    f.vu0.run_to(500);
+    CHECK_FALSE(f.vu0.busy());
+    CHECK(f.vu0.clock() == 102);  // stays where the program ended
+    sched.advance_to(300);
+    f.vu0.start(0);
+    CHECK(f.vu0.clock() == 300);
+    f.vu0.run_to(1000);
+    CHECK(f.vu0.clock() == 302);
+}
+
+TEST_CASE("VU core: an INTC raise deferred by set_defer lands at the raiser's clock") {
+    Fix f;
+    Scheduler sched;
+    unsigned seen = 0;
+    Cycles at = 0;
+    struct Ctx {
+        ee::Intc* intc;
+        unsigned* seen;
+        Cycles* at;
+    } ctx{&f.intc, &seen, &at};
+    sched.bind(EventKind::IntcRaise, &ctx, [](void* self, u64 line, Cycles now) {
+        Ctx& c = *static_cast<Ctx*>(self);
+        c.intc->raise(static_cast<unsigned>(line));
+        ++*c.seen;
+        *c.at = now;
+    });
+    Cycles clk = 250;
+    sched.set_clock(&clk);
+    f.intc.set_defer(&sched);
+    f.intc.raise(ee::intc::VU1);
+    f.intc.set_defer(nullptr);
+    sched.set_clock(nullptr);
+    CHECK_FALSE(f.intc.pending(ee::intc::VU1));
+    sched.advance_to(249);
+    CHECK(seen == 0);
+    sched.advance_to(400);
+    CHECK(seen == 1);
+    CHECK(at == 250);
+    CHECK(f.intc.pending(ee::intc::VU1));
+}
+
 TEST_CASE("VU core: force break, FBRST reset, run_to_idle cap, restart while running") {
     Fix f;
     for (u32 pc = 0; pc < 512; ++pc) f.p0(pc, NOPU);

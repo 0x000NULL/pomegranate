@@ -1,9 +1,9 @@
 { "image": "Fantavision (USA).iso",
   "checkpoints": [
-    { "frame": 300, "crc": "2cfc8163", "note": "Sony Computer Entertainment America Presents card" },
-    { "frame": 600, "crc": "518334c5", "note": "intro movie plays (girl on a crate, FANTAVISION logo), whole frame drawn: the black 32-line bands of B1 are gone since DECISIONS #79 (TEST.ZTE = 0 disables the Z write)" },
-    { "frame": 2900, "crc": "bd97a691", "tier": "T1", "note": "title screen after the whole intro movie: rainbow FANTAVISION logo over bursting fireworks, PRESS START BUTTON, (c) 2000 Sony Computer Entertainment line" },
-    { "frame": 3200, "crc": "546a2604", "tier": "T1", "note": "MAIN MENU after Start: Game Start (cursor), Replay, Tutorial, Option, Save/Load settings, Exit on the teal panel" },
-    { "frame": 3500, "crc": "69e72f78", "note": "GAME MENU after Cross: 1P Normal and Hard Game Start, 2P Versus Start, 1P/2P win table, Handicap, Gameset, Reset, Exit" },
-    { "frame": 4100, "crc": "c48df50a", "note": "in game, Stage 1 Night of the South Island: city skyline at night, rising flares, the ring pointer at the centre, score bars (the stick only draws a line from the ring to the screen edge and the ring never moves, so no T2 yet)" }
+    { "frame": 300, "crc": "df71a6da", "note": "Sony Computer Entertainment America Presents card" },
+    { "frame": 600, "crc": "747a82b1", "note": "intro movie plays (girl on a crate, FANTAVISION logo), whole frame drawn: the black 32-line bands of B1 are gone since DECISIONS #79 (TEST.ZTE = 0 disables the Z write)" },
+    { "frame": 2900, "crc": "ac7722be", "tier": "T1", "note": "title screen after the whole intro movie: rainbow FANTAVISION logo over bursting fireworks, PRESS START BUTTON, (c) 2000 Sony Computer Entertainment line" },
+    { "frame": 3200, "crc": "e50f89d3", "tier": "T1", "note": "MAIN MENU after Start: Game Start (cursor), Replay, Tutorial, Option, Save/Load settings, Exit on the teal panel" },
+    { "frame": 3500, "crc": "44414bf8", "note": "GAME MENU after Cross: 1P Normal and Hard Game Start, 2P Versus Start, 1P/2P win table, Handicap, Gameset, Reset, Exit" },
+    { "frame": 4100, "crc": "a36acca6", "note": "in game, Stage 1 Night of the South Island: city skyline at night, rising flares, the ring pointer at the centre, score bars (the stick only draws a line from the ring to the screen edge and the ring never moves, so no T2 yet)" }
   ] }

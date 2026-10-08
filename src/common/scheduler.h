@@ -80,6 +80,7 @@ enum class EventKind : u16 {
     SifPoll,
     Alarm,
     IopKernel,  ///< IOP HLE kernel timed work (alarms, DelayThread, reboot) - M3
+    IntcRaise,  ///< M12 S4: an EE INTC line raised by VU1 ahead of the EE, at VU1's clock
     Test,
     Count,
 };
@@ -94,9 +95,8 @@ struct EventId {
 };
 
 /// `self` is whatever bind() was called with; `param` is whatever schedule()
-/// was called with; `now` is the scheduler's time at the point of dispatch
-/// (== the `t` passed to the advance_to() call that triggered it, which may
-/// be later than the event's own `at` if several events land in one step).
+/// was called with; `now` is the event's own `at` (M12 S4, DECISIONS #125;
+/// before that it was the `t` of the advance_to() that dispatched it).
 using EventFn = void (*)(void* self, u64 param, Cycles now);
 
 /// Single master event queue for the whole machine. Fixed capacity (256
@@ -128,7 +128,24 @@ public:
     bool cancel(EventId id);
     void cancel_all(EventKind kind);
 
-    Cycles now() const { return now_; }
+    /// The time of whoever is running: inside a unit's run (set_clock), that
+    /// unit's own clock when it is ahead of the last dispatch; otherwise the
+    /// time of the event being dispatched, or the last advance_to() target.
+    /// M12 S4: what a producer stamps its effects with (DMA kicks, IOP DMA,
+    /// SIF, a VU start), instead of the slice start (DECISIONS #125).
+    Cycles now() const { return clk_ && *clk_ > now_ ? *clk_ : now_; }
+    /// The running unit's clock for now() (nullptr: none). Machine sets it
+    /// around each unit's run; never set during advance_to().
+    void set_clock(const Cycles* clk) { clk_ = clk; }
+    /// While the EE runs a slice up to `horizon`: an event scheduled before
+    /// it calls `fn(self)` (the EE stops after its current instruction, so
+    /// the slice ends at the event). kNoHorizon turns it off.
+    static constexpr Cycles kNoHorizon = static_cast<Cycles>(~0ull >> 1);
+    void set_horizon(Cycles horizon, void (*fn)(void*) = nullptr, void* self = nullptr) {
+        horizon_ = horizon;
+        horizon_fn_ = fn;
+        horizon_self_ = self;
+    }
     /// min(earliest live event's `at`, now() + kMaxSlice).
     Cycles next_deadline() const;
     /// The kind of the event that sets next_deadline(), or EventKind::Count
@@ -138,10 +155,11 @@ public:
         return evs_[heap_[0]].kind;
     }
 
-    /// Sets now() to `t`, then dispatches every live event with `at <= t`,
-    /// in (at, sequence) order. A callback may itself schedule new events;
-    /// if one lands at or before `t` it is dispatched within this same
-    /// call, so advance_to() only returns once nothing more is due.
+    /// Dispatches every live event with `at <= t`, in (at, sequence) order,
+    /// each with now() = its own `at` (never earlier than the previous
+    /// dispatch), then sets now() to `t`. A callback may itself schedule new
+    /// events; if one lands at or before `t` it is dispatched within this
+    /// same call, so advance_to() only returns once nothing more is due.
     void advance_to(Cycles t);
 
     bool pending(EventKind kind) const;
@@ -181,6 +199,10 @@ private:
     std::array<Binding, static_cast<unsigned>(EventKind::Count)> bindings_{};
     Cycles now_ = 0;
     u64 next_seq_ = 0;
+    const Cycles* clk_ = nullptr;  ///< set_clock (transient, never saved)
+    Cycles horizon_ = kNoHorizon;  ///< set_horizon (transient)
+    void (*horizon_fn_)(void*) = nullptr;
+    void* horizon_self_ = nullptr;
 };
 
 }  // namespace ps2

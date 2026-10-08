@@ -35,6 +35,10 @@ void Intc::sync() {
 void Intc::raise(unsigned line) {
     const u32 bit = line_bit(line);
     if (!bit) return;
+    if (defer_) {
+        defer_->schedule(EventKind::IntcRaise, defer_->now(), line);
+        return;
+    }
     LOG(intc, "raise line %u (stat %04x -> %04x, mask %04x)", line, stat_, stat_ | bit, mask_);
     stat_ |= bit;
     diag_.on_raise(line);

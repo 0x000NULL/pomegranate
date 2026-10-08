@@ -7,9 +7,9 @@
     { "frame": 3900, "crc": "abd39c38", "note": "New Game opening movie: close-up of Rikku with the subtitle Rikku: Y.R.P. in position (the 640-wide movie frame shows the letterboxed picture twice, stacked top and bottom: TODO misrender, not a game screen)" },
     { "frame": 7360, "crc": "b35f6c4f", "note": "concert movie: Yuna singing into a microphone on the Luca stage (picture shown twice, stacked, as at 3900)" },
     { "frame": 14280, "crc": "dd85b533", "note": "FINAL FANTASY X-2 logo card on white at the end of the concert movie (picture shown twice, stacked, as at 3900)" },
-    { "frame": 17400, "crc": "4f8d47ef", "note": "first battle, in engine: Rikku and Paine against the goons on the concert stage, MAIN COMMANDS Attack / Steal / Item menu, HP and MP panel, Active Mode tag" },
-    { "frame": 22740, "crc": "26f81e77", "note": "first field view after the stage fight: Rikku from behind on the Luca plaza, minimap at top left, goons running off ahead" },
-    { "frame": 23840, "crc": "a0d23710", "tier": "T2", "note": "player control after the second battle: Rikku standing on the Luca plaza seen from behind, minimap at top left, a goon in the distance; stick still centred" },
-    { "frame": 23925, "crc": "84585bf9", "tier": "T2", "note": "after 75 frames of left stick up: Rikku has run forward across the plaza and the camera has followed, two goons now beside her" }
+    { "frame": 17400, "crc": "8f5270c8", "note": "first battle, in engine: Rikku and Paine against the goons on the concert stage, MAIN COMMANDS Attack / Steal / Item menu, HP and MP panel, Active Mode tag" },
+    { "frame": 22800, "crc": "cf2874ac", "note": "first field view after the stage fight: Rikku from behind on the Luca plaza, minimap at top left, goons running off ahead" },
+    { "frame": 24240, "crc": "7b1fd26a", "tier": "T2", "note": "player control after the second battle: Rikku standing on the Luca plaza seen from behind, minimap at top left, a goon in the distance; stick still centred (was frame 23840 before DECISIONS #125)" },
+    { "frame": 24325, "crc": "b67d85a4", "tier": "T2", "note": "after 75 frames of left stick up: Rikku has run forward across the plaza and the camera has followed, goons now beside her (was frame 23925 before DECISIONS #125)" }
   ]
 }

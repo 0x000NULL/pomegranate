@@ -103,6 +103,7 @@
 
 namespace ps2 {
 class Stream;
+class Scheduler;
 }
 
 namespace ps2::gs {
@@ -188,7 +189,17 @@ public:
     /// CMSAR / MSCAL immediate), masked to the micro size. A start while
     /// running is a caller bug (VIF waits, EE waits via interlock): counted,
     /// the running program is restarted at the new pc.
+    /// Starts a program at `pc_dwords`. With a scheduler (set_scheduler), an
+    /// idle unit's clock first moves up to the starter's time (M12 S4).
     void start(u32 pc_dwords);
+    /// M12 S4 (DECISIONS #125): the machine's scheduler, whose now() is the
+    /// starter's clock (the EE, a DMA step, VU1 itself). With one, an idle
+    /// unit's clock stays where its program ended instead of following
+    /// run_to's target, and start() moves it up to the starter's time.
+    /// Without one (unit tests), the old rule: idle units follow run_to.
+    void set_scheduler(const Scheduler* s) { sched_ = s; }
+    /// The unit's clock, for Scheduler::set_clock while it runs.
+    const Cycles* clock_ptr() const { return &clock_; }
     /// FBRST FB: stop now (VPU_STAT running clears, end hook fires).
     void force_break();
     bool busy() const { return running_; }
@@ -379,6 +390,7 @@ public:
     bool end_pending_ = false;  ///< E/D/T bit seen: stop after the delay-slot pair
     u32 end_bits_ = 0;
     Cycles clock_ = 0;
+    const Scheduler* sched_ = nullptr;  ///< set_scheduler (wiring, not saved)
     Cycles vf_ready_[32]{};   ///< clock at which vf[i] is ready (FMAC latency)
     Pending q_{}, p_{};
     FlagEntry flags_[kFlagRing]{};

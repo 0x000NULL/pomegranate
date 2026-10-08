@@ -93,13 +93,14 @@ int fail(const char* what, const std::string& detail) {
 constexpr const char* kEventNames[] = {"vblank_start", "vblank_end", "hblank", "ee_timer0", "ee_timer1", "ee_timer2",
                                        "ee_timer3", "iop_timer0", "iop_timer1", "iop_timer2", "iop_timer3",
                                        "iop_timer4", "iop_timer5", "dma_step", "dma_complete", "iop_dma_step",
-                                       "spu2_sample", "ipu_step", "cdvd", "sif_poll", "alarm", "iop_kernel", "test",
+                                       "spu2_sample", "ipu_step", "cdvd", "sif_poll", "alarm", "iop_kernel", "intc_raise", "test",
                                        "cap"};
 static_assert(sizeof(kEventNames) / sizeof(kEventNames[0]) == static_cast<size_t>(EventKind::Count) + 1);
 
 struct SliceStats {
     using Clock = std::chrono::steady_clock;
-    Clock::time_point at[6];
+    Clock::time_point at[7];
+    double ahead = 0;  // this slice's VU1-ahead run (counted as vu)
     u64 slices = 0, idle = 0, busy_slices = 0, busy_mark = 0;
     u64 kinds[static_cast<size_t>(EventKind::Count) + 1]{};
     double part[5]{};  // ee, iop, vu, spu2, events (seconds)
@@ -114,7 +115,9 @@ struct SliceStats {
         SliceStats& s = *static_cast<SliceStats*>(self);
         const unsigned i = static_cast<unsigned>(mark);
         s.at[i] = Clock::now();
+        if (mark == Machine::SliceMark::VuAhead) return;
         if (mark == Machine::SliceMark::Start) {
+            s.ahead = std::chrono::duration<double>(s.at[0] - s.at[6]).count();
             ++s.slices;
             if (idle) ++s.idle;
             ++s.kinds[static_cast<size_t>(kind)];
@@ -127,6 +130,8 @@ struct SliceStats {
             d[k] = std::chrono::duration<double>(s.at[k + 1] - s.at[k]).count();
             s.part[k] += d[k];
         }
+        d[2] += s.ahead;
+        s.part[2] += s.ahead;
         const double others = d[0] + d[1] + d[3];
         if (busy_total() != s.busy_mark)
             ++s.busy_slices;
@@ -153,9 +158,10 @@ struct SliceStats {
                     probe::g_sync.idle_restart, probe::g_sync.epilogue_restart);
         const probe::SyncProbe& sp = probe::g_sync;
         std::printf("vu_sync: dma steps/frame %.0f: stalled %.0f (took nothing %.0f), stall-poll retries %.0f, "
-                    "retries that took data/frame:",
+                    "lost wakes %" PRIu64 ", retries that took data/frame:",
                     static_cast<double>(sp.dma_steps) / nf, static_cast<double>(sp.dma_stalled) / nf,
-                    static_cast<double>(sp.dma_stalled_zero) / nf, static_cast<double>(sp.dma_polls) / nf);
+                    static_cast<double>(sp.dma_stalled_zero) / nf, static_cast<double>(sp.dma_polls) / nf,
+                    sp.dma_lost_wake);
         for (size_t ch = 0; ch < sp.dma_polls_accepted.size(); ++ch)
             if (sp.dma_polls_accepted[ch])
                 std::printf(" ch%zu %.1f", ch, static_cast<double>(sp.dma_polls_accepted[ch]) / nf);

@@ -132,6 +132,17 @@ public:
         free_self_ = self;
         free_fn_ = fn;
     }
+    /// M12 S4 (DECISIONS #125): called, after the path notifications, when
+    /// something VIF1's FLUSH / FLUSHA / DIRECTHL waits read may have changed
+    /// (a packet ended, a PATH3 IMAGE tag's data ended, the PATH3 FIFO
+    /// emptied, CTRL / MODE / MSKPATH3 written). Machine re-checks VIF1's wait
+    /// there; without it a VIF1 held on one of those waits never hears of
+    /// the change when no GIF path was refused (the DMA stall poll used to
+    /// catch it). Construction-time wiring, not saved.
+    void set_state_hook(void* self, void (*fn)(void* self)) {
+        state_self_ = self;
+        state_fn_ = fn;
+    }
     /// Path `path` (1..3) owns the GIF or has a packet in progress.
     bool path_busy(unsigned path) const;
     /// A PATH3 IMAGE transfer is in progress (VIF1 DIRECTHL waits for it).
@@ -193,11 +204,13 @@ private:
     /// Delivers the queued notifications (PATH1 first) unless a push() is
     /// in progress or a delivery is already running further up the stack.
     void flush_notify();
-    u8 notify_mask_ = 0;        ///< bit n: path n gets notify_free (saved)
+    u8 notify_mask_ = 0;        ///< bit n: path n gets notify_free; bit 0: the state hook (saved)
     unsigned push_depth_ = 0;   ///< push() nesting (0 between pushes)
     bool flushing_ = false;     ///< flush_notify is running
     void* free_self_ = nullptr;
     void (*free_fn_)(void*, unsigned) = nullptr;
+    void* state_self_ = nullptr;
+    void (*state_fn_)(void*) = nullptr;
     u64 prims_path_[4]{};
 };
 

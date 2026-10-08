@@ -33,6 +33,12 @@ constexpr size_t kDmaChunkQw = 64;
 /// Retry interval (in EE cycles) after a stalled step (the sink/source
 /// accepted fewer quadwords than offered).
 constexpr Cycles kDmaStallPoll = 128;
+// M12 S4 (DECISIONS #125): a stall whose sink always kicks the channel when it
+// can take data again (VIF0/VIF1 via Vif::resume / FBRST.STC / ERR / RST, the
+// GIF via its path-free notification, an empty MFIFO ring via the fill) waits
+// for that kick; this backstop retry only catches a lost one, which logs
+// "STUB ee.dmac lost wake" and counts in --vu-sync-stats.
+constexpr Cycles kDmaStallBackstop = Cycles{1} << 16;
 
 /// The receiving end of a DMA transfer (e.g. GIF path 3, VIF0/1, SPR write).
 /// `push()` returns how many leading quadwords of `qw` it accepted;

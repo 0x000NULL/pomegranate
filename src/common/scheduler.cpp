@@ -102,11 +102,15 @@ EventId Scheduler::schedule(EventKind kind, Cycles at, u64 param) {
     e.gen = static_cast<u16>(e.gen + 1);
     e.live = true;
     heap_push(slot);
+    if (at < horizon_) {
+        horizon_ = at;
+        if (horizon_fn_) horizon_fn_(horizon_self_);
+    }
     return EventId{slot, e.gen};
 }
 
 EventId Scheduler::schedule_in(EventKind kind, Cycles delta, u64 param) {
-    return schedule(kind, now_ + delta, param);
+    return schedule(kind, now() + delta, param);
 }
 
 bool Scheduler::cancel(EventId id) {
@@ -135,7 +139,6 @@ Cycles Scheduler::next_deadline() const {
 }
 
 void Scheduler::advance_to(Cycles t) {
-    now_ = t;
     for (;;) {
         if (heap_size_ == 0) break;
         const u16 slot = heap_[0];
@@ -143,6 +146,7 @@ void Scheduler::advance_to(Cycles t) {
         if (snapshot.at > t) break;
         heap_pop_root();
         free_slot(slot);
+        if (snapshot.at > now_) now_ = snapshot.at;
 
         const Binding& b = bindings_[static_cast<unsigned>(snapshot.kind)];
         if (b.fn) {
@@ -151,6 +155,7 @@ void Scheduler::advance_to(Cycles t) {
             LOG_ONCE(sched, "unbound event kind fired and was dropped (first occurrence; further hits are silent)");
         }
     }
+    if (t > now_) now_ = t;
 }
 
 bool Scheduler::pending(EventKind kind) const {

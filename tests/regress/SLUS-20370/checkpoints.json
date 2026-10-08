@@ -3,9 +3,9 @@
   "mc1": "fresh",
   "checkpoints": [
     { "frame": 480, "crc": "bd497252", "note": "Disney Interactive logo on white" },
-    { "frame": 1800, "crc": "ac3d1342", "tier": "T1", "note": "title screen: Kingdom Hearts logo, Sora on the shore, NEW GAME / LOAD menu (cursor on NEW GAME)" },
-    { "frame": 2000, "crc": "ab5d4607", "note": "NEW GAME: Select game difficulty level, Normal (cursor) / Expert over the dimmed title" },
-    { "frame": 2200, "crc": "a2688c44", "note": "NEW GAME: Select vibration setting, On (cursor) / Off" },
-    { "frame": 2400, "crc": "91f35c2e", "note": "NEW GAME: Difficulty Normal, Vibration On, Proceed? Yes (cursor) / No" }
+    { "frame": 1800, "crc": "163a531e", "tier": "T1", "note": "title screen: Kingdom Hearts logo, Sora on the shore, NEW GAME / LOAD menu (cursor on NEW GAME)" },
+    { "frame": 2000, "crc": "d4de4048", "note": "NEW GAME: Select game difficulty level, Normal (cursor) / Expert over the dimmed title" },
+    { "frame": 2200, "crc": "1ea9adec", "note": "NEW GAME: Select vibration setting, On (cursor) / Off" },
+    { "frame": 2400, "crc": "8811af9b", "note": "NEW GAME: Difficulty Normal, Vibration On, Proceed? Yes (cursor) / No" }
   ]
 }

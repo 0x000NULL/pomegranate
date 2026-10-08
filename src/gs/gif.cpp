@@ -73,6 +73,7 @@ void Gif::drain_fifo() {
     for (u32 j = static_cast<u32>(k); j < fifo_n_; ++j) fifo_[j - k] = fifo_[j];
     fifo_n_ -= static_cast<u32>(k);
     if (fifo_n_ != 0) path_[3].waiting = true;  // still refused: P3Q, notified at the next release
+    if (fifo_n_ == 0) notify_mask_ = static_cast<u8>(notify_mask_ | 1u);  // M12 S4: VIF1's FLUSHA
 }
 
 size_t Gif::path3_in(std::span<const u128> qw) {
@@ -129,7 +130,12 @@ void Gif::queue_waiters(unsigned except) {
 void Gif::flush_notify() {
     if (push_depth_ != 0 || flushing_) return;
     flushing_ = true;
-    while (notify_mask_ & 0xEu) {
+    while (notify_mask_ & 0xFu) {
+        if (!(notify_mask_ & 0xEu)) {  // M12 S4: the state hook, after the paths
+            notify_mask_ = static_cast<u8>(notify_mask_ & ~1u);
+            if (state_fn_) state_fn_(state_self_);
+            continue;
+        }
         unsigned q = 1;
         while (!(notify_mask_ & (1u << q))) ++q;  // PATH1 > PATH2 > PATH3
         notify_mask_ = static_cast<u8>(notify_mask_ & ~(1u << q));
@@ -280,6 +286,11 @@ size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
         if (!p.tag_pending && p.nloop == 0) {
             // The tag's data is consumed.
             p.tag_pending = true;
+            // M12 S4: a packet's end (FLUSH / FLUSHA) or a PATH3 IMAGE tag's
+            // (DIRECTHL) is what VIF1's waits read.
+            const u32 flg = tag_flg(p.tag_lo);
+            if ((p.tag_lo & GT::EOP) || (path == 3 && (flg == GT::FLG_IMAGE || flg == GT::FLG_IMAGE2)))
+                notify_mask_ = static_cast<u8>(notify_mask_ | 1u);
             if (p.tag_lo & GT::EOP) {
                 p.in_packet = false;
                 owner_ = 0;
@@ -299,6 +310,7 @@ size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
 void Gif::set_path3_vif_mask(bool masked) {
     const bool was = path3_masked();
     vif_m3p_ = masked;
+    if (was != path3_masked()) notify_mask_ = static_cast<u8>(notify_mask_ | 1u);  // M12 S4
     if (was && !path3_masked()) {
         queue_waiters();
         flush_notify();
@@ -365,6 +377,7 @@ void Gif::write32(u32 addr, u32 value) {
             }
             ctrl_ = value & GI::ctrl::PSE;
             if (was_paused && !(ctrl_ & GI::ctrl::PSE)) queue_waiters();
+            wake = static_cast<u8>(wake | 1u);  // M12 S4: the state hook
             // TODO(verify): RST with PSE set still wakes the refused paths
             // (their retry is refused again by the pause).
             notify_mask_ = static_cast<u8>(notify_mask_ | wake);
@@ -375,6 +388,7 @@ void Gif::write32(u32 addr, u32 value) {
             const bool was = path3_masked();
             mode_ = value & (GI::mode::M3R | GI::mode::IMT);
             if (was && !path3_masked()) queue_waiters();
+            notify_mask_ = static_cast<u8>(notify_mask_ | 1u);  // M12 S4: the state hook
             flush_notify();
             return;
         }
@@ -435,7 +449,7 @@ void Gif::serialize(Stream& s) {
         fifo_n_ = 0;
     }
     if (s.loading()) {
-        notify_mask_ &= 0xEu;
+        notify_mask_ &= 0xFu;
         vif_m3p_ = m != 0;
         if (owner_ > 3) owner_ = 0;
     }

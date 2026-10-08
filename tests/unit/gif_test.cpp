@@ -606,6 +606,31 @@ TEST_CASE("GIF: path_busy and path3_image_active follow the packet state") {
     CHECK(!f.gif.path_busy(2));
 }
 
+// M12 S4 (DECISIONS #125): VIF1's FLUSH / FLUSHA / DIRECTHL waits hear of a
+// packet end or a PATH3 IMAGE tag's end through the state hook, even when no
+// GIF path was refused (no path notification at all).
+TEST_CASE("GIF: the state hook fires at a PATH3 IMAGE tag's end and at a packet end") {
+    Fix f;
+    unsigned fired = 0;
+    f.gif.set_state_hook(&fired, [](void* self) { ++*static_cast<unsigned*>(self); });
+    FILE* old = g_log.sink();
+    g_log.set_sink(nullptr);
+    // A PATH3 packet: an IMAGE tag (no EOP) of 1 quadword, then a PACKED tag with EOP.
+    CHECK(f.push(3, {tag(1, false, GT::FLG_IMAGE, 0, 0)}) == 1);
+    CHECK(fired == 0);
+    CHECK(f.push(3, {qw(1, 2, 3, 4)}) == 1);  // the IMAGE data ends; the packet goes on
+    g_log.set_sink(old);
+    CHECK(!f.gif.path3_image_active());
+    CHECK(f.gif.path_busy(3));
+    CHECK(fired == 1);
+    CHECK(f.push(3, texa_packet(5)) == 2);  // EOP
+    CHECK(fired == 2);
+    CHECK(!f.gif.path_busy(3));
+    // A PACKED tag without EOP on PATH2 ends no packet: nothing.
+    CHECK(f.push(2, texa_packet(6, false)) == 2);
+    CHECK(fired == 2);
+}
+
 TEST_CASE("GIF: per-path primitive counters") {
     Fix f;
     const u64 regs = 0x0 | 0x5 << 4;  // PRIM, XYZ2
