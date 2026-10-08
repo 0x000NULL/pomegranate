@@ -3,16 +3,22 @@
 //
 // A block is a straight run of pairs from an entry pc, compiled from the
 // same decoded form as the pair cache (Vu::decode_pair). It ends
-//   - before a pair the JIT does not translate: a lower op of the Generic
-//     class (FDIV / EFU / WAITQ / WAITP / XGKICK / XTOP / XITOP / the R ops /
-//     invalid encodings) or an upper word with the D or T bit (their stop
-//     depends on FBRST at run time);
+//   - before a pair the JIT does not translate: XGKICK, or an upper word
+//     with the D or T bit (their stop depends on FBRST at run time). The
+//     other Generic lower ops (FDIV / EFU / WAITQ / WAITP / XTOP / XITOP / the
+//     R ops / invalid encodings) run inside the block through two helpers
+//     around the upper op, Vu::jit_lower_pre / jit_lower_post (M12 S5,
+//     DECISIONS #126; they were block ends before);
 //   - after a pair with the E bit (the interpreter runs the delay slot and
 //     ends the program);
 //   - after a branch and its delay slot, or after the branch alone when the
 //     slot is itself a branch, carries a flag bit or is not translated (the
 //     interpreter then runs the slot: branch_pending_ is in memory);
 //   - after kMaxPairs pairs.
+// M12 S5 (DECISIONS #126): a block that runs to its end jumps straight to
+// the chain entry of the block compiled for the new pc (VuJit::chain_) when
+// run_to would run one there, skipping the return, the lookup and the
+// prologue; the chained block still verifies itself.
 // The block function `u32 fn(Vu*, Cycles t)` first compares every pair it
 // was compiled from with micro memory (verify on entry, as the EE JIT and
 // the pair cache do: a mismatch returns kStale before anything ran), then
@@ -74,6 +80,7 @@ public:
     u64 pairs_compiled = 0;  ///< M12 S3: pairs in the blocks compiled
     u64 code_bytes = 0;      ///< M12 S3: their host code bytes
     u64 not_run = 0;  ///< run() returned false: the pair went through Vu::step
+    u64 chained = 0;  ///< M12 S5: block-to-block jumps (counted while `upper_stats`)
     /// M9 (bench --jit-stats): upper-op calls of blocks compiled while
     /// `upper_stats` is on, [upper_key(w) * 4 + kind]: kind 0 exec_upper, 1
     /// the pair cache's own handler, 2 emitted inline (W2), 3 an inline op's
@@ -101,14 +108,21 @@ public:
 private:
     struct Entry {
         BlockFn fn[kWays]{};  ///< each verifies itself on entry
+        u32 chain_off[kWays]{};  ///< M12 S5: its chain entry, from fn
         u64 raw0 = 0;         ///< the first pair when `interp` was decided
         bool interp = false;  ///< the first pair is not translated
     };
     /// A new block for `pc` at the front of `e` (the oldest way drops).
     bool compile(Entry& e, u32 pc);
+    /// Way `w` of `e` (it just ran) to the front, and chain_[pc] to it.
+    void front(Entry& e, u32 pc, unsigned w);
 
     Vu& vu_;
     std::unique_ptr<Entry[]> table_;  ///< by pc
+    /// M12 S5 (DECISIONS #126): by pc, the chain entry of the block a block
+    /// ending at that pc jumps to (the most recently run way; null: return
+    /// to VuJit::run). Host side, rebuilt as blocks run.
+    std::unique_ptr<const u8*[]> chain_;
     ee::jit::ExecArena arena_;
     bool init_failed_ = false;
 };

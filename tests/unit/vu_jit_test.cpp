@@ -195,6 +195,7 @@ TEST_CASE("VU JIT: every inline FMAC form on edge operands matches, operand by o
 
 TEST_CASE("VU JIT: a counted transform loop matches and runs compiled") {
     Rig a(true, true, true), b(false, false);
+    a.vu1.jit_diag()->upper_stats = true;  // counts chained blocks (M12 S5)
     for (Rig* g : {&a, &b}) {
         transform_program(*g);
         for (unsigned i = 0; i < 0x400; ++i) {
@@ -218,7 +219,9 @@ TEST_CASE("VU JIT: a counted transform loop matches and runs compiled") {
     }
     CHECK(std::memcmp(a.data(1), b.data(1), a.vu1.data_size()) == 0);
     CHECK(a.r1.vi[3] == 0);
-    CHECK(a.vu1.jit_stats()->blocks_run > 50);
+    // Blocks entered from run_to or chained from the block before (M12 S5).
+    CHECK(a.vu1.jit_stats()->blocks_run + a.vu1.jit_stats()->chained > 50);
+    CHECK(a.vu1.jit_stats()->chained > 0);
     g_counters.clear();
 }
 

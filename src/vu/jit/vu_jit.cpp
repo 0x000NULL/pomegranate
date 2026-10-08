@@ -29,10 +29,12 @@ namespace {
 //   [rsp + 32..39]  UpperOut for the upper op
 //   [rsp + 48..63]  the lower op's VF / VI value read before the upper op
 //   [rsp + 64..71]  the run_to target t
+//   [rsp + 72]      u8 1 once a block was entered by chaining (M12 S5)
 constexpr s32 kUo = 32;
 constexpr s32 kTmp = 48;
 constexpr s32 kT = 64;
-constexpr s32 kFrame = 72;  // 8 pushes + 72 + return address = 144: rsp 16-aligned at calls
+constexpr s32 kChained = 72;
+constexpr s32 kFrame = 88;  // 8 pushes + 88 + return address = 160: rsp 16-aligned at calls
 constexpr Reg kSaved[] = {RBX, RBP, R12, R13, R14, R15, RSI, RDI};
 
 #if defined(_WIN32)
@@ -65,6 +67,8 @@ namespace {
 // Helpers the generated code calls (plain functions, the host ABI).
 void h_kick(Vu* vu);
 u32 h_land(Vu* vu);
+u32 h_lower_pre(Vu* vu, u32 lower);
+u32 h_lower_post(Vu* vu);
 void h_upper(Vu* vu, u32 op, UpperOut* out);
 u32 h_flags(Vu* vu, u32 packed, u32 imm);
 
@@ -102,6 +106,8 @@ struct VuAccess {
     }
     static void kick(Vu* v) { v->xgkick_continue(v->clock_); }
     static u32 land(Vu* v) { return v->land_pending(false) ? 1u : 0u; }
+    static u32 lower_pre(Vu* v, u32 lower) { return v->jit_lower_pre(lower) ? 1u : 0u; }
+    static u32 lower_post(Vu* v) { return v->jit_lower_post() ? 1u : 0u; }
     /// Vu::step_body's Flags class: the value the reader sees and its
     /// commit (VI, or the sticky status / clip for FSSET / FCSET).
     static u32 flags(Vu* v, u32 packed, u32 imm) {
@@ -141,6 +147,8 @@ namespace {
 
 void h_kick(Vu* vu) { VuAccess::kick(vu); }
 u32 h_land(Vu* vu) { return VuAccess::land(vu); }
+u32 h_lower_pre(Vu* vu, u32 lower) { return VuAccess::lower_pre(vu, lower); }
+u32 h_lower_post(Vu* vu) { return VuAccess::lower_post(vu); }
 void h_upper(Vu* vu, u32 op, UpperOut* out) { exec_upper(*vu, op, *out); }
 u32 h_flags(Vu* vu, u32 packed, u32 imm) { return VuAccess::flags(vu, packed, imm); }
 
@@ -148,23 +156,39 @@ using Decoded = VuAccess::Decoded;
 using Lo = VuAccess::Lo;
 using F = VuAccess::F;
 
+/// M12 S5: a Generic lower op run by the jit_lower_pre / jit_lower_post
+/// helpers inside a block: every one but XGKICK (it can stall the unit on
+/// PATH1) and the branch opcodes (never Generic with the fast decoder; kept
+/// out in case).
+bool helper_lower(const Decoded& d) {
+    if (d.ibit || d.lo != Lo::Generic) return false;
+    const u32 lower = static_cast<u32>(d.raw);
+    const u32 op = lower >> 25;
+    if (op >= 0x20u && op <= 0x2Fu) return false;  // B, BAL, JR, JALR, IBxx
+    if (op == 0x40u && (lower & 0x3Fu) >= 0x3Cu && ((((lower >> 6) & 0x1Fu) << 2) | (lower & 3u)) == 0x6Cu)
+        return false;  // XGKICK
+    return true;
+}
+
 /// Can the JIT run this pair (see vu_jit.h)?
 bool translatable(const Decoded& d) {
     const u32 upper = static_cast<u32>(d.raw >> 32);
     if (upper & (kUpperD | kUpperT)) return false;
-    return d.ibit || d.lo != Lo::Generic;
+    return d.ibit || d.lo != Lo::Generic || helper_lower(d);
 }
 bool is_branch(const Decoded& d) { return !d.ibit && d.lo == Lo::Branch; }
 
 class Compiler {
 public:
-    Compiler(Vu& vu, const Offs& o, u64* upper_calls)
-        : vu_(vu), o_(o), mask_(VuAccess::pc_mask(vu)), upper_calls_(upper_calls) {}
+    Compiler(Vu& vu, const Offs& o, u64* upper_calls, const u8* const* chain, u64* chained)
+        : vu_(vu), o_(o), mask_(VuAccess::pc_mask(vu)), upper_calls_(upper_calls), chain_(chain), chained_(chained) {}
 
     /// Emits the block at `pc`; false if its first pair is not translated.
     bool build(u32 pc);
     X64& code() { return a_; }
     unsigned pairs() const { return pairs_; }
+    /// Offset of the chain entry (verify on entry, after the prologue).
+    u32 chain_off() const { return chain_off_; }
 
 private:
     void call(const void* fn) {
@@ -224,13 +248,17 @@ private:
     const Offs& o_;
     const u32 mask_;
     u64* upper_calls_;  ///< VuJit::upper_calls, or nullptr
+    const u8* const* chain_;  ///< VuJit::chain_ (by pc)
+    u64* chained_;            ///< VuJit::chained, or nullptr (stats off)
     X64 a_;
     unsigned pairs_ = 0;
+    u32 chain_off_ = 0;
 };
 
 void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) {
     const u32 lower = static_cast<u32>(d.raw), upper = static_cast<u32>(d.raw >> 32);
-    const Lo L = d.ibit ? Lo::Generic : d.lo;  // Generic here = the I-bit pair
+    const bool helper = helper_lower(d);    // M12 S5: FDIV / EFU / WAIT / XTOP / ... via helpers
+    const Lo L = d.ibit ? Lo::Generic : d.lo;  // Generic here = the I-bit pair, or `helper`
 
     // run_to's loop condition (running_ and no XGKICK stall hold inside a block).
     a_.alu(CMP, R12, mem(RSP, kT), true);
@@ -283,7 +311,15 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
     // The lower op's reads of VF registers (before the upper op writes),
     // and its stores (the upper op never touches memory).
     const Mem tmp = mem(RSP, kTmp);
-    if (L == Lo::StoreQ) {
+    if (helper) {
+        // exec_lower and its stall: the clock may move.
+        flush_clock();
+        a_.mov64(kArg0, RBX);
+        a_.mov_imm32(kArg1, lower);
+        call(reinterpret_cast<const void*>(&h_lower_pre));
+        a_.alu(OR, R13, RAX, false);
+        a_.load64(R12, mem(RBX, o_.clock));
+    } else if (L == Lo::StoreQ) {
         auto store_lanes = [&](bool from_vi) {
             // eax = data offset
             if (from_vi) a_.movzx16(RDX, vi(d.it));
@@ -382,7 +418,15 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
     // integer-branch bookkeeping, VF write, VI write, flags).
     bool alu = false;  // ialu_valid_ after this pair
     switch (L) {
-        case Lo::Generic:  // I bit: the lower word is the immediate
+        case Lo::Generic:
+            if (helper) {  // commit_lower (and ialu_valid_)
+                flush_clock();
+                a_.mov64(kArg0, RBX);
+                call(reinterpret_cast<const void*>(&h_lower_post));
+                a_.alu(OR, R13, RAX, false);
+                break;
+            }
+            // I bit: the lower word is the immediate
             a_.store32_imm(mem(R14, static_cast<s32>(offsetof(VuRegs, i))), lower);
             break;
         case Lo::Nop: break;
@@ -523,7 +567,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, X64::Label exit) 
             break;
         }
     }
-    if (!alu) a_.store8_imm(mem(RBX, o_.ialu_valid), 0);
+    if (!alu && !helper) a_.store8_imm(mem(RBX, o_.ialu_valid), 0);
 
     // Flags changed: push_flags(clock + kFlagLatency).
     {
@@ -614,18 +658,47 @@ bool Compiler::build(u32 pc0) {
     a_.alu_imm(SUB, RSP, kFrame, true);
     a_.mov64(RBX, kArg0);
     a_.store64(mem(RSP, kT), kArg1);
-    // Verify on entry: every pair as compiled.
+    a_.store8_imm(mem(RSP, kChained), 0);
+    // The same for every block of this unit, so a chained block skips them.
     a_.mov_imm64(RSI, reinterpret_cast<u64>(micro));
+    a_.mov_imm64(R14, reinterpret_cast<u64>(&VuAccess::regs(vu_)));
+    a_.mov_imm64(R15, reinterpret_cast<u64>(VuAccess::data(vu_)));
+    a_.mov_imm64(RBP, reinterpret_cast<u64>(fmac_table()));
+    a_.load64(R12, mem(RBX, o_.clock));
+    // M12 S5: the chain entry. Verify on entry: every pair as compiled.
+    chain_off_ = static_cast<u32>(a_.size());
     for (unsigned i = 0; i < n; ++i) {
         a_.mov_imm64(RAX, ds[i].raw);
         a_.alu(CMP, RAX, mem(RSI, static_cast<s32>(pcs[i] * 8u)), true);
         a_.jcc(CC_NE, stale);
     }
-    a_.mov_imm64(R14, reinterpret_cast<u64>(&VuAccess::regs(vu_)));
-    a_.mov_imm64(R15, reinterpret_cast<u64>(VuAccess::data(vu_)));
-    a_.mov_imm64(RBP, reinterpret_cast<u64>(fmac_table()));
-    a_.load64(R12, mem(RBX, o_.clock));
     for (unsigned i = 0; i < n; ++i) pair(pcs[i], ds[i], slot[i], exit);
+    // M12 S5 (DECISIONS #126): the block ran to its end. Go on to the block
+    // at the new pc without leaving generated code when run_to and
+    // VuJit::run would run one there (running, clock < t, no branch or end
+    // pending, no XGKICK stall - none starts inside a block - and a block
+    // compiled for that pc), at its chain entry: it verifies itself, and a
+    // stale one returns kRan (the state is a pair boundary) for run() to
+    // dispatch.
+    a_.cmp8_imm(mem(RBX, o_.end_pending), 0);
+    a_.jcc(CC_NE, exit);
+    a_.cmp8_imm(mem(RBX, o_.branch_pending), 0);
+    a_.jcc(CC_NE, exit);
+    a_.alu(CMP, R12, mem(RSP, kT), true);
+    a_.jcc(CC_GE, exit);
+    a_.load32(RAX, mem(RBX, o_.pc));
+    a_.alu_imm(AND, RAX, static_cast<s32>(mask_), false);
+    a_.mov_imm64(RCX, reinterpret_cast<u64>(chain_));
+    a_.load64(RAX, mem(RCX, RAX, 8, 0));
+    a_.test(RAX, RAX, true);
+    a_.jcc(CC_E, exit);
+    if (chained_) {
+        a_.mov_imm64(RCX, reinterpret_cast<u64>(chained_));
+        a_.alu_imm(ADD, mem(RCX), 1, true);
+    }
+    a_.store8_imm(mem(RSP, kChained), 1);
+    a_.mov_imm64(RSI, reinterpret_cast<u64>(micro));  // the verify base (caller-saved on SysV: helpers clobber it)
+    a_.jmp(RAX);
     a_.bind(exit);
     flush_clock();
     a_.mov_imm32(RAX, VuJit::kRan);
@@ -635,6 +708,8 @@ bool Compiler::build(u32 pc0) {
     for (size_t i = sizeof kSaved / sizeof kSaved[0]; i-- > 0;) a_.pop(kSaved[i]);
     a_.ret();
     a_.bind(stale);
+    a_.cmp8_imm(mem(RSP, kChained), 0);
+    a_.jcc(CC_NE, exit);  // chained into a stale block: earlier blocks ran
     a_.mov_imm32(RAX, VuJit::kStale);
     a_.jmp(out);
     return a_.finish();
@@ -642,12 +717,32 @@ bool Compiler::build(u32 pc0) {
 
 }  // namespace
 
-VuJit::VuJit(Vu& vu) : vu_(vu), table_(std::make_unique<Entry[]>(vu.micro_size() / 8u)) {}
+VuJit::VuJit(Vu& vu)
+    : vu_(vu),
+      table_(std::make_unique<Entry[]>(vu.micro_size() / 8u)),
+      chain_(std::make_unique<const u8*[]>(vu.micro_size() / 8u)) {}
 VuJit::~VuJit() = default;
 
 void VuJit::clear() {
-    for (u32 i = 0; i < vu_.micro_size() / 8u; ++i) table_[i] = Entry{};
+    for (u32 i = 0; i < vu_.micro_size() / 8u; ++i) {
+        table_[i] = Entry{};
+        chain_[i] = nullptr;
+    }
     arena_.reset();
+}
+
+void VuJit::front(Entry& e, u32 pc, unsigned w) {
+    if (w != 0) {  // most recently run first
+        const BlockFn f = e.fn[w];
+        const u32 off = e.chain_off[w];
+        for (unsigned k = w; k > 0; --k) {
+            e.fn[k] = e.fn[k - 1];
+            e.chain_off[k] = e.chain_off[k - 1];
+        }
+        e.fn[0] = f;
+        e.chain_off[0] = off;
+    }
+    chain_[pc] = reinterpret_cast<const u8*>(reinterpret_cast<uintptr_t>(e.fn[0])) + e.chain_off[0];
 }
 
 bool VuJit::compile(Entry& e, u32 pc) {
@@ -663,7 +758,7 @@ bool VuJit::compile(Entry& e, u32 pc) {
         upper_calls = std::make_unique<u64[]>(kUpperKeys * 4);
         not_run_by = std::make_unique<u64[]>(kLowerKeys);
     }
-    Compiler c(vu_, o, upper_stats ? upper_calls.get() : nullptr);
+    Compiler c(vu_, o, upper_stats ? upper_calls.get() : nullptr, chain_.get(), upper_stats ? &chained : nullptr);
     if (!c.build(pc)) {
         std::memcpy(&e.raw0, VuAccess::micro(vu_) + pc * 8u, 8);
         e.interp = true;
@@ -676,8 +771,13 @@ bool VuJit::compile(Entry& e, u32 pc) {
         at = arena_.put(c.code().code.data(), c.code().size());
         if (!at) return false;
     }
-    for (unsigned w = kWays - 1; w > 0; --w) e.fn[w] = e.fn[w - 1];
+    for (unsigned w = kWays - 1; w > 0; --w) {
+        e.fn[w] = e.fn[w - 1];
+        e.chain_off[w] = e.chain_off[w - 1];
+    }
     e.fn[0] = reinterpret_cast<BlockFn>(reinterpret_cast<uintptr_t>(at));
+    e.chain_off[0] = c.chain_off();
+    chain_[pc] = at + c.chain_off();
     e.interp = false;
     ++blocks_compiled;
     pairs_compiled += c.pairs();
@@ -705,11 +805,7 @@ bool VuJit::run(Cycles t) {
     }
     for (unsigned w = 0; w < kWays && e.fn[w]; ++w) {
         if (e.fn[w](&vu_, t) != kRan) continue;
-        if (w != 0) {  // most recently run first
-            const BlockFn f = e.fn[w];
-            for (unsigned k = w; k > 0; --k) e.fn[k] = e.fn[k - 1];
-            e.fn[0] = f;
-        }
+        front(e, pc, w);
         ++blocks_run;
         return true;
     }

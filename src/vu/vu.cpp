@@ -831,6 +831,41 @@ void Vu::step_body(const Decoded& d) {
     }
 }
 
+bool Vu::jit_lower_pre(u32 lower) {
+    // step_body<Lo::Generic>'s lower half before the upper op.
+    LowerOut& lo = jit_lo_;
+    lo = LowerOut{};
+    exec_lower(*this, lower, lo);
+    Cycles wait = clock_;
+    bool force_p = false;
+    if ((lo.wait_q || lo.q_start) && q_.active) wait = std::max(wait, q_.ready);
+    if ((lo.wait_p || lo.p_start) && p_.active) {
+        wait = std::max(wait, p_.ready - 1);
+        force_p = true;
+    }
+    bool flags_changed = false;
+    if (wait != clock_ || force_p) {
+        clock_ = wait;
+        flags_changed = land_pending(force_p);
+        lo = LowerOut{};
+        exec_lower(*this, lower, lo);
+    }
+    return flags_changed;
+}
+
+bool Vu::jit_lower_post() {
+    // step_body<Lo::Generic>'s commit after the upper op.
+    const LowerOut& lo = jit_lo_;
+    ialu_valid_ = lo.int_alu && lo.vi_write && (lo.vi & 15u) != 0;
+    if (ialu_valid_) {
+        ialu_vi_ = static_cast<u8>(lo.vi & 15u);
+        ialu_old_ = r_.vi[ialu_vi_];
+        ialu_next_ = clock_ + 1;
+    }
+    commit_lower(*this, lo);
+    return lo.status_write || lo.clip_write;
+}
+
 void Vu::end_program(u32 stop_bits) {
     drain_pipeline();
     running_ = false;

@@ -303,6 +303,16 @@ private:
     u32 pc_mask() const { return micro_size() / 8u - 1u; }
     /// Land a pending Q (and P when ready or `force_p`); true if status changed.
     bool land_pending(bool force_p);
+    /// M12 S5 (DECISIONS #126): a Generic lower op inside a VU1 JIT block
+    /// (not XGKICK, not a branch), split around the upper op as step_body
+    /// runs it. jit_lower_pre: exec_lower plus the FDIV / EFU / WAIT stall
+    /// (the clock may move); true if a landing changed the flags.
+    /// jit_lower_post: the integer-branch bookkeeping and commit_lower; true
+    /// if it wrote status / clip. `jit_lo_` holds the op between the two
+    /// (host side, never saved: it lives inside one pair).
+    bool jit_lower_pre(u32 lower);
+    bool jit_lower_post();
+    LowerOut jit_lo_{};
     /// Push the current MAC/status/clip to the flag ring, visible at `ready`.
     void push_flags(Cycles ready);
     /// Reset the flag ring to one visible entry holding the register values.

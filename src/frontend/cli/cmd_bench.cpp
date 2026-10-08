@@ -414,8 +414,8 @@ int cmd_bench(int argc, char** argv) {
                     jt.blocks_run - jr0, jt.fallbacks - jf0);
     if (const vu::jit::VuJit* vj = m.vu(1).jit_stats())
         std::printf("vu_jit: compiled %" PRIu64 " stale %" PRIu64 " arena resets %" PRIu64 " blocks run %" PRIu64
-                    " (%" PRIu64 " pairs, %.0f code bytes per pair)\n",
-                    vj->blocks_compiled, vj->stale, vj->arena_resets, vj->blocks_run, vj->pairs_compiled,
+                    " chained %" PRIu64 " (%" PRIu64 " pairs, %.0f code bytes per pair)\n",
+                    vj->blocks_compiled, vj->stale, vj->arena_resets, vj->blocks_run, vj->chained, vj->pairs_compiled,
                     vj->pairs_compiled ? static_cast<double>(vj->code_bytes) / static_cast<double>(vj->pairs_compiled)
                                        : 0.0);
     if (gs_threads > 0) {
