@@ -3,6 +3,8 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
+#include <functional>
+#include <vector>
 
 #include "common/ps2float_avx512.h"
 #include "ee/jit/x64_emitter.h"
@@ -219,12 +221,17 @@ private:
     /// The lanes of `dest` from [src + 4c] to vf[n]; vf_ready_[n] = clock + 4.
     void write_vf(unsigned n, unsigned dest, const Mem& src) {
         if ((n & 31u) == 0 || dest == 0) return;
-        for (unsigned c = 0; c < 4; ++c) {
-            if (!(dest & (8u >> c))) continue;
-            Mem s = src;
-            s.disp += static_cast<s32>(4 * c);
-            a_.load32(RCX, s);
-            a_.store32(vf(n, c), RCX);
+        if (dest == 15u && avx_) {  // M12 S5: one 16-byte move
+            a_.vmovdqu_load(3, src);
+            a_.vmovdqu_store(vf(n, 0), 3);
+        } else {
+            for (unsigned c = 0; c < 4; ++c) {
+                if (!(dest & (8u >> c))) continue;
+                Mem s = src;
+                s.disp += static_cast<s32>(4 * c);
+                a_.load32(RCX, s);
+                a_.store32(vf(n, c), RCX);
+            }
         }
         a_.lea(RCX, mem(R12, 4));
         a_.store64(mem(RBX, static_cast<s32>(o_.vf_ready + 8 * (n & 31u))), RCX);
@@ -249,6 +256,15 @@ private:
     /// `last`: the block's last pair (it stores pc; the others leave it to
     /// the stubs and the next pair, M12 S5).
     void pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::Label exit);
+    /// The upper op through its handler (`count`: the handler-call statistic).
+    void upper_call(const Decoded& d, u32 upper, bool count);
+    /// M12 S5: cold paths emitted after the block's exit stubs, out of the
+    /// hot instruction stream.
+    std::vector<std::function<void()>> cold_;
+    X64::Label push_ = 0;  ///< the block's flag-push subroutine, once has_push_
+    bool has_push_ = false;
+    bool ialu_zero_ = false;  ///< Vu::ialu_valid_ known 0 at this point of the block
+    const bool avx_ = ps2f::avx512::enabled();  ///< VEX moves allowed (AVX-512 hosts have AVX)
     /// pc_ = next_pc_ = `pc` (the pair about to run).
     void store_pc(u32 pc) {
         a_.store32_imm(mem(RBX, o_.pc), pc);
@@ -266,6 +282,31 @@ private:
     u32 chain_off_ = 0;
 };
 
+void Compiler::upper_call(const Decoded& d, u32 upper, bool count) {
+    flush_clock();  // Q-source ops read q_visible()
+    a_.store32_imm(mem(RSP, kUo), 0xFFFFFFFFu);  // vf_written = -1
+    a_.store32_imm(mem(RSP, kUo + 4), 0);        // acc / flags / clip written = false
+    if (upper_calls_ && count) {
+        a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 4 + (d.upfn ? 1 : 0)));
+        a_.alu_imm(ADD, mem(RAX), 1, true);
+    }
+    a_.mov64(kArg0, RBX);
+    a_.mov_imm32(kArg1, upper);
+    a_.lea(kArg2, mem(RSP, kUo));
+    call(d.upfn ? reinterpret_cast<const void*>(d.upfn) : reinterpret_cast<const void*>(&h_upper));
+    const X64::Label nw = a_.new_label();
+    a_.movsxd(RAX, mem(RSP, kUo));
+    a_.test(RAX, RAX, false);
+    a_.jcc8(CC_LE, nw);
+    a_.lea(RCX, mem(R12, 4));
+    a_.store64(mem(RBX, RAX, 8, o_.vf_ready), RCX);
+    a_.bind(nw);
+    a_.movzx8(RAX, mem(RSP, kUo + 5));
+    a_.alu(OR, R13, RAX, false);
+    a_.movzx8(RAX, mem(RSP, kUo + 6));
+    a_.alu(OR, R13, RAX, false);
+}
+
 void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::Label exit) {
     const u32 lower = static_cast<u32>(d.raw), upper = static_cast<u32>(d.raw >> 32);
     const bool helper = helper_lower(d);    // M12 S5: FDIV / EFU / WAIT / XTOP / ... via helpers
@@ -275,26 +316,31 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
     a_.alu(CMP, R12, mem(RSP, kT), true);
     a_.jcc(CC_GE, exit);
 
-    // step(): a due XGKICK transfer moves first.
+    // step(): a due XGKICK transfer moves first (M12 S5: out of line).
     {
-        const X64::Label none = a_.new_label(), go = a_.new_label();
+        const X64::Label cold = a_.new_label(), back = a_.new_label();
         a_.cmp8_imm(mem(RBX, o_.kick_active), 0);
-        a_.jcc8(CC_E, none);
-        a_.cmp8_imm(mem(RBX, o_.kick_refused), 0);
-        a_.jcc8(CC_NE, go);
-        a_.alu(CMP, R12, mem(RBX, o_.kick_at), true);
-        a_.jcc8(CC_L, none);
-        a_.bind(go);
-        flush_clock();
-        store_pc(pc);  // the transfer's hooks see the unit at this pair
-        a_.mov64(kArg0, RBX);
-        call(reinterpret_cast<const void*>(&h_kick));
-        // Defensive: leave if the transfer changed the run state.
-        a_.cmp8_imm(mem(RBX, o_.running), 0);
-        a_.jcc(CC_E, exit);
-        a_.cmp8_imm(mem(RBX, o_.kick_stall), 0);
-        a_.jcc(CC_NE, exit);
-        a_.bind(none);
+        a_.jcc(CC_NE, cold);
+        a_.bind(back);
+        cold_.push_back([this, cold, back, pc, exit] {
+            const X64::Label go = a_.new_label();
+            a_.bind(cold);
+            a_.cmp8_imm(mem(RBX, o_.kick_refused), 0);
+            a_.jcc8(CC_NE, go);
+            a_.alu(CMP, R12, mem(RBX, o_.kick_at), true);
+            a_.jcc(CC_L, back);
+            a_.bind(go);
+            flush_clock();
+            store_pc(pc);  // the transfer's hooks see the unit at this pair
+            a_.mov64(kArg0, RBX);
+            call(reinterpret_cast<const void*>(&h_kick));
+            // Defensive: leave if the transfer changed the run state.
+            a_.cmp8_imm(mem(RBX, o_.running), 0);
+            a_.jcc(CC_E, exit);
+            a_.cmp8_imm(mem(RBX, o_.kick_stall), 0);
+            a_.jcc(CC_NE, exit);
+            a_.jmp(back);
+        });
     }
 
     // FMAC hazard: stall until every VF source is ready.
@@ -309,22 +355,31 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
     // only when one is due (land_pending(false) does nothing before then).
     a_.alu(XOR, R13, R13, false);
     {
-        const X64::Label none = a_.new_label(), go = a_.new_label(), p = a_.new_label();
-        a_.cmp8_imm(mem(RBX, o_.q_active), 0);
-        a_.jcc8(CC_E, p);
-        a_.alu(CMP, R12, mem(RBX, o_.q_ready), true);
-        a_.jcc8(CC_GE, go);
-        a_.bind(p);
-        a_.cmp8_imm(mem(RBX, o_.p_active), 0);
-        a_.jcc8(CC_E, none);
-        a_.alu(CMP, R12, mem(RBX, o_.p_ready), true);
-        a_.jcc8(CC_L, none);
-        a_.bind(go);
-        flush_clock();
-        a_.mov64(kArg0, RBX);
-        call(reinterpret_cast<const void*>(&h_land));
-        a_.movzx8(R13, RAX);
-        a_.bind(none);
+        const X64::Label cold = a_.new_label(), back = a_.new_label();
+        a_.movzx8(RAX, mem(RBX, o_.q_active));
+        a_.movzx8(RCX, mem(RBX, o_.p_active));
+        a_.alu(OR, RAX, RCX, false);
+        a_.jcc(CC_NE, cold);
+        a_.bind(back);
+        cold_.push_back([this, cold, back] {
+            const X64::Label go = a_.new_label(), p = a_.new_label();
+            a_.bind(cold);
+            a_.cmp8_imm(mem(RBX, o_.q_active), 0);
+            a_.jcc8(CC_E, p);
+            a_.alu(CMP, R12, mem(RBX, o_.q_ready), true);
+            a_.jcc8(CC_GE, go);
+            a_.bind(p);
+            a_.cmp8_imm(mem(RBX, o_.p_active), 0);
+            a_.jcc(CC_E, back);
+            a_.alu(CMP, R12, mem(RBX, o_.p_ready), true);
+            a_.jcc(CC_L, back);
+            a_.bind(go);
+            flush_clock();
+            a_.mov64(kArg0, RBX);
+            call(reinterpret_cast<const void*>(&h_land));
+            a_.movzx8(R13, RAX);
+            a_.jmp(back);
+        });
     }
 
     // The lower op's reads of VF registers (before the upper op writes),
@@ -343,6 +398,11 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
         auto store_lanes = [&](bool from_vi) {
             // eax = data offset
             if (from_vi) a_.movzx16(RDX, vi(d.it));
+            if (!from_vi && d.dest == 15u && avx_) {  // M12 S5: one 16-byte move
+                a_.vmovdqu_load(3, vf(d.fs, 0));
+                a_.vmovdqu_store(mem(R15, RAX, 1, 0), 3);
+                return;
+            }
             for (unsigned c = 0; c < 4; ++c) {
                 if (!(d.dest & (8u >> c))) continue;
                 if (!from_vi) a_.load32(RDX, vf(d.fs, c));
@@ -360,6 +420,9 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
         if (d.op == F::MTIR) {
             a_.load32(RAX, vf(d.fs, d.imm & 3u));
             a_.store32(tmp, RAX);
+        } else if (d.op == F::MOVE && avx_) {  // M12 S5: one 16-byte move
+            a_.vmovdqu_load(3, vf(d.fs, 0));
+            a_.vmovdqu_store(tmp, 3);
         } else {
             for (unsigned c = 0; c < 4; ++c) {
                 a_.load32(RAX, vf(d.fs, d.op == F::MR32 ? (c + 1u) & 3u : c));
@@ -416,13 +479,17 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
             a_.store64(mem(RBX, static_cast<s32>(o_.vf_ready + 8 * fm.fd)), RCX);
         }
         a_.alu_imm(OR, R13, 1, false);  // flags_written
-        a_.jmp(upper_done);
-        a_.bind(cold);
-        a_.vzeroupper();
-        if (upper_calls_) {  // the inline op's cold path: an unsafe lane, the handler runs
-            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 4 + 3));
-            a_.alu_imm(ADD, mem(RAX), 1, true);
-        }
+        // The cold path (an unsafe lane: the handler runs) out of line, M12 S5.
+        cold_.push_back([this, cold, upper_done, d, upper] {
+            a_.bind(cold);
+            a_.vzeroupper();
+            if (upper_calls_) {
+                a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 4 + 3));
+                a_.alu_imm(ADD, mem(RAX), 1, true);
+            }
+            upper_call(d, upper, false);
+            a_.jmp(upper_done);
+        });
     }
     // M12 S5 (DECISIONS #127): FTOI / ITOF / ABS / CLIP inline (exact; the
     // pair cache's handlers instruction for instruction, fmac_emit.cpp).
@@ -471,30 +538,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
             }
         }
     }
-    if (!d.up.nop && conv == Conv::None) {
-        flush_clock();  // Q-source ops read q_visible()
-        a_.store32_imm(mem(RSP, kUo), 0xFFFFFFFFu);  // vf_written = -1
-        a_.store32_imm(mem(RSP, kUo + 4), 0);        // acc / flags / clip written = false
-        if (upper_calls_ && !inline_fmac) {
-            a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 4 + (d.upfn ? 1 : 0)));
-            a_.alu_imm(ADD, mem(RAX), 1, true);
-        }
-        a_.mov64(kArg0, RBX);
-        a_.mov_imm32(kArg1, upper);
-        a_.lea(kArg2, mem(RSP, kUo));
-        call(d.upfn ? reinterpret_cast<const void*>(d.upfn) : reinterpret_cast<const void*>(&h_upper));
-        const X64::Label nw = a_.new_label();
-        a_.movsxd(RAX, mem(RSP, kUo));
-        a_.test(RAX, RAX, false);
-        a_.jcc8(CC_LE, nw);
-        a_.lea(RCX, mem(R12, 4));
-        a_.store64(mem(RBX, RAX, 8, o_.vf_ready), RCX);
-        a_.bind(nw);
-        a_.movzx8(RAX, mem(RSP, kUo + 5));
-        a_.alu(OR, R13, RAX, false);
-        a_.movzx8(RAX, mem(RSP, kUo + 6));
-        a_.alu(OR, R13, RAX, false);
-    }
+    if (!d.up.nop && conv == Conv::None && !inline_fmac) upper_call(d, upper, true);
     if (inline_fmac) a_.bind(upper_done);
 
     // The lower op after the upper op, and its commit (Vu::step_body order:
@@ -650,28 +694,45 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
             break;
         }
     }
-    if (!alu && !helper) a_.store8_imm(mem(RBX, o_.ialu_valid), 0);
+    if (!alu && !helper) {
+        // M12 S5: skipped when an earlier pair of this block already stored
+        // it and nothing since could set it (only IAlu and the helper do).
+        if (!ialu_zero_) a_.store8_imm(mem(RBX, o_.ialu_valid), 0);
+        ialu_zero_ = true;
+    } else {
+        ialu_zero_ = false;
+    }
 
     // Flags changed: push_flags(clock + kFlagLatency).
     {
         const X64::Label none = a_.new_label();
         a_.test(R13, R13, false);
         a_.jcc8(CC_E, none);
-        a_.load32(RAX, mem(RBX, o_.flag_head));
-        a_.lea(RCX, mem(RAX, RAX, 2));  // * 3 (entries of 24 bytes)
-        a_.lea(RDX, mem(R12, static_cast<s32>(kFlagLatency)));
-        const s32 e = o_.flags;
-        a_.store64(mem(RBX, RCX, 8, e + static_cast<s32>(offsetof(Vu::FlagEntry, ready))), RDX);
-        const s32 f = e + static_cast<s32>(offsetof(Vu::FlagEntry, f));
-        a_.load32(RDX, mem(R14, static_cast<s32>(offsetof(VuRegs, mac))));
-        a_.store32(mem(RBX, RCX, 8, f + static_cast<s32>(offsetof(FlagSnapshot, mac))), RDX);
-        a_.load32(RDX, mem(R14, static_cast<s32>(offsetof(VuRegs, status))));
-        a_.store32(mem(RBX, RCX, 8, f + static_cast<s32>(offsetof(FlagSnapshot, status))), RDX);
-        a_.load32(RDX, mem(R14, static_cast<s32>(offsetof(VuRegs, clip))));
-        a_.store32(mem(RBX, RCX, 8, f + static_cast<s32>(offsetof(FlagSnapshot, clip))), RDX);
-        a_.alu_imm(ADD, RAX, 1, false);
-        a_.alu_imm(AND, RAX, static_cast<s32>(Vu::kFlagRing - 1u), false);
-        a_.store32(mem(RBX, o_.flag_head), RAX);
+        // M12 S5: one copy of the push per block, called (out of the hot stream).
+        if (!has_push_) {
+            has_push_ = true;
+            push_ = a_.new_label();
+            cold_.push_back([this] {
+                a_.bind(push_);
+                a_.load32(RAX, mem(RBX, o_.flag_head));
+                a_.lea(RCX, mem(RAX, RAX, 2));  // * 3 (entries of 24 bytes)
+                a_.lea(RDX, mem(R12, static_cast<s32>(kFlagLatency)));
+                const s32 e = o_.flags;
+                a_.store64(mem(RBX, RCX, 8, e + static_cast<s32>(offsetof(Vu::FlagEntry, ready))), RDX);
+                const s32 f = e + static_cast<s32>(offsetof(Vu::FlagEntry, f));
+                a_.load32(RDX, mem(R14, static_cast<s32>(offsetof(VuRegs, mac))));
+                a_.store32(mem(RBX, RCX, 8, f + static_cast<s32>(offsetof(FlagSnapshot, mac))), RDX);
+                a_.load32(RDX, mem(R14, static_cast<s32>(offsetof(VuRegs, status))));
+                a_.store32(mem(RBX, RCX, 8, f + static_cast<s32>(offsetof(FlagSnapshot, status))), RDX);
+                a_.load32(RDX, mem(R14, static_cast<s32>(offsetof(VuRegs, clip))));
+                a_.store32(mem(RBX, RCX, 8, f + static_cast<s32>(offsetof(FlagSnapshot, clip))), RDX);
+                a_.alu_imm(ADD, RAX, 1, false);
+                a_.alu_imm(AND, RAX, static_cast<s32>(Vu::kFlagRing - 1u), false);
+                a_.store32(mem(RBX, o_.flag_head), RAX);
+                a_.ret();
+            });
+        }
+        a_.call(push_);
         a_.bind(none);
     }
 
@@ -801,6 +862,7 @@ bool Compiler::build(u32 pc0) {
         if (i != 0) store_pc(pcs[i]);
         a_.jmp(exit);
     }
+    for (auto& f : cold_) f();
     a_.bind(stale);
     a_.cmp8_imm(mem(RSP, kChained), 0);
     a_.jcc(CC_NE, exit);  // chained into a stale block: earlier blocks ran

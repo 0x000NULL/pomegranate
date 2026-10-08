@@ -1298,3 +1298,38 @@ TEST_CASE("VIF: UNPACK runs from the input words match the word-by-word path (ra
     }
     g_counters.clear();
 }
+
+TEST_CASE("VIF: the unmasked MODE 0 UNPACK loop matches the generic one (random streams, random push splits)") {
+    // M12 S5: unpack_plain against the generic per-lane loop it bypasses.
+    for (u64 seed = 1; seed <= 80; ++seed) {
+        URng r{seed * 0xD1B54A32D192ED03ull};
+        const std::vector<u128> q = pack(random_unpacks(r));
+        std::vector<size_t> cuts;
+        for (size_t i = 0; i < q.size();) {
+            const size_t n = std::min<size_t>(q.size() - i, 1u + r.below(r.below(2) ? 3u : 40u));
+            cuts.push_back(n);
+            i += n;
+        }
+        std::vector<u8> state[2];
+        std::vector<u8> data[2];
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            vu::Vif::set_unpack_plain(pass == 1);
+            Fix f;
+            size_t at = 0;
+            for (size_t n : cuts) {
+                CHECK(f.vif1.push(std::span<const u128>(q.data() + at, n)) == n);
+                at += n;
+            }
+            CHECK(f.r1(VR::MARK) == 0x77u);
+            MemoryStream ms;
+            f.vif1.serialize(ms);
+            state[pass] = ms.data();
+            data[pass].assign(f.mem.vu1_data, f.mem.vu1_data + EeMemory::kVu1DataSize);
+        }
+        vu::Vif::set_unpack_plain(true);
+        INFO("seed " << seed);
+        CHECK(state[0] == state[1]);
+        CHECK(data[0] == data[1]);
+    }
+    g_counters.clear();
+}

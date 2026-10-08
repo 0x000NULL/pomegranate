@@ -245,6 +245,10 @@ public:
     }
     /// d = all four lanes of the dword at [m]
     void vpbroadcastd(Xmm d, const Mem& m) { vrm(k66, 2, 0x58, d, 0, m); }
+    /// d = per-lane signed min / max of a and b, d = |s| (VEX.128 0F38, M12 S5).
+    void vpminsd(Xmm d, Xmm a, Xmm b) { vrr(k66, 2, 0x39, d, a, b); }
+    void vpmaxsd(Xmm d, Xmm a, Xmm b) { vrr(k66, 2, 0x3D, d, a, b); }
+    void vpabsd(Xmm d, Xmm s) { vrr(k66, 2, 0x1E, d, 0, s); }
     /// d = all four lanes of s's lane 0
     void vpbroadcastd(Xmm d, Xmm s) { vrr(k66, 2, 0x58, d, 0, s); }
     /// r32 = the four lanes' sign bits
@@ -292,6 +296,11 @@ public:
         ref8(l);
     }
     void call(Reg r) { rr(0xFF, 2, r, false); }
+    /// call rel32 to a label in the same code buffer (M12 S5).
+    void call(Label l) {
+        byte(0xE8);
+        ref(l);
+    }
     void jmp(Reg r) { rr(0xFF, 4, r, false); }
     /// jmp rel32 to an absolute address in the same executable arena;
     /// patched by link() once the code's final address is known.

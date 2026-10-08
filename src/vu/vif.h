@@ -91,6 +91,9 @@ public:
     /// buffered (the default), or word by word (tests compare the two).
     /// Not thread safe against decoding.
     static void set_unpack_runs(bool on);
+    /// M12 S5: the unmasked MODE 0 UNPACK loop (unpack_plain) on / off, for
+    /// the test that checks it against the generic loop.
+    static void set_unpack_plain(bool on);
 
     // --- M5 wiring (construction time, not saved; null = M4 behaviour) --------------
     /// The VU this VIF feeds (MPG/UNPACK memories, MSCAL start, FLUSHE wait,
@@ -174,6 +177,10 @@ private:
     /// The vectors of the UNPACK in progress from the `n` input bytes at `b`
     /// (and the fill cycles), as many as they hold; returns the bytes used.
     u32 unpack_vectors(const u8* b, u32 n);
+    /// M12 S5: unpack_vectors for an unmasked MODE 0 non-filling UNPACK of
+    /// format VN-VL (vif.cpp).
+    template <u32 VN, u32 VL>
+    u32 unpack_plain(const u8* b, u32 nbytes, u32 cl, u32 wl);
     /// up_buf_ / up_nbytes_ exactly as feeding the `nw` words at `src` one
     /// at a time from an empty buffer leaves them, `used` bytes of which
     /// became vectors (the stale bytes past up_nbytes_ are saved state).

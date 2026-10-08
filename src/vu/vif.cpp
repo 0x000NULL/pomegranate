@@ -232,9 +232,11 @@ Vif::Vif(unsigned n, EeMemory& mem, ee::Intc& intc, gs::Gif* gif) : n_(n), mem_(
 
 namespace {
 bool g_unpack_runs = true;
+bool g_unpack_plain = true;
 }  // namespace
 
 void Vif::set_unpack_runs(bool on) { g_unpack_runs = on; }
+void Vif::set_unpack_plain(bool on) { g_unpack_plain = on; }
 
 void Vif::reset() {
     stat_ = err_ = mark_ = cycle_ = mode_ = num_ = mask_ = code_ = 0;
@@ -431,6 +433,80 @@ void Vif::unpack_rest(const u8* src, u32 nw, u32 used, u32 vb) {
     up_nbytes_ = nb;
 }
 
+namespace {
+
+/// M12 S5: one input vector of format VN-VL (VL 3: V4-5) as the four lanes
+/// unpack_vectors' generic loop builds (`usn`: zero extension).
+template <u32 VN, u32 VL>
+inline void unpack_one(const u8* b, bool usn, u32 d[4]) {
+    if constexpr (VL == 3u) {
+        const u32 v = b[0] | (u32{b[1]} << 8);
+        d[0] = (v & 0x1Fu) << 3;
+        d[1] = ((v >> 5) & 0x1Fu) << 3;
+        d[2] = ((v >> 10) & 0x1Fu) << 3;
+        d[3] = ((v >> 15) & 1u) << 7;
+    } else {
+        constexpr u32 cb = 4u >> VL;
+        u32 comp[VN];
+        for (u32 k = 0; k < VN; ++k) {
+            u32 x = 0;
+            std::memcpy(&x, b + k * cb, cb);  // little-endian host
+            if constexpr (cb == 2) {
+                if (!usn) x = static_cast<u32>(static_cast<s32>(static_cast<s16>(x)));
+            } else if constexpr (cb == 1) {
+                if (!usn) x = static_cast<u32>(static_cast<s32>(static_cast<s8>(x)));
+            }
+            comp[k] = x;
+        }
+        if constexpr (VN == 1) {
+            d[0] = d[1] = d[2] = d[3] = comp[0];
+        } else if constexpr (VN == 2) {
+            d[0] = d[2] = comp[0];
+            d[1] = d[3] = comp[1];
+        } else if constexpr (VN == 3) {
+            d[0] = comp[0];
+            d[1] = comp[1];
+            d[2] = comp[2];
+            d[3] = 0;  // TODO(verify) (as the generic loop)
+        } else {
+            d[0] = comp[0];
+            d[1] = comp[1];
+            d[2] = comp[2];
+            d[3] = comp[3];
+        }
+    }
+}
+
+}  // namespace
+
+template <u32 VN, u32 VL>
+u32 Vif::unpack_plain(const u8* b, u32 nbytes, u32 cl, u32 wl) {
+    // No mask, MODE 0, no fill: every lane is the input lane, so each
+    // vector is written whole; the counters live in locals.
+    constexpr u32 vb = VL == 3u ? 2u : VN * (4u >> VL);
+    const bool usn = (code_ & C::UNPACK_IMM_USN) != 0;
+    u8* const mem = data_mem();
+    const u32 qmask = data_qw_mask();
+    u32 used = 0, left = up_left_, addr = up_addr_, cyc = up_cyc_;
+    while (left != 0 && nbytes - used >= vb) {
+        u32 d[4];
+        unpack_one<VN, VL>(b + used, usn, d);
+        std::memcpy(mem + (addr & qmask) * 16u, d, 16);
+        used += vb;
+        --left;
+        ++addr;
+        if (++cyc >= wl) {
+            cyc = 0;
+            if (cl > wl) addr += cl - wl;  // skipping write
+        }
+    }
+    up_left_ = left;
+    up_addr_ = addr;
+    up_cyc_ = cyc;
+    if (used != 0) num_ = n_ ? up_left_ : (up_left_ & 0xFFu);  // as the generic loop: per vector written
+    return used;
+}
+
 u32 Vif::unpack_vectors(const u8* b, u32 nbytes) {
     const u32 c = cmd_ & 0x7Fu;
     u32 used = 0;
@@ -439,6 +515,26 @@ u32 Vif::unpack_vectors(const u8* b, u32 nbytes) {
     const u32 vb = unpack_vec_bytes(c);
     const u32 vn = ((c >> 2) & 3u) + 1u, vl = c & 3u;
     const bool usn = (code_ & C::UNPACK_IMM_USN) != 0;
+    // M12 S5: the common case, unmasked MODE 0 without filling, in one
+    // specialised loop per format (vif_test checks it against this one).
+    if (g_unpack_plain && !(cmd_ & C::UNPACK_MASK_BIT) && (mode_ & 3u) == 0 && !filling && up_left_ != 0) {
+        switch ((vn - 1u) * 4u + vl) {
+            case 0: return unpack_plain<1, 0>(b, nbytes, cl, wl);
+            case 1: return unpack_plain<1, 1>(b, nbytes, cl, wl);
+            case 2: return unpack_plain<1, 2>(b, nbytes, cl, wl);
+            case 4: return unpack_plain<2, 0>(b, nbytes, cl, wl);
+            case 5: return unpack_plain<2, 1>(b, nbytes, cl, wl);
+            case 6: return unpack_plain<2, 2>(b, nbytes, cl, wl);
+            case 8: return unpack_plain<3, 0>(b, nbytes, cl, wl);
+            case 9: return unpack_plain<3, 1>(b, nbytes, cl, wl);
+            case 10: return unpack_plain<3, 2>(b, nbytes, cl, wl);
+            case 12: return unpack_plain<4, 0>(b, nbytes, cl, wl);
+            case 13: return unpack_plain<4, 1>(b, nbytes, cl, wl);
+            case 14: return unpack_plain<4, 2>(b, nbytes, cl, wl);
+            case 15: return unpack_plain<4, 3>(b, nbytes, cl, wl);
+            default: break;  // S-5 / V2-5 / V3-5 (invalid formats): the generic loop
+        }
+    }
     while (up_left_ != 0) {
         const bool fill = filling && up_cyc_ >= cl;
         u32 d[4]{};

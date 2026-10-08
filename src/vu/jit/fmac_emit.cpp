@@ -82,18 +82,16 @@ void add_core(X64& a, Reg t, X64::Label cold) {
     expo(a, t, 2, 0);
     expo(a, t, 3, 1);
     // add_unsafe: (gap > 63 either way, both nonzero) or an exponent > 253.
+    // M12 S5: on exponents 0..255, |e2 - e3|, min (== 0: either is 0) and
+    // max (> 253: either is) give the same lanes in fewer instructions.
     a.vop(VPSUBD, 4, 2, 3);
+    a.vpabsd(4, 4);
     a.vop(VPCMPGTD, 4, 4, k(t, k63));
-    a.vop(VPSUBD, 5, 3, 2);
-    a.vop(VPCMPGTD, 5, 5, k(t, k63));
-    a.vop(VPOR, 4, 4, 5);
-    a.vop(VPCMPEQD, 5, 2, k(t, kZero));
+    a.vpminsd(5, 2, 3);
+    a.vop(VPCMPEQD, 5, 5, k(t, kZero));
     a.vop(VPANDN, 4, 5, 4);
-    a.vop(VPCMPEQD, 5, 3, k(t, kZero));
-    a.vop(VPANDN, 4, 5, 4);
-    a.vop(VPCMPGTD, 5, 2, k(t, k253));
-    a.vop(VPOR, 4, 4, 5);
-    a.vop(VPCMPGTD, 5, 3, k(t, k253));
+    a.vpmaxsd(5, 2, 3);
+    a.vop(VPCMPGTD, 5, 5, k(t, k253));
     a.vop(VPOR, 4, 4, 5);
     a.vptest(4, 4);
     a.jcc(CC_NE, cold);
@@ -125,13 +123,11 @@ void mul_core(X64& a, Reg t, X64::Label cold) {
     a.vop(VPCMPGTD, 5, 4, k(t, k380));
     a.vop(VPCMPGTD, 4, 4, k(t, k127));
     a.vop(VPANDN, 4, 5, 4);
-    a.vop(VPCMPEQD, 5, 2, k(t, kZero));
+    a.vpminsd(5, 2, 3);  // M12 S5: min == 0 (either exponent 0), max == 255 (either 255)
+    a.vop(VPCMPEQD, 5, 5, k(t, kZero));
     a.vop(VPOR, 4, 4, 5);
-    a.vop(VPCMPEQD, 5, 3, k(t, kZero));
-    a.vop(VPOR, 4, 4, 5);
-    a.vop(VPCMPEQD, 5, 2, k(t, k255));
-    a.vop(VPANDN, 4, 5, 4);
-    a.vop(VPCMPEQD, 5, 3, k(t, k255));
+    a.vpmaxsd(5, 2, 3);
+    a.vop(VPCMPEQD, 5, 5, k(t, k255));
     a.vop(VPANDN, 4, 5, 4);
     a.vop(VPCMPEQD, 5, 5, 5);  // all ones
     a.vptest(4, 5);            // CF = every lane ok
