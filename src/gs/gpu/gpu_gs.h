@@ -181,6 +181,9 @@ private:
     /// a GPU draw may or may not have written the page since the mirror
     /// last held it.
     u16 classes_of(u32 p) const;
+    /// Whether every page of `ps` may hold only classes in `ok` (bit c:
+    /// class c): classes_of over the pages, a word at a time.
+    bool classes_within(const PageSet& ps, u16 ok) const;
     /// The pages of `ps` newer on the GPU, written as layout class `cls`
     /// by at most some of their words.
     void newer_on_gpu(const PageSet& ps, u8 cls);
@@ -225,9 +228,10 @@ private:
     std::vector<u64> group_key_;  ///< the members' self_order_ok keys, each followed by its length
     struct GroupMemo {
         std::vector<u64> key;  ///< empty: unused
+        u64 used = 0;          ///< memo_tick_ at its last use (LRU)
         u8 waves = 0;
     };
-    static constexpr u32 kGroupMemo = 64;
+    static constexpr u32 kGroupMemo = 64;  ///< 16 sets of kMemoWays
     std::vector<GroupMemo> gmemo_;
     std::vector<u64> gkey_;         ///< scratch: the candidate group's key
     std::vector<u32> gtab_;         ///< scratch: the group's first-writer table
@@ -247,6 +251,7 @@ private:
     std::unique_ptr<gpu::Context> vk_;
     gpu::Buffer vram_, classes_, lut_, staging_, readback_;
     gpu::Buffer recs_;   ///< draw records (draw_rec.h), host-visible, refilled after each submit
+    std::vector<u32> rec_host_;  ///< the current slot's records as built, copied to recs_ by submit() (#133)
     gpu::Buffer stats_;  ///< the draw kernels' counters (draw_rec.h ST_*), host-visible
     gpu::Kernel upload_k_, copy_k_, draw_k_, clut_k_, wave_k_;
     /// The GPU's CLUT (clut.comp's layout): the current one, then per slot
@@ -279,7 +284,13 @@ private:
     std::vector<BatchPrim> batch_;
     std::vector<TriCull> batch_tri_;
     PageSet batch_w_, batch_r_;
-    std::vector<u64> page_surf_;  ///< by page, for pages in batch_w_
+    /// The open batch's written pages by the buffer (psm, base, width)
+    /// that wrote them: one each, or the batch would have closed (#133).
+    struct SurfPages {
+        u64 key;
+        PageSet ps;
+    };
+    std::vector<SurfPages> batch_surf_;
     u64 batch_entries_ = 0;       ///< tile entries of the open batch
     gpu::Buffer bins_;            ///< tile lists (draw_rec.h's Bins), host-visible, refilled after each submit
     u32 bins_used_ = 0;           ///< the next free word (absolute, in the current slot's region)
@@ -292,7 +303,15 @@ private:
     // before the batch's dispatch.
     gpu::Buffer snap_;
     PageSet batch_snap_;
-    std::vector<u16> gcls_;  ///< by page, for pages in gpu_newer_: classes_of
+    /// By layout class c, the pages of gpu_newer_ that may hold class c
+    /// (classes_of; a page outside gpu_newer_ is stale here, never read):
+    /// sets, so a prim's pages are noted and checked a word at a time (#133).
+    static constexpr u32 kClassBits = 16;
+    PageSet gcls_[kClassBits];
+#if defined(PS2EMU_CHECK)
+    std::vector<u16> gcls_ref_;  ///< the same by page, as before #133: checked against gcls_
+    u16 classes_ref(u32 p) const;
+#endif
     std::vector<u64> ord_;   ///< self_order_ok: by word, generation << 32 | first writer's order
     std::vector<u32> ordl_;  ///< and the last writer's order (valid with ord_'s generation)
     u32 ord_gen_ = 0;
@@ -303,12 +322,19 @@ private:
     // mapped by a hash, the key compared in full. Derived, never saved.
     struct OrderMemo {
         std::vector<u64> key;  ///< empty: unused
+        u64 used = 0;          ///< memo_tick_ at its last use (LRU)
         bool ok = false;
         u8 waves = 0;          ///< when not ok: self_order_walk's schedules
         PageSet reads;         ///< and the pages its texel taps read
         std::vector<u32> tab;  ///< the first-writer table (keys with a table)
     };
-    static constexpr u32 kOrderMemo = 512;
+    static constexpr u32 kOrderMemo = 512;  ///< 128 sets of kMemoWays
+    /// Both memos are set associative (#132): a set is picked by a hash of
+    /// the key, its entries compared in full, the least recently used one
+    /// replaced. Direct mapped, the ~60 keys a God of War II frame repeats
+    /// collided every frame.
+    static constexpr u32 kMemoWays = 4;
+    u64 memo_tick_ = 0;
     std::vector<OrderMemo> memo_;
     std::vector<u64> memo_key_;  ///< scratch
     u32 lut_off_[8]{};  ///< per swizzle layout (swz::kLayouts), into lut_

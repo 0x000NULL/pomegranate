@@ -36,6 +36,37 @@ constexpr u32 kSlots = gpu::Context::kSlots;
 constexpr u32 kSubmitPrims = 256;
 constexpr u32 kTiles = 256 * 256;    ///< 8x8 tiles over the 2048 x 2048 address space
 constexpr u32 kSnapNoWriter = 0x0FFFFFFFu;  ///< DR_SNAP_TAB: no pixel of the prim writes the page
+
+/// A memo key's hash: every word mixed in (a multiply then a shift, so
+/// high bits reach the low ones the set index uses).
+u64 memo_hash(const std::vector<u64>& k) {
+    u64 h = 0x9E3779B97F4A7C15ull;
+    for (u64 x : k) {
+        h ^= x;
+        h *= 0xBF58476D1CE4E5B9ull;
+        h ^= h >> 31;
+    }
+    return h ^ (h >> 29);
+}
+
+/// The entry of `memo` (sets of `ways`) holding `key`, with `hit`; else the
+/// set's least recently used entry, to be refilled. Marks it used.
+template <class E>
+E& memo_entry(std::vector<E>& memo, u32 ways, const std::vector<u64>& key, u64& tick, bool& hit) {
+    E* set = &memo[(memo_hash(key) % (memo.size() / ways)) * ways];
+    E* lru = set;
+    hit = false;
+    for (u32 i = 0; i < ways; ++i) {
+        if (set[i].key == key) {
+            lru = &set[i];
+            hit = true;
+            break;
+        }
+        if (set[i].used < lru->used) lru = &set[i];
+    }
+    lru->used = ++tick;
+    return *lru;
+}
 constexpr u32 kClutWords = 768;  ///< a CLUT in cluts_ (clut.comp's layout)
 /// A slot's capture region (capture.comp's layout): 1M words holds a
 /// 1024 x 1000 frame and its tables; a larger one is captured on the CPU.
@@ -184,8 +215,10 @@ bool GpuGs::init(std::string* err) {
                 return false;
             vk_->bind(wave_k_, db);
         }
-        page_surf_.assign(kGsPages, 0);
-        gcls_.assign(kGsPages, 0);
+#if defined(PS2EMU_CHECK)
+        gcls_ref_.assign(kGsPages, 0);
+#endif
+        rec_host_.assign(u64{kMaxRecs} * DR_WORDS, 0);
         tile_count_.assign(kTiles, 0);
         tile_pos_.assign(kTiles, 0);
         stats_dirty_ = true;
@@ -234,6 +267,11 @@ void GpuGs::submit() {
     flush_image();
     flush_draws();
     if (recording_) {
+        // The slot's records, built in host memory (draw_gpu), in one copy.
+        const u32 first = kMaxRecs * vk_->slot();
+        if (recs_used_ > first)
+            std::memcpy(static_cast<u32*>(recs_.map) + u64{first} * DR_WORDS, rec_host_.data(),
+                        u64{recs_used_ - first} * DR_WORDS * 4u);
         std::string err;
         const phase::Scope ph(phase::GpuWaitRing);  // waits only for the slot two submits back
         if (!vk_->submit(&err)) {
@@ -278,42 +316,38 @@ void GpuGs::flush_draws() {
     // ty) when every edge's best corner of it, clipped to the box, passes.
     // In one tile row that corner's x is monotone in tx (min(x1, 8 tx + 7)
     // for a > 0, max(x0, 8 tx) for a < 0), so each edge passes on a prefix
-    // or suffix of the row and all three on one run of tiles, found by a
-    // binary search per edge (#122): the tiles tested before, exactly.
+    // or suffix of the row and all three on one run of tiles (#122): the
+    // tiles tested before, exactly. Each edge's end of the run is solved
+    // for directly (#133; a binary search per edge before): with a > 0 the
+    // corner passes when x >= ceil((bias - ym) / a), so from the first tx
+    // with 8 tx + 7 reaching that x, if x1 does; with a < 0 when x <=
+    // floor((ym - bias) / -a), so up to the last tx with 8 tx not past it,
+    // if x0 is not. The terms are the per-tile test's (bias is small), so
+    // they fit as its do.
     auto run = [&](const BatchPrim& b, u32 ty, u32& lo, u32& hi) {
         lo = b.tx0;
         hi = b.tx1;
         if (b.tri < 0) return true;
         const TriCull& t = batch_tri_[static_cast<u32>(b.tri)];
         const s64 y0 = std::max<s64>(t.y0, s64{ty} * 8), y1 = std::min<s64>(t.y1, s64{ty} * 8 + 7);
+        s64 l = lo, h = hi;
         for (unsigned i = 0; i < 3; ++i) {
             const s64 a = t.a[i], ym = t.b[i] * (t.b[i] > 0 ? y1 : y0) + t.c[i];
-            auto ok = [&](u32 tx) {
-                const s64 x = a > 0 ? std::min<s64>(t.x1, s64{tx} * 8 + 7) : std::max<s64>(t.x0, s64{tx} * 8);
-                return a * x + ym >= t.bias[i];
-            };
             if (a > 0) {  // passes from some tx on
-                if (!ok(hi)) return false;
-                u32 l = lo, h = hi;
-                while (l < h) {
-                    const u32 m = l + (h - l) / 2;
-                    if (ok(m)) h = m;
-                    else l = m + 1;
-                }
-                lo = l;
+                const s64 xm = ceil_div(t.bias[i] - ym, a);
+                if (t.x1 < xm) return false;
+                l = std::max(l, ceil_div(xm - 7, 8));
             } else if (a < 0) {  // passes up to some tx
-                if (!ok(lo)) return false;
-                u32 l = lo, h = hi;
-                while (l < h) {
-                    const u32 m = l + (h - l + 1) / 2;
-                    if (ok(m)) l = m;
-                    else h = m - 1;
-                }
-                hi = l;
-            } else if (!ok(lo)) {
+                const s64 xm = floor_div(ym - t.bias[i], -a);
+                if (t.x0 > xm) return false;
+                h = std::min(h, floor_div(xm, 8));
+            } else if (ym < t.bias[i]) {
                 return false;
             }
+            if (l > h) return false;
         }
+        lo = static_cast<u32>(l);
+        hi = static_cast<u32>(h);
         return true;
     };
     tile_list_.clear();
@@ -399,7 +433,7 @@ void GpuGs::flush_draws() {
     vk_->barrier_all();
     vk_->mark(TDraw);
     stats_dirty_ = true;
-    batch_w_.each([&](u32 p) { page_surf_[p] = 0; });
+    batch_surf_.clear();
     batch_.clear();
     batch_tri_.clear();
     batch_w_.clear();
@@ -675,8 +709,7 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         const u16 ok = static_cast<u16>(1u | (1u << st.tsw.cls));
         auto quiet = [&](bool all) {
             bool q = (!reads.meets(fp) || st.fsw.cls == st.tsw.cls) && (!reads.meets(zp) || st.zsw.cls == st.tsw.cls);
-            (all ? reads : reads & written).each([&](u32 pg) { q = q && (classes_of(pg) & ~ok) == 0; });
-            return q;
+            return q && classes_within(all ? reads : reads & written, ok);
         };
         snap = ordered && (sure || quiet(false));
         // Otherwise drawn in levels, its texels live from vram. With
@@ -743,10 +776,8 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     const u64 fkey = u64{st.fpsm} | (u64{st.fbp} << 8) | (u64{st.fbw} << 40);
     const u64 zkey = u64{st.zpsm} | (u64{st.zbp} << 8) | (u64{st.fbw} << 40) | (u64{1} << 63);
     bool clash = tp.meets(batch_w_) || written.meets(batch_r_);
-    if (!clash)
-        (fp & batch_w_).each([&](u32 pg) { clash = clash || page_surf_[pg] != fkey; });
-    if (!clash)
-        (zp & batch_w_).each([&](u32 pg) { clash = clash || page_surf_[pg] != zkey; });
+    for (const SurfPages& s : batch_surf_)
+        clash = clash || (s.key != fkey && fp.meets(s.ps)) || (s.key != zkey && zp.meets(s.ps));
     if (!join && (clash || wave)) flush_draws();  // a wave prim runs alone (or in its group), after the batch
     if (slot_prims_ >= kSubmitPrims) {  // closes the batch too
         cause_ = 8;
@@ -779,9 +810,16 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     }
     const u32 base = recs_used_++ * DR_WORDS;
     ++slot_prims_;
-    // Built here and copied once: recs_ is write-combined device memory
-    // (#120), where a memset and scattered field stores are slow (#122).
-    u32 r[DR_WORDS]{};
+    // Built in host memory, which submit() copies to recs_ in one piece:
+    // recs_ is write-combined device memory (#120), where scattered field
+    // stores are slow (#122) and even one record's copy stalled the thread
+    // behind it (#133). Only the words the kernels read for this prim are
+    // written - the common ones, its type's, the CLUT's when it has one
+    // (draw_px.glsl reads nothing else); the rest keep an earlier record's.
+    u32* const r = rec_host_.data() + (base - kMaxRecs * vk_->slot() * DR_WORDS);
+#if defined(PS2EMU_CHECK)
+    std::fill(r, r + DR_WORDS, 0xA5A5A5A5u);  // a read of an unwritten word shows in the GPU tests
+#endif
     auto put_swz = [&](u32 at, const GsMemory::Swz& s) {
         const GSwz g = gswz(s, lut_off_);
         std::memcpy(r + at, &g, sizeof g);
@@ -840,10 +878,10 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     r[DR_SNAP] = snap ? 1u : wave && tab_at != 0 ? 2u : 0u;
     r[DR_SNAP_TAB] = tab_at;
     r[DR_KBASE] = kb;
+    r[DR_NOCROSS] = 0;
     if (tex && tab_at == 0) {
         const u16 quiet = static_cast<u16>(1u | (1u << st.tsw.cls));
-        bool nocross = true;
-        tp.each([&](u32 pg) { nocross = nocross && (classes_of(pg) & ~quiet) == 0; });
+        bool nocross = classes_within(tp, quiet);
         // A wave prim without the table: draw_gpu proved it on the pages
         // its taps read (the footprint is a superset), and the live classes
         // must not be consulted - another level may be writing them.
@@ -929,7 +967,6 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         r[DR_CLUT_MASK] = c16 ? 511u : 255u;
         r[DR_CLUT_C16] = c16;
     }
-    std::memcpy(static_cast<u32*>(recs_.map) + base, r, sizeof r);
     if (group) {
         // #130: into the open group (a submit since the decision closed
         // it: then this prim starts the next one), dispatched later.
@@ -1013,8 +1050,17 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         batch_snap_ |= tp;
         ++diag_.snap_draws;
     }
-    fp.each([&](u32 pg) { page_surf_[pg] = fkey; });
-    zp.each([&](u32 pg) { page_surf_[pg] = zkey; });
+    auto note = [&](u64 key, const PageSet& ps) {
+        if (ps.empty()) return;
+        for (SurfPages& s : batch_surf_)
+            if (s.key == key) {
+                s.ps |= ps;
+                return;
+            }
+        batch_surf_.push_back({key, ps});
+    };
+    note(fkey, fp);
+    note(zkey, zp);
     newer_on_gpu(fp, st.fsw.cls);
     newer_on_gpu(zp, st.zsw.cls);
     ++diag_.gpu_draws;
@@ -1079,11 +1125,10 @@ u8 GpuGs::group_order(const WaveMember& m) {
     gkey_ = group_key_;
     gkey_.insert(gkey_.end(), memo_key_.begin(), memo_key_.end());
     gkey_.push_back(memo_key_.size());
-    u64 h = 0x84222325CBF29CE4ull;
-    for (u64 x : gkey_) h = (h ^ x) * 0x100000001B3ull;
     if (gmemo_.empty()) gmemo_.resize(kGroupMemo);
-    GroupMemo& g = gmemo_[(h ^ (h >> 32)) % kGroupMemo];
-    if (g.key == gkey_) {
+    bool hit = false;
+    GroupMemo& g = memo_entry(gmemo_, kMemoWays, gkey_, memo_tick_, hit);
+    if (hit) {
         ++diag_.selfo_hits;
 #if defined(PS2EMU_CHECK)
         PS2_ASSERT(group_walk(m) == g.waves);
@@ -1211,25 +1256,64 @@ u8 GpuGs::group_walk(const WaveMember& extra) {
 }
 
 u16 GpuGs::classes_of(u32 p) const {
-    return gpu_newer_.has(p) ? gcls_[p] : static_cast<u16>(1u << mem_.page_classes()[p]);
+    if (!gpu_newer_.has(p)) return static_cast<u16>(1u << mem_.page_classes()[p]);
+    u16 m = 0;
+    for (u32 c = 0; c < kClassBits; ++c)
+        if (gcls_[c].has(p)) m = static_cast<u16>(m | (1u << c));
+    return m;
 }
 
+bool GpuGs::classes_within(const PageSet& ps, u16 ok) const {
+    bool r = true;
+    const PageSet on = ps & gpu_newer_;
+    for (u32 c = 0; c < kClassBits && r; ++c)
+        if (!((ok >> c) & 1u) && on.meets(gcls_[c])) r = false;
+    PageSet off = ps;
+    off.remove(gpu_newer_);
+    off.each([&](u32 p) { r = r && ((ok >> mem_.page_classes()[p]) & 1u); });
+#if defined(PS2EMU_CHECK)
+    bool ref = true;
+    ps.each([&](u32 p) { ref = ref && (classes_ref(p) & ~ok) == 0; });
+    PS2_ASSERT(r == ref);
+#endif
+    return r;
+}
+
+#if defined(PS2EMU_CHECK)
+u16 GpuGs::classes_ref(u32 p) const {
+    return gpu_newer_.has(p) ? gcls_ref_[p] : static_cast<u16>(1u << mem_.page_classes()[p]);
+}
+#endif
+
 void GpuGs::newer_on_gpu(const PageSet& ps, u8 cls) {
-    ps.each([&](u32 p) { gcls_[p] = static_cast<u16>(classes_of(p) | (1u << cls)); });
+#if defined(PS2EMU_CHECK)
+    ps.each([&](u32 p) { gcls_ref_[p] = static_cast<u16>(classes_ref(p) | (1u << cls)); });
+#endif
+    // A page new to the GPU starts from the mirror's class.
+    PageSet fresh = ps;
+    fresh.remove(gpu_newer_);
+    if (!fresh.empty()) {
+        for (PageSet& g : gcls_) g.remove(fresh);
+        fresh.each([&](u32 p) { gcls_[mem_.page_classes()[p]].set(p); });
+    }
+    gcls_[cls] |= ps;
     gpu_newer_ |= ps;
+#if defined(PS2EMU_CHECK)
+    ps.each([&](u32 p) { PS2_ASSERT(classes_of(p) == gcls_ref_[p]); });
+#endif
 }
 
 bool GpuGs::self_order_ok(const detail::State& st, bool zacc, bool tri, const Rasterizer::SpriteSetup& sp,
                           const Rasterizer::TriSetup& tr, std::vector<u32>* tab, u8& waves, PageSet& reads) {
     const phase::Scope ph(phase::GpuSelfOrder);
-    // The key: every value self_order_walk reads. A Swz is its table
-    // pointer and scalars (GsMemory::swz of psm, bp, bw), a Wrap its four
-    // terms; Z addressing only counts when the prim accesses Z.
+    // The key: every value self_order_walk reads. A Swz is its scalars
+    // (GsMemory::swz of psm, bp, bw; its table follows from psm, and a
+    // pointer would make the key differ from run to run, #132), a Wrap its
+    // four terms; Z addressing only counts when the prim accesses Z.
     std::vector<u64>& k = memo_key_;
     k.clear();
     auto swz = [&](const GsMemory::Swz& s) {
-        k.insert(k.end(), {static_cast<u64>(reinterpret_cast<uintptr_t>(s.lut)), s.pw_log, s.ph_log, s.ppr, s.base,
-                           s.mask, s.xshift, s.psm, s.cls});
+        k.insert(k.end(), {s.pw_log, s.ph_log, s.ppr, s.base, s.mask, s.xshift, s.psm, s.cls});
     };
     auto wrap = [&](const detail::Wrap& w) {
         k.insert(k.end(), {static_cast<u64>(w.andm), static_cast<u64>(w.orm), static_cast<u64>(w.lo),
@@ -1251,11 +1335,10 @@ bool GpuGs::self_order_ok(const detail::State& st, bool zacc, bool tri, const Ra
     } else {
         add({sp.x0, sp.x1, sp.y0, sp.y1, sp.u0, sp.ax, sp.du, sp.den, sp.v0, sp.ay, sp.dv, sp.dy});
     }
-    u64 h = 0xCBF29CE484222325ull;
-    for (u64 x : k) h = (h ^ x) * 0x100000001B3ull;
     if (memo_.empty()) memo_.resize(kOrderMemo);
-    OrderMemo& m = memo_[(h ^ (h >> 32)) % kOrderMemo];
-    if (m.key == k) {
+    bool hit = false;
+    OrderMemo& m = memo_entry(memo_, kMemoWays, k, memo_tick_, hit);
+    if (hit) {
         ++diag_.selfo_hits;
 #if defined(PS2EMU_CHECK)
         std::vector<u32> t2;
