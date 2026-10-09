@@ -8,8 +8,10 @@
 //                       [--frames N] [--scale N] [--mute] [--wav F]
 //                       [--boot-elf FILE] [--quiet] [--no-jit] [--no-vu-jit]
 //                       [--gs-threads N] [--mc1 F] [--mc2 F] [--data DIR] [--games DIR] [--ui-script F]
-//                       [--fullscreen] [--exit-on-quit]
+//                       [--fullscreen] [--exit-on-quit] [--gs gpu|soft]
 //
+// --gs gpu|soft picks the renderer for this run (the graphics card or the
+// software GS) over Settings' Renderer, without saving it (M12 G6).
 // --data DIR keeps everything the window writes (ps2emu.toml, cards/,
 // states/, cache/, F12 screenshots) under DIR, created if missing, instead
 // of beside the exe (DECISIONS #101). --slot N (0-9) loads
@@ -61,7 +63,7 @@ int usage() {
         "usage: ps2emu [gui] [--data DIR] [--games DIR] [--mute] [--quiet]\n"
         "       ps2emu play <image> [--slot N] [--input F] [--record-input F] [--frames N] [--scale N]\n"
         "                   [--mute] [--wav F] [--boot-elf FILE] [--quiet] [--mc1 F] [--mc2 F]\n"
-        "                   [--no-jit] [--no-vu-jit] [--gs-threads N] [--data DIR] [--games DIR]\n"
+        "                   [--no-jit] [--no-vu-jit] [--gs-threads N] [--gs gpu|soft] [--data DIR] [--games DIR]\n"
         "--data DIR: settings, memory cards, save states, cache and screenshots go in DIR\n"
         "      (created if missing) instead of beside the program.\n"
         "--slot N: start from save-state slot N (0-9); an empty or unloadable slot boots normally.\n"
@@ -107,6 +109,9 @@ int parse_and_run(int argc, char** argv, bool want_game) {
             opt.game.jit = false;
         } else if (a == "--no-vu-jit") {
             opt.game.vu_jit = false;
+        } else if ((a == "--gs" && more) || a.rfind("--gs=", 0) == 0) {
+            opt.gs = a == "--gs" ? argv[++i] : a.substr(5);
+            if (opt.gs != "gpu" && opt.gs != "soft") return usage();
         } else if (a == "--gs-threads" && more) {
             if (!parse_s64(argv[++i], opt.game.gs_threads) || opt.game.gs_threads > 64) return usage();
         } else if ((a == "--mc1" || a == "--mc2") && more) {

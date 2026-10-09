@@ -71,7 +71,17 @@ bool Session::start(const SessionConfig& cfg, SDL_AudioStream* audio, std::strin
         mc.gs_threads = std::clamp(std::thread::hardware_concurrency() / 2u, 1u, 6u);
     else
         mc.gs_threads = static_cast<unsigned>(cfg.gs_threads);
+    mc.gs = cfg.gs;
     m_ = std::make_unique<Machine>(mc);
+    if (!m_->gs_error().empty()) {
+        // M12 G6: no usable graphics card - the threaded software GS, not
+        // the Machine's synchronous fallback (same bits, much faster).
+        gs_note_ = m_->gs_error();
+        if (!cfg.quiet) std::fprintf(stderr, "ps2emu: graphics card: %s; drawing in software\n", gs_note_.c_str());
+        m_.reset();
+        mc.gs = MachineConfig::GsKind::Soft;
+        m_ = std::make_unique<Machine>(mc);
+    }
     if (!cfg.image.empty()) {
         std::unique_ptr<disc::BlockDevice> dev = disc::open_image(cfg.image, err);
         if (!dev || !m_->attach_disc(std::move(dev), err)) return false;
@@ -87,6 +97,8 @@ bool Session::start(const SessionConfig& cfg, SDL_AudioStream* audio, std::strin
     if (!cfg.quiet)
         std::fprintf(stderr, "ps2emu: boot %s (%s, %s, entry %08x)\n", boot.boot2.c_str(),
                      boot.boot_id.empty() ? "?" : boot.boot_id.c_str(), pal_ ? "PAL" : "NTSC", m_->elf_entry());
+    if (!cfg.quiet && m_->gpu_gs())
+        std::fprintf(stderr, "ps2emu: drawing on the graphics card (%s)\n", m_->gpu_gs()->device_name().c_str());
     m_->set_input(&live_);
     if (!cfg.wav.empty()) {
         if (!wav_.open(cfg.wav)) {

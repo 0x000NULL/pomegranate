@@ -118,6 +118,7 @@ SettingsCmd settings_handle(SettingsState& st, SettingsModel& m, const InputEv& 
         case SettingsRow::Window: s.fullscreen = !s.fullscreen; break;
         case SettingsRow::Pacing: s.vsync = !s.vsync; break;
         case SettingsRow::Processor: s.recompiler = !s.recompiler; break;
+        case SettingsRow::Renderer: s.renderer = Renderer((int(s.renderer) + 3 + d) % 3); break;
         case SettingsRow::Drawing: s.drawing = std::clamp(s.drawing + d, -1, 64); break;
         case SettingsRow::Volume: s.volume = std::clamp(s.volume + 5 * d, 0, 100); break;
         case SettingsRow::Delay: s.delay_ms = std::clamp(s.delay_ms + 40 * d, 40, 120); break;
@@ -155,9 +156,9 @@ void draw_settings(Painter& po, const ScreenFrame& f, const SettingsModel& m, co
     const tok::Theme& t = po.theme();
     po.canvas().clear(t.bg);
     head(po, f, "04", "SETTINGS", "FOR EVERY GAME", "ps2emu.toml", true);
-    // A form, not a flow: below a 1200 x 610 body it shrinks as one drawing
+    // A form, not a flow: below a 1200 x 650 body it shrinks as one drawing
     // (head and foot keep their size).
-    const float bk = std::min({1.0f, f.body.w / 1200, f.body.h / 610});
+    const float bk = std::min({1.0f, f.body.w / 1200, f.body.h / 650});
     Painter p(po.canvas(), po.scale() * bk, t);
     const Rect B{f.body.x / bk, f.body.y / bk, f.body.w / bk, f.body.h / bk};
     const Settings& s = m.s;
@@ -221,19 +222,29 @@ void draw_settings(Painter& po, const ScreenFrame& f, const SettingsModel& m, co
     row_label(SettingsRow::Processor, lx, yc, "PROCESSOR");
     ticks(lx + kOptX, yc, {{"Fast (recompiler)", s.recompiler}});
     yc += kRowH;
+    row_label(SettingsRow::Renderer, lx, yc, "RENDERER");
+    ticks(lx + kOptX, yc,
+          {{"Automatic", s.renderer == Renderer::Auto},
+           {"Graphics card", s.renderer == Renderer::Gpu},
+           {"Software", s.renderer == Renderer::Software}});
+    yc += kRowH;
     row_label(SettingsRow::Drawing, lx, yc, "DRAWING");
     float dx = lx + kOptX;
     dx += keycap(p, dx, yc + ty - 15, "\xE2\x88\x92") + 10;
     const TextStyle dt = data(tok::font::kDataBody);
     dx += p.text(dt, dx, yc + ty, t.fg, drawing_text(s.drawing, m.hw_threads)) + 10;
     keycap(p, dx, yc + ty - 15, "+");
-    note(lx + kOptX, yc + 36, kLeftW - kOptX,
-         m.game_running ? "Games play exactly the same either way. Changes here start with the next game."
-                        : "Games play exactly the same either way. These only change how fast your computer gets "
-                          "there.");
+    std::string speed_note = m.game_running ? "Games play exactly the same either way. Changes here start with "
+                                              "the next game."
+                                            : "Games play exactly the same either way.";
+    if (m.gpu_name.empty())
+        speed_note += " No graphics card found.";
+    else
+        speed_note += " Graphics card: " + m.gpu_name + (m.gpu_auto ? "." : " (Automatic draws in software on it).");
+    note(lx + kOptX, yc + 36, kLeftW - kOptX, speed_note);
 
     // ---- Sound ----------------------------------------------------------------
-    y = yc + 96;
+    y = yc + 108;  // room for a three-line note
     section(lx, kLeftW, y, "SOUND");
     yc = y + 32;
     row_label(SettingsRow::Volume, lx, yc, "VOLUME");

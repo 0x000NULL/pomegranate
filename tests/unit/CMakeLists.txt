@@ -23,11 +23,15 @@ set_tests_properties(elf_hello PROPERTIES LABELS cli)
 # M11: the SDL window end to end (check preset only, which builds it), with
 # SDL's dummy video and audio drivers: tests/ui/smoke.txt walks the screens.
 if(PS2EMU_SDL)
+  # M12 G6: no Vulkan driver either (the loader finds none), so the window's
+  # Renderer probe sees a computer without a graphics card: the tests stay on
+  # the software GS, and lavapipe's driver-side leaks never reach LSan.
+  set(PS2EMU_GUI_TEST_ENV "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;VK_DRIVER_FILES=/nonexistent.json;VK_ICD_FILENAMES=/nonexistent.json")
   add_test(NAME gui_smoke
            COMMAND ps2emu play --boot-elf ${PS2EMU_MIPS_BIN}/ee_hello.elf --mute --quiet
                    --games ${CMAKE_SOURCE_DIR}/tests/ui/games --ui-script ${CMAKE_SOURCE_DIR}/tests/ui/smoke.txt)
   set_tests_properties(gui_smoke PROPERTIES LABELS gui
-                       ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+                       ENVIRONMENT "${PS2EMU_GUI_TEST_ENV}")
 
   # --data DIR and play --slot N (DECISIONS #101). gui_data starts empty; a
   # quick save lands in it, then --slot loads it back before the first
@@ -79,9 +83,9 @@ if(PS2EMU_SDL)
   set_tests_properties(gui_windowed PROPERTIES FIXTURES_REQUIRED gui_data3_full)
   set_tests_properties(gui_exit_on_quit PROPERTIES FIXTURES_REQUIRED gui_data3_full)
   set_tests_properties(gui_data3_clean gui_fullscreen gui_windowed gui_exit_on_quit
-                       PROPERTIES LABELS gui ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+                       PROPERTIES LABELS gui ENVIRONMENT "${PS2EMU_GUI_TEST_ENV}")
 
   set_tests_properties(gui_data_clean gui_data_save gui_data_files gui_slot_junk gui_slot_load gui_slot_empty
                        gui_slot_bad gui_slot_no_game gui_slot_range gui_data_library gui_data_library_files
-                       PROPERTIES LABELS gui ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+                       PROPERTIES LABELS gui ENVIRONMENT "${PS2EMU_GUI_TEST_ENV}")
 endif()

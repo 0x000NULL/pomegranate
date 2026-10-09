@@ -27,10 +27,10 @@ mockup in `docs/gui/mockups/` (`ps2emu ui-render <screen> --out F.png`;
 | states.png | 03-save-states.png | 2026-10-01: two tilted strips, grease-pencil ring, loupe at 1:1 picture units, details and actions |
 | states_960.png | 03-save-states.png | the minimum window: strips and the details column shrink as drawings |
 | states_delete.png | (not mocked) | Delete asks first (Del again or Enter), red text, no red button |
-| settings.png | 04-settings.png | 2026-10-01: three groups with tick rows, the controller drawing with its keycaps at the drawing's own positions, file rows, foot; Shape row marked |
+| settings.png | 04-settings.png | 2026-10-01: three groups with tick rows, the controller drawing with its keycaps at the drawing's own positions, file rows, foot; Shape row marked; M12 G6: the Renderer row under Processor and the card named in the speed note (the form's minimum body is 1200 x 650) |
 | settings_960.png | 04-settings.png | the minimum window: the form shrinks as one drawing |
 | settings_rebind.png | 04-settings.png | rebinding Circle: its keycap and the sentence in spot |
-| settings_edit.png | (not mocked) | typing a games folder (no file dialog: SDL2 had none, SDL3's is not used yet), with a game running: the speed note says changes start with the next game |
+| settings_edit.png | (not mocked) | typing a games folder (no file dialog: SDL2 had none, SDL3's is not used yet), with a game running: the speed note says changes start with the next game; no graphics card found |
 | cards.png | 05-memory-cards.png | 2026-10-01: both cards with free-space bars, the selected card's saves (chip, icon.sys title lines, folder, size, changed), Copy / Delete |
 | cards_960.png | 05-memory-cards.png | the minimum window: the folder column drops out |
 | cards_running.png | 05-memory-cards.png | a game running: read-only head, no Copy / Delete / New card, a Check result |

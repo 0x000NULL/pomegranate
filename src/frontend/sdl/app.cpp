@@ -23,6 +23,7 @@
 
 #include "cli_util.h"
 #include "common/counters.h"
+#include "gpu/vk.h"
 #include "common/phase.h"
 #include "common/savestate.h"
 #include "iop/memcard_write.h"
@@ -342,6 +343,12 @@ private:
     bool toml_fullscreen_ = false;  // what ps2emu.toml says; --fullscreen never changes it
     ui::SettingsModel settings_model_;
     ui::SettingsState settings_state_;
+    // M12 G6: the graphics card, looked for once (probe_gpu).
+    bool gpu_probed_ = false;
+    std::string gpu_name_;  // "" = no Vulkan device
+    bool gpu_auto_ = false;  // Renderer Automatic uses it: not a CPU device, draws on the GPU
+    void probe_gpu();
+    MachineConfig::GsKind renderer_kind();
     Screen settings_from_ = Screen::Library;
 
     // Memory cards (G5)
@@ -579,7 +586,34 @@ void App::build_library_model() {
     dirty_ = true;
 }
 
+void App::probe_gpu() {
+    if (gpu_probed_) return;
+    gpu_probed_ = true;
+    std::string err;
+    if (std::unique_ptr<gpu::Context> vk = gpu::Context::create(&err)) {
+        gpu_name_ = vk->device_name();
+        gpu_auto_ = !vk->is_cpu() && vk->int64();
+    } else if (!opt_.game.quiet) {
+        std::fprintf(stderr, "ps2emu: no graphics card for drawing: %s\n", err.c_str());
+    }
+}
+
+MachineConfig::GsKind App::renderer_kind() {
+    using K = MachineConfig::GsKind;
+    if (opt_.gs == "gpu") return K::Gpu;
+    if (opt_.gs == "soft") return K::Soft;
+    switch (settings_.renderer) {
+    case ui::Renderer::Gpu: return K::Gpu;
+    case ui::Renderer::Software: return K::Soft;
+    case ui::Renderer::Auto: break;
+    }
+    probe_gpu();
+    return gpu_auto_ ? K::Gpu : K::Soft;
+}
+
 bool App::start_game(SessionConfig cfg, bool from_library) {
+    // M12 G6: the renderer (Settings, or --gs for this run) for every start.
+    cfg.gs = renderer_kind();
     if (from_library) {
         std::error_code ec;
         fs::create_directories(cards_dir_, ec);
@@ -601,6 +635,7 @@ bool App::start_game(SessionConfig cfg, bool from_library) {
         return false;
     }
     s_ = std::move(s);
+    if (!s_->gs_note().empty()) toast("GRAPHICS CARD UNAVAILABLE; DRAWING IN SOFTWARE");
     ui::migrate_legacy_state(data_, states_dir_, s_->stem());
     cur_slot_ = -1;
     hold_since_ = 0;
@@ -908,6 +943,7 @@ std::string App::card_file(int slot) const {
 }
 
 void App::open_settings() {
+    probe_gpu();  // the Renderer row names the card
     settings_from_ = screen_;
     settings_state_ = {};
     screen_ = Screen::Settings;
@@ -1117,6 +1153,8 @@ void App::frame_menu() {
         settings_model_.s = settings_;
         settings_model_.hw_threads = std::thread::hardware_concurrency();
         settings_model_.game_running = s_ != nullptr;
+        settings_model_.gpu_name = gpu_name_;
+        settings_model_.gpu_auto = gpu_auto_;
         for (int i = 0; i < 2; ++i) settings_model_.card_shown[i] = fs::path(card_file(i)).filename().string();
         settings_model_.games_shown = lib_.folder;
         settings_model_.controller = &ui::embedded_svg("dualshock-controls.svg");
@@ -1513,9 +1551,14 @@ void App::build_bench() {
     double ms = 0;
     for (const ui::BenchFrame& b : bench_frames_) ms += b.emu_ms + b.wait_ms + b.present_ms;
     const double fps = ms > 0 ? 1000.0 * double(bench_frames_.size()) / ms : 0;
-    char head[160];
-    std::snprintf(head, sizeof head, "FR %s \xC2\xB7 %.1f fps \xC2\xB7 %u %% \xC2\xB7 recompiler %s \xC2\xB7 %d GS threads",
-                  ui::frame_number(m.frames()).c_str(), fps, speed_pct_, cfg.jit ? "on" : "off", gs_threads);
+    char head[200];
+    char drawing[80];
+    if (const gs::GpuGs* g = m.gpu_gs())
+        std::snprintf(drawing, sizeof drawing, "graphics card %s", g->device_name().c_str());
+    else
+        std::snprintf(drawing, sizeof drawing, "%d GS threads", gs_threads);
+    std::snprintf(head, sizeof head, "FR %s \xC2\xB7 %.1f fps \xC2\xB7 %u %% \xC2\xB7 recompiler %s \xC2\xB7 %s",
+                  ui::frame_number(m.frames()).c_str(), fps, speed_pct_, cfg.jit ? "on" : "off", drawing);
     bench_.head_right = head;
     // Phases, largest first; the five GS waits shown as one "gs_wait".
     bench_.emu.clear();

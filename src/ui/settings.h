@@ -46,6 +46,13 @@ struct KeyMap {
 /// "Backspace" -> "Bksp", "Keypad 8" -> "Num 8", arrows -> arrow glyphs.
 std::string key_label(std::string_view scancode_name);
 
+/// Who draws (M12 G6, DECISIONS #138): Auto = the graphics card when the
+/// frontend finds a real one that draws on the GPU (not a CPU Vulkan device
+/// such as lavapipe, and with shaderInt64), else software; Gpu = the
+/// graphics card whenever a Vulkan device opens; Software = the software
+/// GS with `drawing` threads. Every choice gives the same bits.
+enum class Renderer : u8 { Auto, Gpu, Software };
+
 struct Settings {
     PicSize size = PicSize::Fill;
     PicShape shape = PicShape::R4x3;
@@ -53,6 +60,7 @@ struct Settings {
     bool fullscreen = false;
     bool vsync = false;       // Pacing: wait for the display
     bool recompiler = true;   // Speed: the EE and VU1 JITs
+    Renderer renderer = Renderer::Auto;  // Speed: who draws ([speed] renderer)
     int drawing = -1;         // GS threads; -1 auto (half the logical CPUs, at most 6)
     int volume = 100;         // percent
     int delay_ms = 80;        // 40 / 80 / 120

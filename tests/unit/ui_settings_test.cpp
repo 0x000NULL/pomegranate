@@ -58,6 +58,7 @@ TEST_CASE("ui settings: defaults, load and save, keys swap") {
     CHECK(s.size == PicSize::Fill);
     CHECK(s.shape == PicShape::R4x3);
     CHECK(s.recompiler);
+    CHECK(s.renderer == Renderer::Auto);
     CHECK(s.drawing == -1);
     CHECK(s.volume == 100);
     CHECK(s.delay_ms == 80);
@@ -65,7 +66,7 @@ TEST_CASE("ui settings: defaults, load and save, keys swap") {
     CHECK(s.keys[Control::RUp] == "Keypad 8");
 
     s.size = PicSize::Whole, s.shape = PicShape::Stretch, s.sharp = true, s.vsync = true;
-    s.drawing = 4, s.volume = 35, s.delay_ms = 120, s.card[0] = "D:/cards/one.ps2", s.games_dir = "D:/PS2";
+    s.drawing = 4, s.renderer = Renderer::Software, s.volume = 35, s.delay_ms = 120, s.card[0] = "D:/cards/one.ps2", s.games_dir = "D:/PS2";
     s.keys.assign(Control::Circle, "X");  // cross had X: it gets circle's C
     CHECK(s.keys[Control::Circle] == "X");
     CHECK(s.keys[Control::Cross] == "C");
@@ -76,8 +77,9 @@ TEST_CASE("ui settings: defaults, load and save, keys swap") {
     CHECK(back == s);
     // Out-of-range values come back clamped or as the default.
     Config bad;
-    bad.load("[sound]\nvolume = 400\ndelay_ms = 7\n[speed]\ndrawing_threads = \"auto\"\n");
+    bad.load("[sound]\nvolume = 400\ndelay_ms = 7\n[speed]\ndrawing_threads = \"auto\"\nrenderer = \"vulkan\"\n");
     back.load(bad);
+    CHECK(back.renderer == Renderer::Auto);  // an unknown renderer reads as Automatic
     CHECK(back.volume == 100);
     CHECK(back.delay_ms == 40);
     CHECK(back.drawing == -1);
@@ -109,6 +111,16 @@ TEST_CASE("ui settings screen: rows, values, rebinding, paths, defaults") {
     st.row = SettingsRow::Drawing;
     settings_handle(st, m, {Act::Right, Device::Key, {}});
     CHECK(m.s.drawing == 0);
+    // Renderer (M12 G6) sits between Processor and Drawing and cycles.
+    settings_handle(st, m, {Act::Up, Device::Key, {}});
+    CHECK(st.row == SettingsRow::Renderer);
+    CHECK(settings_handle(st, m, {Act::Right, Device::Key, {}}) == SettingsCmd::Changed);
+    CHECK(m.s.renderer == Renderer::Gpu);
+    settings_handle(st, m, {Act::Left, Device::Key, {}});
+    settings_handle(st, m, {Act::Left, Device::Key, {}});
+    CHECK(m.s.renderer == Renderer::Software);
+    settings_handle(st, m, {Act::Up, Device::Key, {}});
+    CHECK(st.row == SettingsRow::Processor);
     // Rebinding: Enter, then the next key (as a scancode name); Esc keeps.
     st.row = SettingsRow::Controller;
     st.cap = 5;  // circle

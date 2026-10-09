@@ -21,6 +21,7 @@ struct AppOptions {
     bool mute = false;
     bool fullscreen = false;    // --fullscreen: this run only; never written to ps2emu.toml
     bool exit_on_quit = false;  // --exit-on-quit: Paused's Quit ends the process, not just the game
+    std::string gs;             // --gs gpu|soft: this run's renderer ("" = the Renderer setting); never saved
 };
 
 /// Runs the window until it is closed. Returns a process exit code.

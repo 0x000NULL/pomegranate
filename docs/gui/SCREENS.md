@@ -110,7 +110,8 @@ Every setting applies at once and is saved at once (atomic write: temp file + re
 | Picture · Window | Full screen off/on (Alt+Enter) | **new**. `--fullscreen` turns it on for one run without saving it; toggling it during that run is saved (DECISIONS #102). |
 | Picture · Pacing | Wait for the display (vsync) off/on | Off = today's audio-clocked pacing. On must not change emulation, only when frames are shown. |
 | Speed · Processor | Fast (recompiler) on/off | **exists** `MachineConfig::jit` and `vu_jit` (`--no-jit`, `--no-vu-jit`). Takes effect at the next boot or state load; say so. |
-| Speed · Drawing | auto (half the logical CPUs, at most 6) · 0–64 | **exists** `MachineConfig::gs_threads`. Same note. |
+| Speed · Renderer | Automatic · Graphics card · Software | M12 G6 (DECISIONS #138): `MachineConfig::gs` (`[speed] renderer = "auto"\|"gpu"\|"software"`). Automatic draws on the graphics card when one is found that is a real GPU and draws on it (shaderInt64), else in software; Graphics card whenever a Vulkan device opens. No device: the game draws in software and a toast says so. The speed note names the card found. `play --gs gpu\|soft` overrides it for one run, never saved. Same note as Processor. |
+| Speed · Drawing | auto (half the logical CPUs, at most 6) · 0–64 | **exists** `MachineConfig::gs_threads` (the software renderer's threads). Same note. |
 | Sound · Volume | 0–100 %, default 100 (the mockup's 80 % is sample) | **new** gain on the s16 stereo samples after the WAV tee (a `--wav` capture stays unscaled), saturating. |
 | Sound · Delay | 40 · **80** · 120 ms | **exists** `kAudioHighWaterMs` (100 today); M11's target is ≤ 80 ms. |
 | Controller | the keyboard map | **exists** `pad_map.cpp` (hard-coded) → **new** data, rebindable; conflicts swap. SDL_GameControllerDB (M11) for pads. |
@@ -119,8 +120,8 @@ Every setting applies at once and is saved at once (atomic write: temp file + re
 | System program | text only | The core is BIOS-less; LLE BIOS is an M12 option. Do not offer a BIOS picker before then. |
 
 The help sentence under *Speed* ("Games play exactly the same either way") is true because the
-ledger proves interpreter, JIT and GS threads bit-identical. If that ever stops being true the
-sentence goes.
+ledger proves interpreter, JIT, GS threads and the graphics card bit-identical. If that ever stops
+being true the sentence goes.
 
 Keys: ↑/↓ choose a row (red triangle marks it) · ←/→ change its value · Enter on the controller
 starts a rebind (the keycap turns red; the sentence under the drawing explains) · F9 restore

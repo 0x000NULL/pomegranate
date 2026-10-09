@@ -199,6 +199,8 @@ bool render_sample(std::string_view name, int w, int h, float scale, Canvas& out
         m.card_shown[1] = "Memory card 2.ps2";
         m.games_shown = "roms/";
         m.controller = &embedded_svg("dualshock-controls.svg");
+        m.gpu_name = "NVIDIA GeForce RTX 5060 Ti";
+        m.gpu_auto = true;
         SettingsState s;
         s.row = SettingsRow::Shape;
         if (name == "settings_rebind") {
@@ -210,6 +212,7 @@ bool render_sample(std::string_view name, int w, int h, float scale, Canvas& out
             s.editing = true;
             s.edit = "D:/PS2/discs";
             m.game_running = true;
+            m.gpu_name.clear();  // the note without a graphics card
         }
         draw_settings(p, f, m, s);
         return true;

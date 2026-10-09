@@ -16,13 +16,16 @@
 namespace ps2::ui {
 
 enum class SettingsRow : u8 {
-    Size, Shape, Edges, Window, Pacing, Processor, Drawing, Volume, Delay, Controller, Card1, Card2, Games, Count
+    Size, Shape, Edges, Window, Pacing, Processor, Renderer, Drawing, Volume, Delay, Controller, Card1, Card2, Games,
+    Count
 };
 
 struct SettingsModel {
     Settings s;
     unsigned hw_threads = 12;  // for "auto · N threads"
     bool game_running = false;  // speed changes wait for the next game
+    std::string gpu_name;       // the graphics card found ("" = none; M12 G6)
+    bool gpu_auto = false;      // Renderer Automatic would use it (a real GPU that draws on it)
     std::string card_shown[2];  // what the card rows show (file names)
     std::string games_shown;    // "roms/"
     const Svg* controller = nullptr;  // drawings/dualshock-controls.svg

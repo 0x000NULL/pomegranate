@@ -33,6 +33,8 @@ constexpr ControlInfo kInfo[kControls] = {
     {"rx+", "Right stick right", "Keypad 6"},
 };
 
+const char* renderer_name(Renderer r) { return r == Renderer::Gpu ? "gpu" : r == Renderer::Software ? "software" : "auto"; }
+
 const char* shape_name(PicShape s) { return s == PicShape::R16x9 ? "16:9" : s == PicShape::Stretch ? "stretch" : "4:3"; }
 
 }  // namespace
@@ -79,6 +81,8 @@ void Settings::load(const Config& c) {
     fullscreen = c.get_bool("picture", "fullscreen", d.fullscreen);
     vsync = c.get_bool("picture", "vsync", d.vsync);
     recompiler = c.get_bool("speed", "recompiler", d.recompiler);
+    const std::string rn = c.get("speed", "renderer", "auto");
+    renderer = rn == "gpu" ? Renderer::Gpu : rn == "software" ? Renderer::Software : Renderer::Auto;
     const std::string dr = c.get("speed", "drawing_threads", "auto");
     drawing = dr == "auto" ? -1 : int(std::clamp<s64>(c.get_int("speed", "drawing_threads", -1), -1, 64));
     volume = int(std::clamp<s64>(c.get_int("sound", "volume", d.volume), 0, 100));
@@ -101,6 +105,7 @@ void Settings::save(Config& c) const {
     c.set_bool("picture", "fullscreen", fullscreen);
     c.set_bool("picture", "vsync", vsync);
     c.set_bool("speed", "recompiler", recompiler);
+    c.set("speed", "renderer", renderer_name(renderer));
     if (drawing < 0) c.set("speed", "drawing_threads", "auto");
     else c.set_int("speed", "drawing_threads", drawing);
     c.set_int("sound", "volume", volume);

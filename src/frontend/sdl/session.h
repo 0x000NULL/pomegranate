@@ -25,6 +25,10 @@ struct SessionConfig {
     bool quiet = false;
     bool jit = true, vu_jit = true;
     s64 gs_threads = -1;  // -1: half the logical CPUs, at most 6
+    /// M12 G6: Gpu draws on the graphics card (gs/gpu/gpu_gs.h); if no
+    /// device opens, the session runs the software GS with gs_threads and
+    /// gs_note() says why.
+    MachineConfig::GsKind gs = MachineConfig::GsKind::Soft;
 };
 
 /// Tees SPU2 output to the SDL audio stream and an optional WAV. Never feeds
@@ -79,9 +83,13 @@ public:
     void note_state_loaded() { loaded_state_ = true; }
     void resume() { halted_ = false; }
     std::string recording() const { return live_.recording(); }
+    /// M12 G6: why the graphics card asked for is not drawing ("" when it is,
+    /// or when software was asked for).
+    const std::string& gs_note() const { return gs_note_; }
 
 private:
     SessionConfig cfg_;
+    std::string gs_note_;
     std::unique_ptr<Machine> m_;
     std::unique_ptr<cli::CardFile> cards_[2];
     input::LiveInput live_;
