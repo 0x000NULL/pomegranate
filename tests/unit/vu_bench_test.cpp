@@ -69,6 +69,7 @@ struct Rig {
     void put(u32 pc, u32 upper, u32 lower) {
         std::memcpy(micro + pc * 8, &lower, 4);
         std::memcpy(micro + pc * 8 + 4, &upper, 4);
+        vu.micro_written();  // M12 S6
     }
     int upper_mode = 0;  // 0: the real uppers, 1: NOP, 2: MAX.bc (the upper plumbing without ps2float math)
     void put_u(u32 pc, u32 upper, u32 lower) {

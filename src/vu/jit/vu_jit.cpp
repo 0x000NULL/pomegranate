@@ -20,12 +20,14 @@ using namespace ::ps2::ee::jit;  // the x86-64 emitter and executable memory
 namespace {
 
 // Host register roles inside compiled code (callee-saved on SysV and Win64):
-//   rbx  Vu*
+//   rbx  Vu* (M12 S6 measured a bias that put the run-state fields in 8-bit
+//        reach at 5-7% slower, with the field reorder it needed: not kept)
 //   rbp  the FMAC constant table (fmac_table(), M12 S3: a low register keeps the two-byte VEX form)
 //   r12  the unit's clock (Vu::clock_ is stored before helper calls / exits)
 //   r13  the current pair's "flags changed" (0/1)
-//   r14  VuRegs*
+//   r14  VuRegs* + kRegBias (M12 S6: the scalars, vi and vf0-vf9 in 8-bit reach)
 //   r15  VU1 data memory
+//   rsi  VU1 micro memory, for the check build's shadow verify only (helpers clobber it on SysV)
 // Stack frame:
 //   [rsp + 0..31]   Win64 shadow space for helper calls
 //   [rsp + 32..39]  UpperOut for the upper op
@@ -49,6 +51,10 @@ static_assert(std::is_standard_layout_v<UpperOut> && offsetof(UpperOut, vf_writt
               sizeof(UpperOut::vf_written) == 4 && offsetof(UpperOut, acc_written) == 4 &&
               offsetof(UpperOut, flags_written) == 5 && offsetof(UpperOut, clip_written) == 6 && sizeof(UpperOut) == 8);
 static_assert(std::is_standard_layout_v<VuRegs> && sizeof(u128) == 16);
+/// M12 S6: R14 points this far into the VuRegs, so its first 256 bytes
+/// (acc, the scalars, vi, vf0-vf9) take 8-bit displacements.
+constexpr s32 kRegBias = 128;
+static_assert(offsetof(VuRegs, vf) + 16 * 10 <= 2 * kRegBias);
 
 constexpr u32 kUpperE = 1u << 30;
 constexpr u32 kUpperD = 1u << 28;
@@ -62,6 +68,7 @@ struct Offs {
     s32 clock, pc, next_pc, running, branch_pending, branch_target, end_pending, end_bits, vf_ready;
     s32 q_active, p_active, q_ready, p_ready, q_value, flags, flag_head, kick_active, kick_refused, kick_at, kick_stall;
     s32 ialu_valid, ialu_vi, ialu_old, ialu_next, pairs;
+    s32 micro_epoch;  ///< M12 S6
 };
 
 namespace {
@@ -107,9 +114,18 @@ struct VuAccess {
         o.ialu_old = off(&v.ialu_old_);
         o.ialu_next = off(&v.ialu_next_);
         o.pairs = off(&v.pairs_);
+        o.micro_epoch = off(&v.micro_epoch_);
         return o;
     }
     static void kick(Vu* v) { v->xgkick_continue(v->clock_); }
+#if defined(PS2EMU_CHECK)
+    /// M12 S6: a block's epoch matched but its pairs changed: a writer of
+    /// micro memory skipped Vu::micro_written.
+    [[noreturn]] static void shadow_fail(Vu* v) {
+        std::fprintf(stderr, "VU%u JIT: micro memory changed without micro_written (pc %u)\n", v->n_, v->pc_);
+        std::abort();
+    }
+#endif
     static u32 land(Vu* v) { return v->land_pending(false) ? 1u : 0u; }
     static u32 lower_pre(Vu* v, u32 lower) { return v->jit_lower_pre(lower) ? 1u : 0u; }
     static u32 lower_post(Vu* v) { return v->jit_lower_post() ? 1u : 0u; }
@@ -138,6 +154,7 @@ struct VuAccess {
         }
     }
     static u8* micro(Vu& v) { return v.micro_; }
+    static u32 micro_epoch(const Vu& v) { return v.micro_epoch_; }
     static u8* data(Vu& v) { return v.data_; }
     static VuRegs& regs(Vu& v) { return v.r_; }
     static u32 pc(const Vu& v) { return v.pc_; }
@@ -185,8 +202,14 @@ bool is_branch(const Decoded& d) { return !d.ibit && d.lo == Lo::Branch; }
 
 class Compiler {
 public:
-    Compiler(Vu& vu, const Offs& o, u64* upper_calls, const u8* const* chain, u64* chained)
-        : vu_(vu), o_(o), mask_(VuAccess::pc_mask(vu)), upper_calls_(upper_calls), chain_(chain), chained_(chained) {}
+    Compiler(Vu& vu, const Offs& o, u64* upper_calls, const u8* const* chain, u64* chained, VuJit::Slot* slot)
+        : vu_(vu),
+          o_(o),
+          mask_(VuAccess::pc_mask(vu)),
+          upper_calls_(upper_calls),
+          chain_(chain),
+          chained_(chained),
+          slot_(slot) {}
 
     /// Emits the block at `pc`; false if its first pair is not translated.
     bool build(u32 pc);
@@ -201,9 +224,11 @@ private:
         a_.call(RAX);
     }
     void flush_clock() { a_.store64(mem(RBX, o_.clock), R12); }
-    Mem vi(unsigned n) const { return mem(R14, static_cast<s32>(offsetof(VuRegs, vi) + 2u * (n & 15u))); }
+    /// The register file through R14, which points kRegBias past it.
+    static Mem rg(s32 off) { return mem(R14, off - kRegBias); }
+    Mem vi(unsigned n) const { return rg(static_cast<s32>(offsetof(VuRegs, vi) + 2u * (n & 15u))); }
     Mem vf(unsigned n, unsigned c) const {
-        return mem(R14, static_cast<s32>(offsetof(VuRegs, vf) + 16u * (n & 31u) + 4u * c));
+        return rg(static_cast<s32>(offsetof(VuRegs, vf) + 16u * (n & 31u) + 4u * c));
     }
     /// eax = (vi[n] + imm) & 0xFFFF as a data offset: (qaddr * 16) & 0x3FFF.
     void qaddr_off(unsigned n, u32 imm, s32 add) {
@@ -263,6 +288,14 @@ private:
     std::vector<std::function<void()>> cold_;
     X64::Label push_ = 0;  ///< the block's flag-push subroutine, once has_push_
     bool has_push_ = false;
+    /// M12 S6: one XGKICK body and one Q / P landing body per block, called
+    /// from a short per-pair stub in the cold stream (a copy per pair before).
+    X64::Label kick_sub_ = 0, land_sub_ = 0;
+    bool has_kick_ = false, has_land_ = false;
+    /// A helper call from inside a called subroutine: the return address
+    /// takes 8 bytes, so 40 more keep rsp 16-aligned and give Win64 its
+    /// shadow space clear of that address.
+    static constexpr s32 kSubFrame = 40;
     bool ialu_zero_ = false;  ///< Vu::ialu_valid_ known 0 at this point of the block
     const bool avx_ = ps2f::avx512::enabled();  ///< VEX moves allowed (AVX-512 hosts have AVX)
     /// pc_ = next_pc_ = `pc` (the pair about to run).
@@ -277,6 +310,7 @@ private:
     u64* upper_calls_;  ///< VuJit::upper_calls, or nullptr
     const u8* const* chain_;  ///< VuJit::chain_ (by pc)
     u64* chained_;            ///< VuJit::chained, or nullptr (stats off)
+    VuJit::Slot* slot_;       ///< M12 S6: this version's identity (the chain entry addresses its epoch word)
     X64 a_;
     unsigned pairs_ = 0;
     u32 chain_off_ = 0;
@@ -322,7 +356,34 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
         a_.cmp8_imm(mem(RBX, o_.kick_active), 0);
         a_.jcc(CC_NE, cold);
         a_.bind(back);
+        if (!has_kick_) {
+            has_kick_ = true;
+            kick_sub_ = a_.new_label();
+            cold_.push_back([this] {
+                // The transfer is due (the stub checked). eax = this pair's
+                // pc on entry; eax = 1 on return when the block must be left
+                // (the transfer changed the run state).
+                const X64::Label done = a_.new_label();
+                a_.bind(kick_sub_);
+                flush_clock();
+                a_.store32(mem(RBX, o_.pc), RAX);  // the transfer's hooks see the unit at this pair
+                a_.store32(mem(RBX, o_.next_pc), RAX);
+                a_.mov64(kArg0, RBX);
+                a_.alu_imm(SUB, RSP, kSubFrame, true);
+                call(reinterpret_cast<const void*>(&h_kick));
+                a_.alu_imm(ADD, RSP, kSubFrame, true);
+                a_.mov_imm32(RAX, 1);
+                a_.cmp8_imm(mem(RBX, o_.running), 0);
+                a_.jcc8(CC_E, done);
+                a_.cmp8_imm(mem(RBX, o_.kick_stall), 0);
+                a_.jcc8(CC_NE, done);
+                a_.alu(XOR, RAX, RAX, false);
+                a_.bind(done);
+                a_.ret();
+            });
+        }
         cold_.push_back([this, cold, back, pc, exit] {
+            // Not due yet (most pairs while a transfer runs): straight back.
             const X64::Label go = a_.new_label();
             a_.bind(cold);
             a_.cmp8_imm(mem(RBX, o_.kick_refused), 0);
@@ -330,15 +391,10 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
             a_.alu(CMP, R12, mem(RBX, o_.kick_at), true);
             a_.jcc(CC_L, back);
             a_.bind(go);
-            flush_clock();
-            store_pc(pc);  // the transfer's hooks see the unit at this pair
-            a_.mov64(kArg0, RBX);
-            call(reinterpret_cast<const void*>(&h_kick));
-            // Defensive: leave if the transfer changed the run state.
-            a_.cmp8_imm(mem(RBX, o_.running), 0);
-            a_.jcc(CC_E, exit);
-            a_.cmp8_imm(mem(RBX, o_.kick_stall), 0);
-            a_.jcc(CC_NE, exit);
+            a_.mov_imm32(RAX, pc);
+            a_.call(kick_sub_);
+            a_.test(RAX, RAX, false);
+            a_.jcc(CC_NE, exit);  // defensive: the transfer changed the run state
             a_.jmp(back);
         });
     }
@@ -361,23 +417,36 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
         a_.alu(OR, RAX, RCX, false);
         a_.jcc(CC_NE, cold);
         a_.bind(back);
+        if (!has_land_) {
+            has_land_ = true;
+            land_sub_ = a_.new_label();
+            cold_.push_back([this] {
+                // r13 |= flags changed by a landed Q (R13 is 0 on entry).
+                const X64::Label go = a_.new_label(), p = a_.new_label(), none = a_.new_label();
+                a_.bind(land_sub_);
+                a_.cmp8_imm(mem(RBX, o_.q_active), 0);
+                a_.jcc8(CC_E, p);
+                a_.alu(CMP, R12, mem(RBX, o_.q_ready), true);
+                a_.jcc8(CC_GE, go);
+                a_.bind(p);
+                a_.cmp8_imm(mem(RBX, o_.p_active), 0);
+                a_.jcc8(CC_E, none);
+                a_.alu(CMP, R12, mem(RBX, o_.p_ready), true);
+                a_.jcc8(CC_L, none);
+                a_.bind(go);
+                flush_clock();
+                a_.mov64(kArg0, RBX);
+                a_.alu_imm(SUB, RSP, kSubFrame, true);
+                call(reinterpret_cast<const void*>(&h_land));
+                a_.alu_imm(ADD, RSP, kSubFrame, true);
+                a_.movzx8(R13, RAX);
+                a_.bind(none);
+                a_.ret();
+            });
+        }
         cold_.push_back([this, cold, back] {
-            const X64::Label go = a_.new_label(), p = a_.new_label();
             a_.bind(cold);
-            a_.cmp8_imm(mem(RBX, o_.q_active), 0);
-            a_.jcc8(CC_E, p);
-            a_.alu(CMP, R12, mem(RBX, o_.q_ready), true);
-            a_.jcc8(CC_GE, go);
-            a_.bind(p);
-            a_.cmp8_imm(mem(RBX, o_.p_active), 0);
-            a_.jcc(CC_E, back);
-            a_.alu(CMP, R12, mem(RBX, o_.p_ready), true);
-            a_.jcc(CC_L, back);
-            a_.bind(go);
-            flush_clock();
-            a_.mov64(kArg0, RBX);
-            call(reinterpret_cast<const void*>(&h_land));
-            a_.movzx8(R13, RAX);
+            a_.call(land_sub_);
             a_.jmp(back);
         });
     }
@@ -446,7 +515,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
             a_.mov_imm64(RAX, reinterpret_cast<u64>(upper_calls_ + VuJit::upper_key(upper) * 4 + 2));
             a_.alu_imm(ADD, mem(RAX), 1, true);
         }
-        const Mem acc = mem(R14, static_cast<s32>(offsetof(VuRegs, acc)));
+        const Mem acc = rg(static_cast<s32>(offsetof(VuRegs, acc)));
         a_.vmovdqu_load(0, vf(fm.fs, 0));
         switch (fm.b) {
             case FmacForm::Ft: a_.vmovdqu_load(1, vf(fm.ft, 0)); break;
@@ -461,19 +530,19 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
                 a_.load32(RAX, mem(RBX, o_.q_value));
                 a_.jmp8(got);
                 a_.bind(rq);
-                a_.load32(RAX, mem(R14, static_cast<s32>(offsetof(VuRegs, q))));
+                a_.load32(RAX, rg(static_cast<s32>(offsetof(VuRegs, q))));
                 a_.bind(got);
                 a_.vmovd_from(1, RAX);
                 a_.vpbroadcastd(1, 1);
                 break;
             }
-            default: a_.vpbroadcastd(1, mem(R14, static_cast<s32>(offsetof(VuRegs, i)))); break;
+            default: a_.vpbroadcastd(1, rg(static_cast<s32>(offsetof(VuRegs, i)))); break;
         }
         emit_fmac_fast(a_, fm.op, acc, cold, RBP);
         const bool to_acc = fm.fd == kAcc;
         emit_fmac_store(a_, fm.dest, to_acc || fm.fd != 0, to_acc ? acc : vf(fm.fd, 0),
-                        mem(R14, static_cast<s32>(offsetof(VuRegs, mac))),
-                        mem(R14, static_cast<s32>(offsetof(VuRegs, status))), RBP);
+                        rg(static_cast<s32>(offsetof(VuRegs, mac))),
+                        rg(static_cast<s32>(offsetof(VuRegs, status))), RBP);
         if (!to_acc && fm.fd != 0 && fm.dest != 0) {
             a_.lea(RCX, mem(R12, 4));
             a_.store64(mem(RBX, static_cast<s32>(o_.vf_ready + 8 * fm.fd)), RCX);
@@ -522,7 +591,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
         a_.vmovdqu_load(0, vf(fs, 0));
         if (conv == Conv::Clip) {
             a_.vmovdqu_load(1, vf(ft, 0));
-            emit_clip(a_, mem(R14, static_cast<s32>(offsetof(VuRegs, clip))), RBP);
+            emit_clip(a_, rg(static_cast<s32>(offsetof(VuRegs, clip))), RBP);
             a_.alu_imm(OR, R13, 1, false);  // clip_written: the flags change
         } else {
             switch (conv) {
@@ -554,7 +623,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
                 break;
             }
             // I bit: the lower word is the immediate
-            a_.store32_imm(mem(R14, static_cast<s32>(offsetof(VuRegs, i))), lower);
+            a_.store32_imm(rg(static_cast<s32>(offsetof(VuRegs, i))), lower);
             break;
         case Lo::Nop: break;
         case Lo::IAlu: {
@@ -720,11 +789,11 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
                 const s32 e = o_.flags;
                 a_.store64(mem(RBX, RCX, 8, e + static_cast<s32>(offsetof(Vu::FlagEntry, ready))), RDX);
                 const s32 f = e + static_cast<s32>(offsetof(Vu::FlagEntry, f));
-                a_.load32(RDX, mem(R14, static_cast<s32>(offsetof(VuRegs, mac))));
+                a_.load32(RDX, rg(static_cast<s32>(offsetof(VuRegs, mac))));
                 a_.store32(mem(RBX, RCX, 8, f + static_cast<s32>(offsetof(FlagSnapshot, mac))), RDX);
-                a_.load32(RDX, mem(R14, static_cast<s32>(offsetof(VuRegs, status))));
+                a_.load32(RDX, rg(static_cast<s32>(offsetof(VuRegs, status))));
                 a_.store32(mem(RBX, RCX, 8, f + static_cast<s32>(offsetof(FlagSnapshot, status))), RDX);
-                a_.load32(RDX, mem(R14, static_cast<s32>(offsetof(VuRegs, clip))));
+                a_.load32(RDX, rg(static_cast<s32>(offsetof(VuRegs, clip))));
                 a_.store32(mem(RBX, RCX, 8, f + static_cast<s32>(offsetof(FlagSnapshot, clip))), RDX);
                 a_.alu_imm(ADD, RAX, 1, false);
                 a_.alu_imm(AND, RAX, static_cast<s32>(Vu::kFlagRing - 1u), false);
@@ -797,6 +866,11 @@ bool Compiler::build(u32 pc0) {
     }
     if (n == 0) return false;
     pairs_ = n;
+    slot_->n = n;
+    for (unsigned i = 0; i < n; ++i) {
+        slot_->pcs[i] = pcs[i];
+        slot_->raw[i] = ds[i].raw;
+    }
 
     const X64::Label stale = a_.new_label(), exit = a_.new_label();
     for (Reg r : kSaved) a_.push(r);
@@ -805,18 +879,32 @@ bool Compiler::build(u32 pc0) {
     a_.store64(mem(RSP, kT), kArg1);
     a_.store8_imm(mem(RSP, kChained), 0);
     // The same for every block of this unit, so a chained block skips them.
-    a_.mov_imm64(RSI, reinterpret_cast<u64>(micro));
-    a_.mov_imm64(R14, reinterpret_cast<u64>(&VuAccess::regs(vu_)));
+#if defined(PS2EMU_CHECK)
+    a_.mov_imm64(RSI, reinterpret_cast<u64>(micro));  // the shadow verify's base
+#endif
+    a_.mov_imm64(R14, reinterpret_cast<u64>(&VuAccess::regs(vu_)) + kRegBias);
     a_.mov_imm64(R15, reinterpret_cast<u64>(VuAccess::data(vu_)));
     a_.mov_imm64(RBP, reinterpret_cast<u64>(fmac_table()));
     a_.load64(R12, mem(RBX, o_.clock));
-    // M12 S5: the chain entry. Verify on entry: every pair as compiled.
+    // M12 S5: the chain entry. Verify on entry - M12 S6: one word, the
+    // micro-memory epoch this version was last checked at (VuJit::Slot),
+    // against the unit's; VuJit::run compares the bytes when they differ
+    // (20-23 bytes a pair of compares before). The check build still
+    // compares every pair and aborts on a writer that skipped
+    // Vu::micro_written.
     chain_off_ = static_cast<u32>(a_.size());
+    a_.mov_imm64(RCX, reinterpret_cast<u64>(&slot_->epoch));
+    a_.load32(RAX, mem(RBX, o_.micro_epoch));
+    a_.alu(CMP, RAX, mem(RCX), false);
+    a_.jcc(CC_NE, stale);
+#if defined(PS2EMU_CHECK)
+    const X64::Label shadow = a_.new_label();
     for (unsigned i = 0; i < n; ++i) {
         a_.mov_imm64(RAX, ds[i].raw);
         a_.alu(CMP, RAX, mem(RSI, static_cast<s32>(pcs[i] * 8u)), true);
-        a_.jcc(CC_NE, stale);
+        a_.jcc(CC_NE, shadow);
     }
+#endif
     X64::Label stubs[VuJit::kMaxPairs];
     for (unsigned i = 0; i < n; ++i) stubs[i] = a_.new_label();
     for (unsigned i = 0; i < n; ++i) pair(pcs[i], ds[i], slot[i], i + 1 == n, stubs[i]);
@@ -845,7 +933,9 @@ bool Compiler::build(u32 pc0) {
         a_.alu_imm(ADD, mem(RCX), 1, true);
     }
     a_.store8_imm(mem(RSP, kChained), 1);
-    a_.mov_imm64(RSI, reinterpret_cast<u64>(micro));  // the verify base (caller-saved on SysV: helpers clobber it)
+#if defined(PS2EMU_CHECK)
+    a_.mov_imm64(RSI, reinterpret_cast<u64>(micro));  // the shadow verify's base (caller-saved on SysV: helpers clobber it)
+#endif
     a_.jmp(RAX);
     a_.bind(exit);
     flush_clock();
@@ -868,6 +958,11 @@ bool Compiler::build(u32 pc0) {
     a_.jcc(CC_NE, exit);  // chained into a stale block: earlier blocks ran
     a_.mov_imm32(RAX, VuJit::kStale);
     a_.jmp(out);
+#if defined(PS2EMU_CHECK)
+    a_.bind(shadow);
+    a_.mov64(kArg0, RBX);
+    call(reinterpret_cast<const void*>(&VuAccess::shadow_fail));
+#endif
     return a_.finish();
 }
 
@@ -885,23 +980,34 @@ void VuJit::clear() {
         chain_[i] = nullptr;
     }
     arena_.reset();
+    slots_.clear();
+}
+
+bool VuJit::verify(const Slot& s) {
+    const u8* micro = VuAccess::micro(vu_);
+    for (u32 i = 0; i < s.n; ++i)
+        if (std::memcmp(micro + s.pcs[i] * 8u, &s.raw[i], 8) != 0) return false;
+    return true;
 }
 
 void VuJit::front(Entry& e, u32 pc, unsigned w) {
     if (w != 0) {  // most recently run first
         const BlockFn f = e.fn[w];
         const u32 off = e.chain_off[w];
+        Slot* const s = e.slot[w];
         for (unsigned k = w; k > 0; --k) {
             e.fn[k] = e.fn[k - 1];
             e.chain_off[k] = e.chain_off[k - 1];
+            e.slot[k] = e.slot[k - 1];
         }
         e.fn[0] = f;
         e.chain_off[0] = off;
+        e.slot[0] = s;
     }
     chain_[pc] = reinterpret_cast<const u8*>(reinterpret_cast<uintptr_t>(e.fn[0])) + e.chain_off[0];
 }
 
-bool VuJit::compile(Entry& e, u32 pc) {
+bool VuJit::compile(Entry& e, u32 pc, bool retried) {
     if (!arena_.ready()) {
         if (init_failed_) return false;
         if (!arena_.init(kArenaBytes)) {
@@ -914,25 +1020,30 @@ bool VuJit::compile(Entry& e, u32 pc) {
         upper_calls = std::make_unique<u64[]>(kUpperKeys * 4);
         not_run_by = std::make_unique<u64[]>(kLowerKeys);
     }
-    Compiler c(vu_, o, upper_stats ? upper_calls.get() : nullptr, chain_.get(), upper_stats ? &chained : nullptr);
+    Slot& s = slots_.emplace_back();
+    Compiler c(vu_, o, upper_stats ? upper_calls.get() : nullptr, chain_.get(), upper_stats ? &chained : nullptr, &s);
     if (!c.build(pc)) {
+        slots_.pop_back();
         std::memcpy(&e.raw0, VuAccess::micro(vu_) + pc * 8u, 8);
         e.interp = true;
         return false;
     }
     const u8* at = arena_.put(c.code().code.data(), c.code().size());
-    if (!at) {  // full: start over
+    if (!at) {  // full: start over (the slots go with the blocks, so build again)
+        if (retried) return false;
         clear();
         ++arena_resets;
-        at = arena_.put(c.code().code.data(), c.code().size());
-        if (!at) return false;
+        return compile(e, pc, true);
     }
     for (unsigned w = kWays - 1; w > 0; --w) {
         e.fn[w] = e.fn[w - 1];
         e.chain_off[w] = e.chain_off[w - 1];
+        e.slot[w] = e.slot[w - 1];
     }
     e.fn[0] = reinterpret_cast<BlockFn>(reinterpret_cast<uintptr_t>(at));
     e.chain_off[0] = c.chain_off();
+    e.slot[0] = &s;
+    s.epoch = VuAccess::micro_epoch(vu_);
     chain_[pc] = at + c.chain_off();
     e.interp = false;
     ++blocks_compiled;
@@ -959,13 +1070,19 @@ bool VuJit::run(Cycles t) {
         }
         e.interp = false;
     }
+    const u32 epoch = VuAccess::micro_epoch(vu_);
     for (unsigned w = 0; w < kWays && e.fn[w]; ++w) {
-        if (e.fn[w](&vu_, t) != kRan) continue;
+        Slot& s = *e.slot[w];
+        if (s.epoch != epoch) {  // M12 S6: micro memory changed since this version was checked
+            if (!verify(s)) continue;
+            s.epoch = epoch;
+        }
+        if (e.fn[w](&vu_, t) != kRan) continue;  // cannot happen: just checked
         front(e, pc, w);
         ++blocks_run;
         return true;
     }
-    ++stale;
+    if (e.fn[0]) ++stale;  // S6: not a first compile
     if (!compile(e, pc)) {
         ++not_run;
         if (not_run_by) {

@@ -330,6 +330,8 @@ void Vu::reset() {
     const Cycles keep = clock_;
     const bool was_running = running_;
     running_ = false;
+    ++micro_epoch_;  // M12 S6: the machine's reset clears micro memory
+    ++micro_epoch_;  // M12 S6: the machine's reset clears micro memory
     pc_ = next_pc_ = 0;
     branch_pending_ = end_pending_ = false;
     branch_target_ = end_bits_ = 0;
@@ -1102,6 +1104,7 @@ void Vu::serialize(Stream& s) {
         kick_.qaddr &= data_size() / 16u - 1u;
         ialu_vi_ &= 15u;
         in_kick_ = false;
+        ++micro_epoch_;  // M12 S6: micro memory came with the state
     }
 }
 

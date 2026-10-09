@@ -299,3 +299,61 @@ TEST_CASE("VU JIT: a counted transform loop matches and runs compiled") {
     g_counters.clear();
 }
 
+
+TEST_CASE("VU JIT: the micro-memory epoch - an upload elsewhere keeps the blocks, a rewrite of a block recompiles it") {
+    // M12 S6: a block checks one epoch word on entry. When it changed, run()
+    // compares the block's own pairs: the same bytes refresh the word (no
+    // recompile), changed bytes compile a new version.
+    Rig a(true, true, true), b(false, false);
+    auto setup = [&](Rig& g) {
+        transform_program(g);
+        for (unsigned i = 0; i < 0x400; ++i) {
+            const u32 v = 0x3F800000u + (i * 0x1234u & 0x7FFFFFu);
+            std::memcpy(g.data(1) + i * 4, &v, 4);
+        }
+        for (unsigned v = 10; v <= 13; ++v)
+            for (unsigned c = 0; c < 4; ++c) g.r1.vf[v].w[c] = 0x3E800000u + v * 0x10000u + c * 0x1000u;
+        g.r1.vi[1] = 0;
+        g.r1.vi[2] = 0x200;
+        g.r1.vi[3] = 100;
+    };
+    Cycles t = 100;
+    auto run_both = [&] {
+        a.vu1.start(0);
+        b.vu1.start(0);
+        while (a.vu1.busy() || b.vu1.busy()) {
+            t += 37;
+            a.vu1.run_to(t);
+            b.vu1.run_to(t);
+            REQUIRE(state_of(a, 1) == state_of(b, 1));
+            REQUIRE(t < 1000000);
+        }
+    };
+    for (Rig* g : {&a, &b}) setup(*g);
+    run_both();
+    const u64 compiled = a.vu1.jit_stats()->blocks_compiled;
+    const u64 entered = a.vu1.jit_stats()->blocks_run;
+    CHECK(compiled > 0);
+
+    // An upload far from the program: the epoch moves, the blocks stay.
+    const u32 far = a.vu1.micro_size() / 8u - 1u;
+    const u32 epoch = a.vu1.micro_epoch();
+    put_pair(a, 1, far, 0x000002FFu, 0x8000033Cu);
+    put_pair(b, 1, far, 0x000002FFu, 0x8000033Cu);
+    CHECK(a.vu1.micro_epoch() != epoch);
+    for (Rig* g : {&a, &b}) setup(*g);
+    run_both();
+    CHECK(a.vu1.jit_stats()->blocks_compiled == compiled);
+    CHECK(a.vu1.jit_stats()->blocks_run > entered);
+
+    // The block at pc 0 rewritten (an E-bit NOP pair) after setup put the
+    // program back: a new version, and both units stop at once.
+    for (Rig* g : {&a, &b}) setup(*g);
+    put_pair(a, 1, 0, 0x400002FFu, 0x8000033Cu);
+    put_pair(b, 1, 0, 0x400002FFu, 0x8000033Cu);
+    run_both();
+    CHECK(a.vu1.jit_stats()->blocks_compiled > compiled);
+    CHECK(a.r1.vi[3] == 100);  // the loop never ran
+    CHECK(state_of(a, 1) == state_of(b, 1));
+    g_counters.clear();
+}

@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
 #include <doctest.h>
 
+#include <cstring>
 #include <vector>
 
 #include "common/bus.h"
@@ -256,4 +257,53 @@ TEST_CASE("IOP bus: an MMIO range registered at its physical address answers kse
     bus.write<u32>(0x9F801078u, 7u);                    // kseg0
     CHECK(dev.write_count == 1);
     CHECK(dev.last_value == 7u);
+}
+
+TEST_CASE("EE bus: a store to VU1 micro memory lands, reaches the write hook and is refused by host_span_w (M12 S6)") {
+    EeMemory ee;
+    IopMemory iop;
+    EeBus bus;
+    bus.install_fixed_map(ee, iop);
+    struct Seen {
+        u32 vaddr = 0, bytes = 0;
+        int n = 0;
+    } seen;
+    bus.set_vumem_write_hook(
+        [](void* self, u32 vaddr, u32 bytes) {
+            Seen* x = static_cast<Seen*>(self);
+            x->vaddr = vaddr;
+            x->bytes = bytes;
+            ++x->n;
+        },
+        &seen);
+
+    bus.write<u32>(0x11008010u, 0x12345678u);
+    u32 v = 0;
+    std::memcpy(&v, ee.vu1_micro + 0x10, 4);
+    CHECK(v == 0x12345678u);
+    CHECK(seen.n == 1);
+    CHECK(seen.vaddr == 0x11008010u);
+    CHECK(seen.bytes == 4);
+    CHECK(bus.read<u32>(0x11008010u) == 0x12345678u);  // reads stay host-mapped (and alias)
+    CHECK(bus.read<u32>(0xB1008010u) == 0x12345678u);
+
+    u128 q{};
+    q.d[0] = 1;
+    q.d[1] = 2;
+    bus.write128(0xB1008020u, q);  // the kseg1 alias, 128 bits
+    CHECK(seen.n == 2);
+    CHECK(seen.bytes == 16);
+    u128 back{};
+    bus.read128(0x11008020u, back);
+    CHECK(back.d[0] == 1);
+    CHECK(back.d[1] == 2);
+
+    // A host-pointer writer must not bypass the hook: host_span_w refuses
+    // the range; plain host_span (reads) and VU1 data memory are as before.
+    CHECK(bus.host_span_w(0x11008000u, 16).empty());
+    CHECK(!bus.host_span(0x11008000u, 16).empty());
+    CHECK(!bus.host_span_w(0x1100C000u, 16).empty());
+    bus.write<u32>(0x1100C000u, 1u);
+    CHECK(seen.n == 2);  // data memory stays a plain host page
+    CHECK(bus.read<u32>(0x1100C000u) == 1u);
 }

@@ -243,6 +243,23 @@ public:
         return std::span<u8>(first.host + (vaddr & 0xFFFu), bytes);
     }
 
+    /// host_span for a write: empty as well when either end lacks PF_WRITE
+    /// (M12 S6: VU1 micro memory, whose stores must go through write_slow).
+    std::span<u8> host_span_w(u32 vaddr, u32 bytes) {
+        const std::span<u8> s = host_span(vaddr, bytes);
+        if (s.empty()) return s;
+        if (!(entry(vaddr).flags & PF_WRITE) || !(entry(vaddr + bytes - 1).flags & PF_WRITE)) return {};
+        return s;
+    }
+
+    /// M12 S6: called after every store to a host-backed VuMem page without
+    /// PF_WRITE (VU1 micro memory), with the address and size written.
+    using VuMemHook = void (*)(void* self, u32 vaddr, u32 bytes);
+    void set_vumem_write_hook(VuMemHook fn, void* self) {
+        vumem_hook_ = fn;
+        vumem_self_ = self;
+    }
+
     /// A raw host pointer at `vaddr`, or null if the page isn't host-backed.
     u8* host_ptr(u32 vaddr) {
         const PageEntry& e = entry(vaddr);
@@ -326,6 +343,11 @@ private:
             return;
         }
         if (e.host) {
+            if (e.kind == PageKind::VuMem) {  // M12 S6: VU1 micro memory, written here so the hook sees it
+                std::memcpy(e.host + (vaddr & 0xFFFu), &v, sizeof(T));
+                if (vumem_hook_) vumem_hook_(vumem_self_, vaddr, static_cast<u32>(sizeof(T)));
+                return;
+            }
             // Host-backed but not writable: PF_WRITE is missing (BIOS).
             log_readonly_write(vaddr);
             return;
@@ -356,6 +378,11 @@ private:
             return;
         }
         if (e.host) {
+            if (e.kind == PageKind::VuMem) {  // M12 S6: see write_slow
+                std::memcpy(e.host + (vaddr & 0xFFFu), &v, sizeof(u128));
+                if (vumem_hook_) vumem_hook_(vumem_self_, vaddr, 16);
+                return;
+            }
             log_readonly_write(vaddr);
             return;
         }
@@ -364,6 +391,8 @@ private:
 
     std::vector<PageEntry> table_;
     u32 slow_accesses_ = 0;
+    VuMemHook vumem_hook_ = nullptr;  ///< M12 S6
+    void* vumem_self_ = nullptr;
     std::vector<MmioPageRanges> mmio_pages_;
     u32 next_region_id_ = 1;
 };

@@ -3,6 +3,7 @@
 
 #include <bit>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 
 #include "common/ps2float.h"
@@ -347,3 +348,45 @@ TEST_CASE("add/sub have no sticky bit: a far-shifted operand vanishes [hw arithm
     CHECK(sub(ps2float{kOne}, ps2float{0x33000000u}).v.bits == 0x3F7FFFFFu);
 }
 
+
+// M12 S6: sqrt's isqrt is seeded by the host double and corrected to the
+// exact floor (DECISIONS #128's method, ported from the VU EFU). The result
+// must be the truncation of the exact root: r^2 <= x < (r + ulp)^2, checked
+// in 128-bit integers over every mantissa of several exponents, every
+// exponent of several mantissas and a random sample.
+TEST_CASE("sqrt is the exact truncated root (M12 S6: the seeded isqrt)") {
+    using u128i = unsigned __int128;
+    auto check = [](u32 bits) {
+        const u32 x = bits & 0x7FFFFFFFu;  // |x|: the sign only sets I
+        const Result r = sqrt(ps2float{bits});
+        const u32 ex = x >> 23, mx = (x & 0x7FFFFFu) | (ex ? 0x800000u : 0u);
+        if (ex == 0) {  // zero / denormal: flushed, the root is zero
+            CHECK((r.v.bits & 0x7FFFFFFFu) == 0);
+            return;
+        }
+        const u32 er = r.v.bits >> 23, mr = (r.v.bits & 0x7FFFFFu) | 0x800000u;
+        CHECK((r.v.bits & 0x80000000u) == 0);
+        CHECK(er != 0);
+        // mr^2 * 2^(2 er - 300) <= mx * 2^(ex - 150) < (mr + 1)^2 * 2^(2 er - 300)
+        const int d = 2 * static_cast<int>(er) - static_cast<int>(ex) - 150;
+        u128i lo = u128i{mr} * mr, hi = u128i{mr + 1} * (mr + 1), v = mx;
+        if (d >= 0) {
+            lo <<= d;
+            hi <<= d;
+        } else {
+            v <<= -d;
+        }
+        CHECK(lo <= v);
+        CHECK(v < hi);
+        if ((bits & 0x80000000u) != 0) CHECK((r.flags & Flag::I) != 0);
+    };
+    for (u32 e : {1u, 2u, 126u, 127u, 128u, 129u, 200u, 253u, 254u, 255u})
+        for (u32 m = 0; m < 0x800000u; m += 97) check((e << 23) | m);
+    for (u32 e = 1; e < 256; ++e)
+        for (u32 m : {0u, 1u, 0x400000u, 0x7FFFFFu, 0x123456u}) check((e << 23) | m);
+    u64 seed = 0x9E3779B97F4A7C15ull;
+    for (int i = 0; i < 200000; ++i) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        check(static_cast<u32>(seed >> 32));
+    }
+}

@@ -93,6 +93,10 @@ void Gs::write_reg(u32 reg, u64 value) {
         g_counters.bump(Cat::gs_undef, reg, "gs: write to an undefined register address (no-op)");
         return;
     }
+    write_reg_known(reg, value);
+}
+
+void Gs::write_reg_known(u32 reg, u64 value) {
     regs_.r[reg] = value;
 
     switch (reg) {

@@ -450,13 +450,18 @@ private:
     // M9 wave 6 (stage 0): the probe gates, installed only with
     // cfg_.vu_sync_probe.
     static void gate_touch(void* self, probe::Touch kind);
+    /// M12 S6: an EE store reached VU1 micro memory (the bus hook, or the
+    /// probe's gate): Vu::micro_written.
+    static void vumem_written(void* self, u32 vaddr, u32 bytes);
+    static void vumem_gate_written(void* self);
     static bool vu1_busy_probe(void* self);
     GateIo gif_gate_{gif_, "gif", probe::Touch::GifReg, &Machine::gate_touch, this};
     GateIo gif_fifo_gate_{gif_, "gif", probe::Touch::GifFifo, &Machine::gate_touch, this};
     GateIo vif1_gate_{vif1_, "vif1", probe::Touch::Vif1Reg, &Machine::gate_touch, this};
     GateIo vif1_fifo_gate_{vif1_, "vif1", probe::Touch::Vif1Fifo, &Machine::gate_touch, this};
     GateMmio gs_gate_{gs_, "gs.priv", probe::Touch::GsPriv, &Machine::gate_touch, this};
-    GateVuMem vu1_micro_gate_{ee_mem_.vu1_micro, EeMemory::kVu1MicroSize, &Machine::gate_touch, this};
+    GateVuMem vu1_micro_gate_{ee_mem_.vu1_micro, EeMemory::kVu1MicroSize, &Machine::gate_touch, this,
+                              &Machine::vumem_gate_written};
     GateVuMem vu1_data_gate_{ee_mem_.vu1_data, EeMemory::kVu1DataSize, &Machine::gate_touch, this};
     const input::InputSource* input_ = nullptr;
     PcHist ee_hist_;

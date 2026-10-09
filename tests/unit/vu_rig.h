@@ -123,6 +123,7 @@ inline u32 random_upper(Rng& r) {
 inline void put_pair(Rig& g, unsigned n, u32 pc, u32 upper, u32 lower) {
     std::memcpy(g.micro(n) + pc * 8, &lower, 4);
     std::memcpy(g.micro(n) + pc * 8 + 4, &upper, 4);
+    (n ? g.vu1 : g.vu0).micro_written();  // M12 S6
 }
 
 inline void rewrite(Rng& r, Rig& a, Rig& b, unsigned n, u32 pcs) {

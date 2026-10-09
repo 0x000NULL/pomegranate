@@ -38,6 +38,7 @@
 // Host-side only: nothing here is saved, and the code never computes a
 // float (the upper ops are the interpreter's own functions).
 #pragma once
+#include <deque>
 #include <memory>
 
 #include "common/types.h"
@@ -59,6 +60,17 @@ public:
     /// different microprograms to the same address every frame.
     static constexpr unsigned kWays = 4;
     using BlockFn = u32 (*)(Vu*, Cycles);
+    /// M12 S6: a compiled version's identity: the pairs it was compiled
+    /// from, and the micro-memory epoch (Vu::micro_epoch_) it was last
+    /// checked against. The chain entry compares that one word; when it
+    /// differs, run() compares the bytes and refreshes it, so an upload
+    /// elsewhere in micro memory costs no recompile.
+    struct Slot {
+        u32 epoch = 0;
+        u32 n = 0;
+        u32 pcs[kMaxPairs];
+        u64 raw[kMaxPairs];
+    };
 
     explicit VuJit(Vu& vu);
     ~VuJit();
@@ -74,13 +86,13 @@ public:
 
     // Diagnostics (not state).
     u64 blocks_compiled = 0;
-    u64 blocks_run = 0;
-    u64 stale = 0;
+    u64 blocks_run = 0;  ///< blocks entered through run(); a chained block's entries are `chained`
+    u64 stale = 0;       ///< run() found versions at the pc and none matched micro memory
     u64 arena_resets = 0;
     u64 pairs_compiled = 0;  ///< M12 S3: pairs in the blocks compiled
     u64 code_bytes = 0;      ///< M12 S3: their host code bytes
     u64 not_run = 0;  ///< run() returned false: the pair went through Vu::step
-    u64 chained = 0;  ///< M12 S5: block-to-block jumps (counted while `upper_stats`)
+    u64 chained = 0;  ///< M12 S5: block-to-block jumps (counted only while `upper_stats`: blocks compiled then)
     /// M9 (bench --jit-stats): upper-op calls of blocks compiled while
     /// `upper_stats` is on, [upper_key(w) * 4 + kind]: kind 0 exec_upper, 1
     /// the pair cache's own handler, 2 emitted inline (W2), 3 an inline op's
@@ -107,13 +119,17 @@ public:
 
 private:
     struct Entry {
-        BlockFn fn[kWays]{};  ///< each verifies itself on entry
+        BlockFn fn[kWays]{};  ///< each checks its epoch on entry (M12 S6)
         u32 chain_off[kWays]{};  ///< M12 S5: its chain entry, from fn
+        Slot* slot[kWays]{};     ///< M12 S6: its identity (in slots_)
         u64 raw0 = 0;         ///< the first pair when `interp` was decided
         bool interp = false;  ///< the first pair is not translated
     };
     /// A new block for `pc` at the front of `e` (the oldest way drops).
-    bool compile(Entry& e, u32 pc);
+    bool compile(Entry& e, u32 pc, bool retried = false);
+    /// M12 S6: whether the version's pairs still read as compiled.
+    bool verify(const Slot& s);
+    std::deque<Slot> slots_;  ///< M12 S6: stable addresses (the blocks embed them)
     /// Way `w` of `e` (it just ran) to the front, and chain_[pc] to it.
     void front(Entry& e, u32 pc, unsigned w);
 

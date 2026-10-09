@@ -366,7 +366,7 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site site) {
         case nr::kCopy: {
             // Copy(dst, src, size): memcpy inside guest RAM, returns dst.
             if (bus_ && a2 != 0) {
-                std::span<u8> d = bus_->host_span(a0, a2);
+                std::span<u8> d = bus_->host_span_w(a0, a2);  // M12 S6: VU1 micro memory goes byte-wise, through the bus
                 std::span<u8> s = bus_->host_span(a1, a2);
                 if (!d.empty() && !s.empty()) {
                     std::memmove(d.data(), s.data(), a2);

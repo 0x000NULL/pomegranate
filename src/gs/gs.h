@@ -103,6 +103,9 @@ public:
     /// no register: the write is a no-op (hardware), logged once per address
     /// and counted under the informational Cat::gs_undef.
     void write_reg(u32 reg, u64 value);
+    /// M12 S6: write_reg for an address known to hold a register (the
+    /// GIF's PACKED descriptors): the address check skipped.
+    void write_reg_known(u32 reg, u64 value);
     /// PACKED ST writes the internal Q as well (GsRegs::q); the GIF calls
     /// this for that descriptor. Also called with 1.0f at each GIFtag.
     void set_q(u32 q_bits) { regs_.q = q_bits; }

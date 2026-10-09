@@ -1,5 +1,7 @@
 #include "common/ps2float.h"
 
+#include <cmath>
+
 // Implementation: PURE INTEGER ARITHMETIC. No host float, no MXCSR, nothing
 // the compiler can re-round. Every op unpacks (sign, biased exponent, 24-bit
 // mantissa with the implicit 1), forms the exact result as a wide integer
@@ -72,19 +74,15 @@ constexpr Result normalize(bool neg, u128i mag, s64 scale) {
     return Result{ps2float{bits}, static_cast<u8>(neg ? Flag::S : 0)};
 }
 
-constexpr u128i isqrt(u128i n) {
-    u128i x = 0;
-    u128i bit = u128i{1} << 126;
-    while (bit > n) bit >>= 2;
-    while (bit) {
-        if (n >= x + bit) {
-            n -= x + bit;
-            x = (x >> 1) + bit;
-        } else {
-            x >>= 1;
-        }
-        bit >>= 2;
-    }
+/// floor(sqrt(n)) for n < 2^126. M12 S6: seeded by the host double (its
+/// error is under one for n < 2^106; the callers pass m << 64 with m < 2^25)
+/// and corrected to the exact floor by the two loops, as the VU EFU does
+/// since M12 S5 (DECISIONS #128); the bit-pair loop it replaces is the
+/// oracle in ps2float_test. Only the integer result reaches guest state.
+u128i isqrt(u128i n) {
+    u128i x = static_cast<u128i>(std::sqrt(static_cast<double>(n)));
+    while (x * x > n) --x;
+    while ((x + 1) * (x + 1) <= n) ++x;
     return x;
 }
 

@@ -85,7 +85,10 @@ private:
 /// the same host buffer the fixed map would have pointed at, after the gate.
 class GateVuMem final : public MmioHandler {
 public:
-    GateVuMem(u8* mem, u32 size, GateFn fn, void* self) : mem_(mem), mask_(size - 1u), fn_(fn), self_(self) {}
+    /// `written`: called after each store (M12 S6: VU1 micro memory's
+    /// Vu::micro_written), or null.
+    GateVuMem(u8* mem, u32 size, GateFn fn, void* self, void (*written)(void*) = nullptr)
+        : mem_(mem), mask_(size - 1u), fn_(fn), self_(self), written_(written) {}
     u64 read(u32 phys, unsigned bytes) override {
         fn_(self_, probe::Touch::Vu1Mem);
         u64 v = 0;
@@ -95,6 +98,7 @@ public:
     void write(u32 phys, unsigned bytes, u64 value) override {
         fn_(self_, probe::Touch::Vu1Mem);
         std::memcpy(mem_ + (phys & mask_), &value, bytes);
+        if (written_) written_(self_);
     }
     void read128(u32 phys, u128& out) override {
         fn_(self_, probe::Touch::Vu1Mem);
@@ -103,6 +107,7 @@ public:
     void write128(u32 phys, const u128& v) override {
         fn_(self_, probe::Touch::Vu1Mem);
         std::memcpy(mem_ + (phys & mask_ & ~15u), &v, 16);
+        if (written_) written_(self_);
     }
     const char* name() const override { return "vu1.mem"; }
 
@@ -111,6 +116,7 @@ private:
     u32 mask_;
     GateFn fn_;
     void* self_;
+    void (*written_)(void*);
 };
 
 }  // namespace ps2

@@ -413,12 +413,16 @@ int cmd_bench(int argc, char** argv) {
                     ") dispatched %" PRIu64 " fallbacks %" PRIu64 "\n",
                     jt.blocks_compiled - jc0, jt.evictions - je0, jt.stale - js0, jt.arena_resets - ja0,
                     jt.blocks_run - jr0, jt.fallbacks - jf0);
-    if (const vu::jit::VuJit* vj = m.vu(1).jit_stats())
-        std::printf("vu_jit: compiled %" PRIu64 " stale %" PRIu64 " arena resets %" PRIu64 " blocks run %" PRIu64
-                    " chained %" PRIu64 " (%" PRIu64 " pairs, %.0f code bytes per pair)\n",
-                    vj->blocks_compiled, vj->stale, vj->arena_resets, vj->blocks_run, vj->chained, vj->pairs_compiled,
+    if (const vu::jit::VuJit* vj = m.vu(1).jit_stats()) {
+        // S6: chained entries are counted only with --jit-stats (the count is code in every block).
+        char chained[32] = "n/a";
+        if (vj->upper_stats) std::snprintf(chained, sizeof chained, "%" PRIu64, vj->chained);
+        std::printf("vu_jit: compiled %" PRIu64 " stale %" PRIu64 " arena resets %" PRIu64 " blocks entered %" PRIu64
+                    " chained %s (%" PRIu64 " pairs, %.0f code bytes per pair)\n",
+                    vj->blocks_compiled, vj->stale, vj->arena_resets, vj->blocks_run, chained, vj->pairs_compiled,
                     vj->pairs_compiled ? static_cast<double>(vj->code_bytes) / static_cast<double>(vj->pairs_compiled)
                                        : 0.0);
+    }
     if (gs_threads > 0) {
         const gs::GsThread::Diag gd = m.gs_thread_diag();
         std::printf("gs_thread: jobs %" PRIu64 " serial %" PRIu64 " barriers %" PRIu64 " waits %" PRIu64 "\n",
@@ -467,8 +471,8 @@ int cmd_bench(int argc, char** argv) {
                         pf(d.cpu_draw_why[2], gpu0.cpu_draw_why[2]), pf(d.cpu_draw_why[3], gpu0.cpu_draw_why[3]),
                         pf(d.batches, gpu0.batches), pf(d.submits, gpu0.submits), pf(d.pages_up, gpu0.pages_up),
                         pf(d.pages_down, gpu0.pages_down));
-            std::printf("gs_gpu pages down per frame by cause: cpu draw %.1f cpu draw with the GPU's CLUT %.1f cpu copy %.1f "
-                        "cpu image %.1f capture %.1f sync %.1f\n",
+            std::printf("gs_gpu pages down per frame by cause: cpu draw %.1f clut %.1f cpu copy %.1f cpu image %.1f "
+                        "capture %.1f sync %.1f\n",
                         pf(d.pages_down_why[0], gpu0.pages_down_why[0]), pf(d.pages_down_why[1], gpu0.pages_down_why[1]),
                         pf(d.pages_down_why[2], gpu0.pages_down_why[2]), pf(d.pages_down_why[3], gpu0.pages_down_why[3]),
                         pf(d.pages_down_why[4], gpu0.pages_down_why[4]), pf(d.pages_down_why[5], gpu0.pages_down_why[5]));

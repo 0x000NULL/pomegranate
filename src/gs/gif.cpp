@@ -61,7 +61,9 @@ size_t Gif::push_counted(unsigned path, std::span<const u128> qw) {
 
 size_t Gif::push(unsigned path, std::span<const u128> qw) {
     const size_t n = push_counted(path, qw);
-    flush_notify();
+    // M12 S6: with nothing queued flush_notify does nothing (PATH1 pushes
+    // one quadword a call mid-packet: most of them).
+    if (notify_mask_ != 0) flush_notify();
     return n;
 }
 
@@ -216,36 +218,38 @@ size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
             if (flg == GT::FLG_PACKED) {
                 const u32 desc = GT::reg_descriptor(p.tag_hi, p.reg);
                 switch (desc) {
-                    case GT::reg::PRIM: gs_.write_reg(GR::PRIM, q.d[0] & 0x7FFu); break;
+                    // M12 S6: the registers these descriptors name exist, so
+                    // write_reg_known skips the address check.
+                    case GT::reg::PRIM: gs_.write_reg_known(GR::PRIM, q.d[0] & 0x7FFu); break;
                     case GT::reg::RGBAQ: {
                         const u64 v = u64{q.w[0] & 0xFFu} | u64{q.w[1] & 0xFFu} << 8 | u64{q.w[2] & 0xFFu} << 16 |
                                       u64{q.w[3] & 0xFFu} << 24 | u64{gs_.regs().q} << 32;
-                        gs_.write_reg(GR::RGBAQ, v);
+                        gs_.write_reg_known(GR::RGBAQ, v);
                         break;
                     }
                     case GT::reg::ST:
-                        gs_.write_reg(GR::ST, q.d[0]);
+                        gs_.write_reg_known(GR::ST, q.d[0]);
                         gs_.set_q(q.w[2]);
                         break;
                     case GT::reg::UV:
-                        gs_.write_reg(GR::UV, u64{q.w[0] & 0x3FFFu} | u64{q.w[1] & 0x3FFFu} << 16);
+                        gs_.write_reg_known(GR::UV, u64{q.w[0] & 0x3FFFu} | u64{q.w[1] & 0x3FFFu} << 16);
                         break;
                     case GT::reg::XYZF2:
                     case GT::reg::XYZF3: {
                         const u64 v = u64{q.w[0] & 0xFFFFu} | u64{q.w[1] & 0xFFFFu} << 16 |
                                       u64{(q.w[2] >> 4) & 0xFFFFFFu} << 32 | u64{(q.w[3] >> 4) & 0xFFu} << 56;
                         const bool adc = desc == GT::reg::XYZF3 || (q.w[3] & 0x8000u) != 0;
-                        gs_.write_reg(adc ? GR::XYZF3 : GR::XYZF2, v);
+                        gs_.write_reg_known(adc ? GR::XYZF3 : GR::XYZF2, v);
                         break;
                     }
                     case GT::reg::XYZ2:
                     case GT::reg::XYZ3: {
                         const u64 v = u64{q.w[0] & 0xFFFFu} | u64{q.w[1] & 0xFFFFu} << 16 | u64{q.w[2]} << 32;
                         const bool adc = desc == GT::reg::XYZ3 || (q.w[3] & 0x8000u) != 0;
-                        gs_.write_reg(adc ? GR::XYZ3 : GR::XYZ2, v);
+                        gs_.write_reg_known(adc ? GR::XYZ3 : GR::XYZ2, v);
                         break;
                     }
-                    case GT::reg::FOG: gs_.write_reg(GR::FOG, u64{(q.w[3] >> 4) & 0xFFu} << 56); break;
+                    case GT::reg::FOG: gs_.write_reg_known(GR::FOG, u64{(q.w[3] >> 4) & 0xFFu} << 56); break;
                     case GT::reg::AD: gs_.write_reg(static_cast<u32>(q.d[1] & 0xFFu), q.d[0]); break;
                     case GT::reg::NOP: break;
                     default:  // TEX0_1/2, CLAMP_1/2 and 0xB: the low 64 bits
@@ -267,9 +271,13 @@ size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
                 }
                 // An odd count leaves the upper doubleword as padding.
             } else {  // IMAGE (FLG 2 and 3)
+                // M12 S6: the tag's quadwords in this push go to the transfer
+                // in one call (the backends coalesce chunks of one transfer
+                // anyway); the loop's tail below consumes the last of them.
+                const size_t run = std::min<size_t>(p.nloop, qw.size() - i);
                 size_t used = 0;
-                if (gs_.trx_active()) used = gs_.image_write(std::span<const u8>(q.b, 16));
-                if (used < 16) {
+                if (gs_.trx_active()) used = gs_.image_write(std::span<const u8>(q.b, 16 * run));
+                for (size_t k = used / 16; k < run; ++k) {
                     // M5: Fantavision's texture uploads send an IMAGE NLOOP
                     // larger than TRXREG covers (32 KB for a 512x32 T8, 16 KB
                     // for a 128x32 T4); the transfer is complete, the tail is
@@ -279,7 +287,8 @@ size_t Gif::push_packets(unsigned path, std::span<const u128> qw) {
                     LOG_ONCE(gif, "GIF IMAGE data outside an active host->local transfer dropped (path %u)", path);
                     STUB("gif", "IMAGE data past the end of the transfer discarded");
                 }
-                --p.nloop;
+                p.nloop -= static_cast<u32>(run);
+                i += run - 1;
             }
             ++i;
         }

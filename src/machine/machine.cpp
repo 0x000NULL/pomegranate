@@ -309,6 +309,7 @@ void Machine::install_maps() {
     ee_bus_.reset_maps();
     iop_bus_.reset_maps();
     ee_bus_.install_fixed_map(ee_mem_, iop_mem_);
+    ee_bus_.set_vumem_write_hook(&Machine::vumem_written, this);  // M12 S6
     iop_bus_.install_fixed_map(iop_mem_, ee_mem_.bios);
     hub_.attach(ee_bus_);
     if (cfg_.vu_sync_probe) {
@@ -456,11 +457,16 @@ void Machine::eject_card(unsigned slot) {
 // --- ELF boot -------------------------------------------------------------------------
 
 bool Machine::load_segments(const ElfFile& elf) {
-    return elf.load([this](u32 vaddr, u32 n) -> u8* {
+    const bool ok = elf.load([this](u32 vaddr, u32 n) -> u8* {
         std::span<u8> sp = ee_bus_.host_span(vaddr, n);
         return sp.empty() ? nullptr : sp.data();
     });
+    vu1_.micro_written();  // M12 S6: a segment may have landed in VU1 micro memory
+    return ok;
 }
+
+void Machine::vumem_written(void* self, u32, u32) { static_cast<Machine*>(self)->vu1_.micro_written(); }
+void Machine::vumem_gate_written(void* self) { static_cast<Machine*>(self)->vu1_.micro_written(); }
 
 u32 Machine::exec_load(void* self, const std::string& path, std::string* err) {
     Machine* m = static_cast<Machine*>(self);

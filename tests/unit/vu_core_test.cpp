@@ -114,8 +114,14 @@ struct Fix {
         std::memcpy(micro + pc * 8, &lower, 4);
         std::memcpy(micro + pc * 8 + 4, &upper, 4);
     }
-    void p0(u32 pc, u32 upper, u32 lower = NOPL) { put(m->micro0, pc, upper, lower); }
-    void p1(u32 pc, u32 upper, u32 lower = NOPL) { put(m->micro1, pc, upper, lower); }
+    void p0(u32 pc, u32 upper, u32 lower = NOPL) {
+        put(m->micro0, pc, upper, lower);
+        vu0.micro_written();  // M12 S6
+    }
+    void p1(u32 pc, u32 upper, u32 lower = NOPL) {
+        put(m->micro1, pc, upper, lower);
+        vu1.micro_written();
+    }
     void q1(u32 qaddr, u64 lo, u64 hi) {
         std::memcpy(m->data1 + qaddr * 16, &lo, 8);
         std::memcpy(m->data1 + qaddr * 16 + 8, &hi, 8);
@@ -161,6 +167,7 @@ TEST_CASE("VU core: TPC after the transfer.expected program is 0x1f") {
     Fix f;
     const u32 e = EB;
     std::memcpy(f.m->micro0 + (0x100 - 0x14), &e, 4);
+    f.vu0.micro_written();
     f.vu0.start(0);
     CHECK(f.vu0.run_to_idle());
     CHECK(f.r0.tpc == 0x1F);

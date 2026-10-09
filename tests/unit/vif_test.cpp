@@ -117,9 +117,10 @@ struct VuFix : Fix {
 };
 
 /// Two instruction pairs at `pc`: NOP with the E bit, then the NOP delay slot.
-void put_end_prog(u8* micro, u32 pc) {
+void put_end_prog(vu::Vu& vu, u8* micro, u32 pc) {
     const u32 w[4] = {0x8000033Cu, 0x400002FFu, 0x8000033Cu, 0x000002FFu};
     std::memcpy(micro + pc * 8u, w, sizeof w);
+    vu.micro_written();  // M12 S6
 }
 
 u32 rd32(const u8* p, u32 word) {
@@ -1025,8 +1026,8 @@ TEST_CASE("VIF: save/load keeps the FIFO behind an I-bit stall") {
 
 TEST_CASE("VIF: MSCAL waits for the VU (VEW, VPS 2, CODE), then sets TOP/ITOP and starts it; MSCNT continues at TPC") {
     VuFix f;
-    put_end_prog(f.mem.vu1_micro, 4);
-    put_end_prog(f.mem.vu1_micro, 6);
+    put_end_prog(f.vu1, f.mem.vu1_micro, 4);
+    put_end_prog(f.vu1, f.mem.vu1_micro, 6);
     f.vu1.running_ = true;  // a program is running
     const std::vector<u128> s = pack({vc(VR::cmd::BASE, 0, 0x20), vc(VR::cmd::ITOP, 0, 5), vc(VR::cmd::MSCAL, 0, 4),
                                       vc(VR::cmd::MARK, 0, 1)});
@@ -1059,7 +1060,7 @@ TEST_CASE("VIF: MSCAL waits for the VU (VEW, VPS 2, CODE), then sets TOP/ITOP an
     CHECK(f.r1(VR::MARK) == 2u);
 
     // VIF0: TOP is 0 for the VU, ITOP = ITOPS.
-    put_end_prog(f.mem.vu0_micro, 0);
+    put_end_prog(f.vu0, f.mem.vu0_micro, 0);
     CHECK(f.feed(f.vif0, {vc(VR::cmd::ITOP, 0, 9), vc(VR::cmd::MSCAL, 0, 0), 0, 0}) == 1);
     CHECK(f.vu0.vif_itop() == 9u);
     CHECK(f.vu0.vif_top() == 0u);
@@ -1110,7 +1111,7 @@ TEST_CASE("VIF: MPG and FLUSHE wait for the VU; MSCALF/FLUSH wait for PATH1, FLU
     CHECK(f.r1(VR::MARK) == 4u);
 
     REQUIRE(f.gif.push(1, std::span<const u128>(&open, 1)) == 1);
-    put_end_prog(f.mem.vu1_micro, 0);
+    put_end_prog(f.vu1, f.mem.vu1_micro, 0);
     const std::vector<u128> cf = pack({vc(VR::cmd::MSCALF, 0, 0), vc(VR::cmd::MARK, 0, 5), 0, 0});
     CHECK(f.vif1.push(cf) == 1);
     CHECK((f.r1(VR::STAT) & VR::stat::VGW) != 0);
@@ -1176,7 +1177,7 @@ TEST_CASE("VIF: a transfer behind MSCAL fills the FIFO, stalls with STR set when
     dmac.reset();
     dmac.attach_sink(dmac::CH_VIF1, &f.vif1);
     f.vif1.set_dmac(&dmac);
-    put_end_prog(f.mem.vu1_micro, 0);
+    put_end_prog(f.vu1, f.mem.vu1_micro, 0);
     f.vu1.running_ = true;
     // MSCAL + MARK 9, then 17 quadwords of NOPs, the last one a MARK 10.
     const u128 d = qw4(vc(VR::cmd::MSCAL, 0, 0), vc(VR::cmd::MARK, 0, 9), 0, 0);

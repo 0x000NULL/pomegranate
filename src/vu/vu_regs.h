@@ -77,12 +77,15 @@ inline constexpr unsigned CMSAR1 = 31;
 inline constexpr u32 kVf0W = 0x3F800000u;
 
 struct VuRegs {
-    u128 vf[32]{};
-    u16 vi[16]{};
+    // M12 S6: the scalars first, so the VU1 JIT reaches them - and vf0-vf9 -
+    // with 8-bit displacements from its register-file base (vu_jit.cpp
+    // kRegBias). Saved field by field, so the order is not in any state.
     u128 acc{};
     u32 q = 0, p = 0, r = 0, i = 0;
     u32 status = 0, mac = 0, clip = 0;
     u32 cmsar0 = 0, cmsar1 = 0, tpc = 0, fbrst = 0, vpu_stat = 0;
+    u16 vi[16]{};
+    u128 vf[32]{};
 
     /// Zeroes everything and restores the vf0 constant.
     void reset() {

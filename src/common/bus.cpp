@@ -64,7 +64,10 @@ void EeBus::install_fixed_map(EeMemory& ee, IopMemory& iop) {
     // VU memory.
     alias3_host(0x11000000u, EeMemory::kVu0MicroSize, ee.vu0_micro, PageKind::VuMem, PF_WRITE);
     alias3_host(0x11004000u, EeMemory::kVu0DataSize, ee.vu0_data, PageKind::VuMem, PF_WRITE);
-    alias3_host(0x11008000u, EeMemory::kVu1MicroSize, ee.vu1_micro, PageKind::VuMem, PF_WRITE);
+    // M12 S6: VU1 micro memory stays host-backed for reads but takes no
+    // PF_WRITE, so every EE store lands in write_slow, which writes it and
+    // tells the VU1 JIT (vumem_write_hook: Vu::micro_written).
+    alias3_host(0x11008000u, EeMemory::kVu1MicroSize, ee.vu1_micro, PageKind::VuMem, 0);
     alias3_host(0x1100C000u, EeMemory::kVu1DataSize, ee.vu1_data, PageKind::VuMem, PF_WRITE);
 
     // EE-side window onto IOP RAM (PS2EMU_PROMPT.md 4.2). This is why

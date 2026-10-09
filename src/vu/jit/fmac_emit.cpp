@@ -14,26 +14,6 @@ enum K : int {
     k157, k153, k145, k142, kE4, kE12, kE15, k7, kCount
 };
 
-struct alignas(16) Table {
-    u32 c[kCount][4];
-    u32 dest[16][4];  ///< lane c all ones when dest has bit 3 - c (x = bit 3)
-    u32 pack[4];      ///< M12 S5: lane c's flags shifted to bits 3c..3c+2
-};
-
-constexpr Table make_table() {
-    Table t{};
-    const u32 v[kCount] = {0u,   0xFFu, 253u, 63u,  0x80000000u, 0x7FFFFFFFu, 1u,      2u,       5u,
-                           127u, 380u,  255u, 157u, 153u,        145u,        142u,    4u << 23, 12u << 23,
-                           15u << 23, 7u};
-    for (int i = 0; i < kCount; ++i)
-        for (int l = 0; l < 4; ++l) t.c[i][l] = v[i];
-    for (u32 d = 0; d < 16; ++d)
-        for (u32 l = 0; l < 4; ++l) t.dest[d][l] = (d & (8u >> l)) ? 0xFFFFFFFFu : 0u;
-    for (u32 l = 0; l < 4; ++l) t.pack[l] = 3u * l;
-    return t;
-}
-const Table kTable = make_table();
-
 // M12 S5 (DECISIONS #128): fmac_store4's MAC and current status bits for
 // every combination of the four lanes' flags (lane c's Z 1 / S 2 / U 4 at
 // bits 3c..3c+2 of the index, lanes outside dest already 0): MAC in bits
@@ -57,7 +37,28 @@ constexpr FlagLut make_flag_lut() {
     }
     return t;
 }
-const FlagLut kFlagLut = make_flag_lut();
+
+struct alignas(16) Table {
+    u32 c[kCount][4];
+    u32 dest[16][4];  ///< lane c all ones when dest has bit 3 - c (x = bit 3)
+    u32 pack[4];      ///< M12 S5: lane c's flags shifted to bits 3c..3c+2
+    FlagLut flags;    ///< M12 S6: the flag table behind the constants, so the store addresses it from `t`
+};
+
+constexpr Table make_table() {
+    Table t{};
+    t.flags = make_flag_lut();
+    const u32 v[kCount] = {0u,   0xFFu, 253u, 63u,  0x80000000u, 0x7FFFFFFFu, 1u,      2u,       5u,
+                           127u, 380u,  255u, 157u, 153u,        145u,        142u,    4u << 23, 12u << 23,
+                           15u << 23, 7u};
+    for (int i = 0; i < kCount; ++i)
+        for (int l = 0; l < 4; ++l) t.c[i][l] = v[i];
+    for (u32 d = 0; d < 16; ++d)
+        for (u32 l = 0; l < 4; ++l) t.dest[d][l] = (d & (8u >> l)) ? 0xFFFFFFFFu : 0u;
+    for (u32 l = 0; l < 4; ++l) t.pack[l] = 3u * l;
+    return t;
+}
+const Table kTable = make_table();
 
 Mem k(Reg t, int i) { return mem(t, 16 * i); }
 Mem kdest(Reg t, unsigned d) { return mem(t, static_cast<s32>(offsetof(Table, dest) + 16u * (d & 15u))); }
@@ -173,7 +174,7 @@ void emit_fmac_store(X64& a, unsigned dest, bool dst_ok, const Mem& dst, const M
     dest &= 15u;
     if (dest != 0) {
         // M12 S5: the dest lanes' flags packed into a 12-bit index of
-        // kFlagLut (MAC | current status << 16).
+        // Table::flags (MAC | current status << 16).
         if (t == RAX) a.mov_imm64(RAX, reinterpret_cast<u64>(&kTable));
         a.vop(VPAND, 4, 5, kdest(t, dest));
         a.vop(VPAND, 4, 4, k(t, k7));
@@ -183,8 +184,7 @@ void emit_fmac_store(X64& a, unsigned dest, bool dst_ok, const Mem& dst, const M
         a.vpshufd(3, 4, 0xB1);
         a.vop(VPOR, 4, 4, 3);
         a.vmovd_to(RCX, 4);
-        a.mov_imm64(RDX, reinterpret_cast<u64>(&kFlagLut));
-        a.load32(RDX, mem(RDX, RCX, 4, 0));
+        a.load32(RDX, mem(t, RCX, 4, static_cast<s32>(offsetof(Table, flags))));  // M12 S6: no movabs
         a.mov32(R9, RDX);
         a.alu_imm(AND, R9, 0xFFFF, false);
         a.store32(mac, R9);

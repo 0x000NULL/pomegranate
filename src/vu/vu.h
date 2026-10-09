@@ -178,6 +178,12 @@ public:
     u32 micro_size() const { return n_ ? 0x4000u : 0x1000u; }
     u32 data_size() const { return n_ ? 0x4000u : 0x1000u; }
     u8* micro() { return micro_; }
+    /// M12 S6: micro memory was written (VIF MPG, the EE's window through
+    /// the bus, Copy, ELF loads, reset, state loads, the tests' loaders).
+    /// Every writer calls it; the check build's VU1 JIT aborts on one that
+    /// did not (vu_jit.cpp, the shadow verify).
+    void micro_written() { ++micro_epoch_; }
+    u32 micro_epoch() const { return micro_epoch_; }
     u8* data() { return data_; }
     VuRegs& regs() { return r_; }
     const VuRegs& regs() const { return r_; }
@@ -426,6 +432,10 @@ public:
     u8 ialu_vi_ = 0;
     u16 ialu_old_ = 0;
     Cycles ialu_next_ = 0;
+    /// M12 S6: bumped by every writer of micro memory (micro_written). The
+    /// VU1 JIT's blocks compare one word on entry instead of their bytes.
+    /// Derived (host-side), never saved: a load and a reset bump it.
+    u32 micro_epoch_ = 1;
     bool in_kick_ = false;     ///< re-entrancy guard for xgkick_continue (transient: false between calls, not saved)
 
     u64 pairs_ = 0;
