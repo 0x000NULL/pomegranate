@@ -1,5 +1,10 @@
 #include "ee/jit/ee_jit.h"
 
+#include "common/ps2float_avx512.h"
+#include "vu/jit/fmac_emit.h"
+#include "vu/vu_ops.h"
+#include "vu/vu_regs.h"
+
 #include <algorithm>
 #include <cinttypes>
 #include <cstddef>
@@ -58,6 +63,7 @@ constexpr Reg kArg0 = RDI, kArg1 = RSI, kArg2 = RDX;
 struct Offs {
     s32 gpr, hi, lo, sa, pc, next_pc, delay_pc, branch_pending, in_delay_slot, cycles, instructions;
     s32 cause, compare, count_base, irq_recheck, stop, ring, ring_pos, hook_pc, fpr, vf;
+    s32 vu0_acc, vu0_q, vu0_i, vu0_mac, vu0_status;  ///< M12 S6: the inline COP2 FMAC's VU0 fields
     s32 core;  // EeCore* = EeState* + core
 };
 
@@ -86,6 +92,11 @@ Offs offsets_of(EeCore& c) {
     o.hook_pc = off(&c.s.hook_pc);
     o.fpr = off(&c.s.cop1.fpr[0]);
     o.vf = off(&c.s.vu0.vf[0]);
+    o.vu0_acc = off(&c.s.vu0.acc);
+    o.vu0_q = off(&c.s.vu0.q);
+    o.vu0_i = off(&c.s.vu0.i);
+    o.vu0_mac = off(&c.s.vu0.mac);
+    o.vu0_status = off(&c.s.vu0.status);
     o.core = off(&c);
     return o;
 }
@@ -170,7 +181,7 @@ public:
     bool build(X64& out);
 
 private:
-    enum ColdKind : u8 { kFullHelper, kFinishLight, kExitAfter };
+    enum ColdKind : u8 { kFullHelper, kFinishLight, kExitAfter, kCop2Body };
     struct Cold {
         X64::Label entry;
         X64::Label resume;  // continue here after a full helper; kNoResume = leave
@@ -194,6 +205,7 @@ private:
     void light_helper(u32 j, OpFn fn);
     void finish_light(u32 j);
     void cop2_op(u32 j);
+    bool inline_cop2(u32 j);
     void exit_after(u32 k, u32 cont, bool branch_end);
     void verify_rest(u32 from);
     X64::Label cold(u32 j, X64::Label resume, ColdKind kind, OpFn fn) {
@@ -803,6 +815,23 @@ bool Compiler::inline_op(u32 j, X64::Label resume) {
             store_overlap_exit(j, bytes);
             return true;
         }
+        case opc::COP1: {
+            // M12 S6: the moves (every other COP1 op is a light helper).
+            const s32 f = o_.fpr + 4 * static_cast<s32>(opc::fs(w));
+            if (rs == opc::cop1::MFC1) {  // set_gpr32: the word sign-extended into d[0]
+                if (rt != 0) {
+                    a_.movsxd(RAX, S(f));
+                    a_.store64(G(rt), RAX);
+                }
+                return true;
+            }
+            if (rs == opc::cop1::MTC1) {
+                a_.load32(RAX, G(rt));
+                a_.store32(S(f), RAX);
+                return true;
+            }
+            return false;
+        }
         default: return false;
     }
 }
@@ -850,7 +879,7 @@ void Compiler::cop2_op(u32 j) {
             }
             store_overlap_exit(j, 16);
         }
-    } else {
+    } else if (!inline_cop2(j)) {
         count(w, EeJit::HelperCop2);
         call(w, reinterpret_cast<u64>(interp::cop2_nosync_fn(w)));
         const u32 rs = mips::rs(w);
@@ -864,6 +893,67 @@ void Compiler::cop2_op(u32 j) {
         a_.jcc(CC_E, out);
     }
     vu0_idle_ = true;
+}
+
+/// M12 S6: the COP2 ops whose no-sync body is cheap enough to emit in
+/// place: QMFC2 / QMTC2 as 16-byte moves, VNOP / VWAITQ as nothing (macro
+/// mode writes Q at once), and the FMAC families (ADD / SUB / MUL / MADD /
+/// MSUB in the ft, bc, i and q forms, with or without ACC) through the VU1
+/// JIT's emitters on VU0's registers - the macro word carries the VU
+/// upper layout in its low 25 bits - with the body as the cold path for an
+/// unsafe lane. True when emitted; false leaves the op to its body.
+bool Compiler::inline_cop2(u32 j) {
+    namespace k = opc::cop2;
+    const u32 w = ops_[j].w;
+    const u32 rs = mips::rs(w), rt = mips::rt(w), fs = opc::fs(w);
+    auto V = [&](u32 n, u32 c = 0) {
+        return S(o_.vf + 16 * static_cast<s32>(n & 31u) + 4 * static_cast<s32>(c));
+    };
+    if (rs == k::QMFC2) {
+        if (rt == 0) return true;  // exec_move writes r0, which is cleared after: nothing
+        if (fs == 0) {             // read_vf(0) = (0, 0, 0, 1.0)
+            a_.alu(XOR, RAX, RAX, false);
+            a_.store64(G(rt), RAX);
+            a_.mov_imm64(RAX, u64{vu::kVf0W} << 32);
+            a_.store64(G(rt, 8), RAX);
+        } else {
+            a_.movdqu_load(0, V(fs));
+            a_.movdqu_store(G(rt), 0);
+        }
+        return true;
+    }
+    if (rs == k::QMTC2) {
+        if (fs != 0) {  // gpr[0] reads as 0: it is kept 0 in memory between instructions
+            a_.movdqu_load(0, G(rt));
+            a_.movdqu_store(V(fs), 0);
+        }
+        return true;
+    }
+    if (rs < k::SPECIAL_MIN) return false;  // CFC2
+    if (mips::funct(w) >= k::s1::SPECIAL2_MIN) {
+        const u32 idx = opc::special2_index(w);
+        if (idx == k::s2::VNOP || idx == k::s2::VWAITQ) return true;
+    }
+    const vu::FmacForm fm = vu::fmac_form(w & 0x01FFFFFFu);
+    if (!fm.ok || !ps2f::avx512::enabled()) return false;
+    count(w, EeJit::HelperCop2Inline);
+    const X64::Label done = a_.new_label();
+    const X64::Label unsafe = cold(j, done, kCop2Body, interp::cop2_nosync_fn(w));
+    a_.mov_imm64(RSI, reinterpret_cast<u64>(vu::jit::fmac_table()));  // scratch here: pushed by the prologue
+    a_.vmovdqu_load(0, V(fm.fs));
+    switch (fm.b) {
+        case vu::FmacForm::Ft: a_.vmovdqu_load(1, V(fm.ft)); break;
+        case vu::FmacForm::Bc: a_.vpbroadcastd(1, V(fm.ft, fm.bc)); break;
+        case vu::FmacForm::Q: a_.vpbroadcastd(1, S(o_.vu0_q)); break;
+        default: a_.vpbroadcastd(1, S(o_.vu0_i)); break;
+    }
+    const Mem acc = S(o_.vu0_acc);
+    vu::jit::emit_fmac_fast(a_, fm.op, acc, unsafe, RSI);
+    const bool to_acc = fm.fd == vu::kAcc;
+    vu::jit::emit_fmac_store(a_, fm.dest, to_acc || fm.fd != 0, to_acc ? acc : V(fm.fd), S(o_.vu0_mac),
+                             S(o_.vu0_status), RSI);
+    a_.bind(done);
+    return true;
 }
 
 void Compiler::op(u32 j) {
@@ -943,6 +1033,15 @@ bool Compiler::build(X64& out) {
                 break;
             case kFinishLight: finish_light(c.j); break;
             case kExitAfter: exit_after(c.j + 1, pc_of(c.j) + 4u, false); break;
+            case kCop2Body:
+                // M12 S6: an inline COP2 FMAC met an unsafe lane: its body
+                // (nothing was written), then on. vzeroupper first: a product
+                // may sit in a zmm.
+                a_.vzeroupper();
+                count(ops_[c.j].w, EeJit::HelperCop2);
+                call(ops_[c.j].w, reinterpret_cast<u64>(c.fn));
+                a_.jmp(c.resume);
+                break;
         }
     }
     a_.bind(stale_);
@@ -1012,7 +1111,7 @@ u64* EeJit::helper_counter(u32 w, HelperKind kind) {
 
 void EeJit::dump_helpers(FILE* out, unsigned top) const {
     if (!helper_rows) return;
-    static constexpr const char* kKind[HelperKinds] = {"light", "full", "slow", "cop2", "cop2_sync"};
+    static constexpr const char* kKind[HelperKinds] = {"light", "full", "slow", "cop2", "cop2_sync", "cop2_inline"};
     std::vector<const HelperRow*> v;
     u64 total[HelperKinds]{};
     for (u32 i = 0; i < helper_used; ++i) {

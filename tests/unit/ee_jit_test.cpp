@@ -379,6 +379,21 @@ TEST_CASE("EE jit: COP1, COP2 macro, MMI and mul/div classes") {
         as::sqc2(0, kA0, 0xB0),                               // vf0 constant
         as::ctc2(kA1, 21),                                    // I
         as::cop2_s1(opc::cop2::s1::VADDi, 0xF, 0, 8, 9),
+        // M12 S6: the inline COP2 paths - the no-ops, vf0 moves, MFC1 into
+        // r0, and edge operands that send the inline FMAC to its cold path.
+        as::cop2_s2(opc::cop2::s2::VNOP, 0, 0, 0),
+        as::cop2_s2(opc::cop2::s2::VWAITQ, 0, 0, 0),
+        as::qmfc2(kT0, 0),                                    // (0, 0, 0, 1.0)
+        as::qmtc2(kT0, 0),                                    // ignored
+        as::mfc1(0, 4),
+        as::lqc2(10, kA0, 0x100),
+        as::lqc2(11, kA0, 0x110),
+        as::cop2_s1(opc::cop2::s1::VADD, 0xF, 11, 10, 12),
+        as::cop2_s1(opc::cop2::s1::VMUL, 0xF, 11, 10, 13),
+        as::cop2_s2(opc::cop2::s2::VMADDAbc | 2u, 0xB, 11, 12),  // ACC.xzw = ACC + vf12 * vf11.z
+        as::cop2_s1(opc::cop2::s1::VSUBq, 0x5, 0, 13, 14),     // vf14.yw = vf13 - Q
+        as::cop2_s2(opc::cop2::s2::VMSUBAbc | 3u, 0xF, 12, 13),
+        as::qmfc2(kV1, 14),
         as::special(opc::special::MULT, kV0, kV1, kT0),
         as::special(opc::special::DIVU, kV1, kA1, 0),
         as::special(opc::special::MFHI, 0, 0, kA1),
@@ -389,12 +404,16 @@ TEST_CASE("EE jit: COP1, COP2 macro, MMI and mul/div classes") {
         as::mflo1(kT0),
         as::sq(kV0, kA0, 0xC0),
         as::lq(kV1, kA0, 0xC0),
-        as::beq(0, 0, -36),
+        as::beq(0, 0, -49),
         as::cop2_s1(opc::cop2::s1::VSUB, 0xF, 9, 3, 3),       // COP2 in a delay slot
     };
     auto init = [](Rig& r, size_t i) {
         if (i != 0) return;
         for (u32 k = 0; k < 64; ++k) r.f.bus.write<u32>(kData + 0x80 + 4 * k, 0x3F800000u + k * 0x00100000u);
+        // Edge operands: a denormal, the 0xFF exponent, -0, MAX, the smallest normal.
+        const u32 edge[8] = {0x00000001u, 0x7F800000u, 0x80000000u, 0x3F800000u,
+                             0x7F7FFFFFu, 0x00800000u, 0xFF800000u, 0x40000000u};
+        for (u32 k = 0; k < 8; ++k) r.f.bus.write<u32>(kData + 0x100 + 4 * k, edge[k]);
     };
     run_all(prog, every_cycle(250), init);
     run_all(prog, {5, 60, 61, 500, 3000}, init);

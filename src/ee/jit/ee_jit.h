@@ -134,7 +134,15 @@ public:
     /// C++ handlers, by kind and instruction class (the word with its
     /// register fields cleared). Blocks compiled while `helper_stats` is on
     /// count every call they make; off (the default) emits nothing.
-    enum HelperKind : u8 { HelperLight = 0, HelperFull, HelperSlow, HelperCop2, HelperCop2Sync, HelperKinds };
+    enum HelperKind : u8 {
+        HelperLight = 0,
+        HelperFull,
+        HelperSlow,
+        HelperCop2,
+        HelperCop2Sync,
+        HelperCop2Inline,  ///< M12 S6: a COP2 FMAC emitted inline (its body runs only for an unsafe lane, counted as cop2)
+        HelperKinds
+    };
     struct HelperRow {
         u32 key = 0;
         u8 kind = 0;
