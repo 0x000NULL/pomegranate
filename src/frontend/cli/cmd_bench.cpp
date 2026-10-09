@@ -66,7 +66,8 @@ int usage() {
         "usage: ps2emu bench <image> [--frames N] [--warmup W] [--input F] [--load-state S]\n"
         "                    [--save-state S] [--mc1 F] [--mc2 F] [--jit] [--no-vu-jit]\n"
         "                    [--gs-threads N] [--phases] [--pc-sample F] [--vu-sync-stats]\n"
-        "                    [--frame-sync] [--gs-stats] [--jit-stats] [--gs soft|gpu|null]\n",
+        "                    [--frame-sync] [--gs-stats] [--jit-stats] [--gs soft|gpu|null]\n"
+        "                    [--gs-verify[=N]]\n",
         stderr);
     return 2;
 }
@@ -191,6 +192,7 @@ int cmd_bench(int argc, char** argv) {
     std::string pc_sample;  // M9: --pc-sample FILE (Linux and Windows, pc_sample.h)
     unsigned gs_threads = 0;
     MachineConfig::GsKind gs_kind = MachineConfig::GsKind::Soft;
+    u64 gs_verify = 0;  // M12 G4
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--frames" && i + 1 < argc) {
@@ -228,6 +230,8 @@ int cmd_bench(int argc, char** argv) {
         } else if (const int g = cli::gs_flag(argc, argv, i, true, gs_kind); g != 0) {
             // M12: soft (default), gpu, or null (gs_null.h: no GS cost at all).
             if (g < 0) return usage();
+        } else if (const int v = cli::gs_verify_flag(a, gs_verify); v != 0) {
+            if (v < 0) return usage();
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (image.empty()) {
@@ -261,6 +265,8 @@ int cmd_bench(int argc, char** argv) {
     cfg.vu_jit = vu_jit;
     cfg.gs_threads = gs_threads;
     cfg.gs = gs_kind;
+    cfg.gs_verify = gs_verify;
+    if (!cli::gs_verify_usage_ok(cfg)) return usage();
     cfg.vu_sync_probe = sync_stats;
     Machine m(cfg);
     if (!cli::gs_ok(m)) return 1;
@@ -564,6 +570,11 @@ int cmd_bench(int argc, char** argv) {
     }
     if (sync_stats) slice_stats.print(df, secs);
     std::printf("state_hash: %016" PRIx64 "\n", m.state_hash());
+    if (gs_verify) {
+        cli::VerifyTally verify;
+        verify.add(m);
+        if (!verify.print(stdout, "")) return 4;
+    }
     std::printf("last_frame: %" PRIu64 " crc %08x\n", m.last_frame_index(), m.last_frame().crc());
     return 0;
 }

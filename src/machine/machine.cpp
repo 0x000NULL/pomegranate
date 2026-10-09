@@ -158,7 +158,15 @@ Machine::Machine(const MachineConfig& cfg)
     } else if (cfg_.gs == MachineConfig::GsKind::Gpu) {
         if (auto g = gs::GpuGs::create(gs_mem_, raster_, &gs_error_)) {
             gpu_gs_ = g.get();
-            gs_backend_ = std::move(g);
+            if (cfg_.gs_verify) {
+                // M12 G4: the software GS beside it as the reference.
+                auto v = std::make_unique<gs::VerifyGs>(std::move(g), gs_mem_, raster_, cfg_.gs_threads,
+                                                        cfg_.gs_verify);
+                gs_verify_ = v.get();
+                gs_backend_ = std::move(v);
+            } else {
+                gs_backend_ = std::move(g);
+            }
         }
     } else if (cfg_.gs_threads > 0) {
         auto t = std::make_unique<gs::GsThread>(gs_mem_, raster_, cfg_.gs_threads);
@@ -173,6 +181,7 @@ Machine::~Machine() {
     gs_.set_async(nullptr);
     gs_thread_ = nullptr;
     gpu_gs_ = nullptr;
+    gs_verify_ = nullptr;
     gs_backend_.reset();  // finishes the queued work, joins the threads
     g_log.set_clock(nullptr);
 }
@@ -380,6 +389,7 @@ void Machine::reset() {
     dmac_.reset();
     gs_mem_.reset();
     raster_.stats = gs::RasterStats{};
+    if (gs_verify_) gs_verify_->adopt();
     gs_.reset();
     gif_.reset();
     vif0_.reset();
@@ -852,6 +862,7 @@ void Machine::serialize(Stream& st) {
         triage_.mark_cycles = core_.s.cycles;
         triage_.mark_ee_idle = idle_cycles_;
         triage_.mark_iop_idle = iop_idle_cycles_;
+        if (gs_verify_) gs_verify_->adopt();  // M12 G4: the loaded GS state
     }
 }
 

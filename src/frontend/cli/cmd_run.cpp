@@ -76,6 +76,7 @@ enum ExitCode : int {
     kGuestExitNonZero = 1,
     kUsage = 2,
     kFatal = 3,
+    kGsVerify = 4,  ///< M12 G4: --gs-verify found a mismatch
     kUnimpl = 6,
     kHostError = 7,
 };
@@ -99,6 +100,7 @@ struct Options {
     bool vu_jit = true;         ///< M9 --no-vu-jit clears it
     unsigned gs_threads = 0;    ///< M7 --gs-threads N
     MachineConfig::GsKind gs = MachineConfig::GsKind::Soft;  ///< M12 --gs soft|gpu
+    u64 gs_verify = 0;          ///< M12 G4 --gs-verify[=N]
     std::string mc[2];          ///< M8 --mc1 / --mc2
 };
 
@@ -107,7 +109,8 @@ int usage() {
         "usage: ps2emu run <image> [--frames N | --cycles N] [--trace ch,..] [--save-state F]\n"
         "                  [--load-state F] [--stop-on-unimpl] [--summary F|-] [--quiet]\n"
         "                  [--input F] [--dump-frames DIR [--dump-every N]] [--boot-elf FILE]\n"
-        "                  [--wav F] [--mc1 F] [--mc2 F] [--jit] [--gs-threads N] [--gs soft|gpu]\n",
+        "                  [--wav F] [--mc1 F] [--mc2 F] [--jit] [--gs-threads N] [--gs soft|gpu]\n"
+        "                  [--gs-verify[=N]]\n",
         stderr);
     return kUsage;
 }
@@ -188,6 +191,8 @@ int cmd_run(int argc, char** argv) {
             opt.gs_threads = static_cast<unsigned>(n);
         } else if (const int g = cli::gs_flag(argc, argv, i, false, opt.gs); g != 0) {
             if (g < 0) return usage();
+        } else if (const int v = cli::gs_verify_flag(a, opt.gs_verify); v != 0) {
+            if (v < 0) return usage();
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (opt.image.empty()) {
@@ -230,6 +235,8 @@ int cmd_run(int argc, char** argv) {
     cfg.vu_jit = opt.vu_jit;
     cfg.gs_threads = opt.gs_threads;
     cfg.gs = opt.gs;
+    cfg.gs_verify = opt.gs_verify;
+    if (!cli::gs_verify_usage_ok(cfg)) return usage();
     Machine m(cfg);
     if (!cli::gs_ok(m)) return 1;
     if (!opt.image.empty()) {
@@ -287,6 +294,8 @@ int cmd_run(int argc, char** argv) {
     const u64 unimpl_syscalls = g_counters.total(Cat::syscall);
     const u64 iop_imports = g_counters.total(Cat::iop_import);
     const iop::hle::IopHle& ih = m.iop_hle();
+    cli::VerifyTally verify;
+    verify.add(m);
 
     if (!opt.summary.empty()) {
         FILE* f = opt.summary == "-" ? stdout : std::fopen(opt.summary.c_str(), "w");
@@ -309,6 +318,7 @@ int cmd_run(int argc, char** argv) {
                      m.iop_core().s.instructions, m.iop_core().s.pc, r.iop_idle_cycles, import_count("MISSING"),
                      import_count("UNIMPL"), ih.r.cd_sectors, ih.r.fio_opens, ih.r.binds);
         cli::print_gs_summary(f, m, dumper);
+        if (opt.gs_verify) verify.print(f, "");
         std::fprintf(f,
                      "input_events: %zu\npad_commands: %" PRIu64 "\ncard_commands: %" PRIu64
                      "\nspu2_samples: %" PRIu64 "\nspu2_keyons: %" PRIu64 "\n",
@@ -344,6 +354,7 @@ int cmd_run(int argc, char** argv) {
                      "); unimplemented syscalls: %" PRIu64 "; IOP import traps: %" PRIu64 "\n",
                      stop_reason_name(r.reason), r.cycles, r.frames, r.idle_cycles, unimpl_syscalls, iop_imports);
 
+    if (opt.gs_verify && !verify.print(stderr, "ps2emu run: ")) return kGsVerify;
     switch (r.reason) {
         case StopReason::Unimpl: return kUnimpl;
         case StopReason::Fatal:

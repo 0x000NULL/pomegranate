@@ -51,6 +51,7 @@
 #include "gs/gpu/gpu_gs.h"
 #include "gs/gs_null.h"
 #include "gs/gs_thread.h"
+#include "gs/gs_verify.h"
 #include "iop/hle/iop_hle.h"
 #include "iop/iop_core.h"
 #include "iop/iop_devices.h"
@@ -99,6 +100,11 @@ struct MachineConfig {
     /// why and the machine runs the synchronous software GS.
     enum class GsKind : u8 { Soft, Null, Gpu };
     GsKind gs = GsKind::Soft;
+    /// M12 G4 (`--gs-verify[=N]`): with gs Gpu, also run the software GS as
+    /// a reference and compare the whole GS state every N frames and every
+    /// captured frame (gs/gs_verify.h); 0 = off. gs_threads sets the
+    /// reference's raster workers. Not part of the saved state.
+    u64 gs_verify = 0;
     /// M9 wave 6 (stage 0): count the EE side's touches of the VU1 domain
     /// (common/sync_probe.h) through gates in front of VIF1, the GIF, the GS
     /// privileged registers and VU1 memory (machine/domain_gate.h). The
@@ -246,6 +252,13 @@ public:
     /// M12: the GPU GS when MachineConfig::gs is Gpu and a device opened,
     /// else null (its diagnostics and device name).
     gs::GpuGs* gpu_gs() { return gpu_gs_; }
+    const gs::GpuGs* gpu_gs() const { return gpu_gs_; }
+    /// M12 G4: the `--gs-verify` checker, else null (its counts and first
+    /// mismatch; read after a sync).
+    gs::VerifyGs* gs_verify() {
+        gs_sync();
+        return gs_verify_;
+    }
     /// M12: why the GS backend MachineConfig asked for could not start
     /// (empty when it did); the machine then runs the synchronous GS.
     const std::string& gs_error() const { return gs_error_; }
@@ -437,7 +450,8 @@ private:
     // software GS thread (its diagnostics), else null.
     std::unique_ptr<gs::GsBackend> gs_backend_;
     gs::GsThread* gs_thread_ = nullptr;
-    gs::GpuGs* gpu_gs_ = nullptr;  ///< gs_backend_ when it is the GPU GS
+    gs::GpuGs* gpu_gs_ = nullptr;  ///< gs_backend_ when it is the GPU GS (or the one it verifies)
+    gs::VerifyGs* gs_verify_ = nullptr;  ///< gs_backend_ when it is `--gs-verify`
     std::string gs_error_;
     gs::Frame frame_;
     u64 frame_index_ = 0;

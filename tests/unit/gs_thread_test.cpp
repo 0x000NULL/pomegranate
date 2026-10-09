@@ -28,6 +28,7 @@
 #include "gs/gs_raster.h"
 #include "gs/gpu/gpu_gs.h"
 #include "gs/gs_thread.h"
+#include "gs/gs_verify.h"
 #include "machine/machine.h"
 #include "support/mips_bin.h"
 
@@ -432,6 +433,150 @@ void golden_variants(std::initializer_list<unsigned> variants) {
 TEST_CASE("EE elf: GS golden programs are identical with gs_threads 1, 2, 4, 8") { golden_variants({1u, 2u, 4u, 8u, 4u}); }
 
 TEST_CASE("GPU GS: GS golden programs are identical with the GPU GS") { golden_variants({kGpu}); }
+
+namespace {
+
+/// The GS golden programs (tests/golden/ENABLED, no xfails) as (name, ELF).
+std::vector<std::pair<std::string, std::vector<u8>>> golden_programs() {
+    using ps2::test::find_repo_file;
+    std::vector<std::pair<std::string, std::vector<u8>>> out;
+    const auto list = find_repo_file("tests/golden/ENABLED");
+    const auto bin = find_repo_file("tests/mips/bin");
+    if (list.empty() || bin.empty()) return out;
+    std::string text;
+    if (!ps2::test::read_file_text(list, text)) return out;
+    for (const ps2::test::EnabledRow& row : ps2::test::parse_enabled_list(text)) {
+        if (row.xfail) continue;
+        std::vector<u8> bytes;
+        if (ps2::test::read_file_bytes(bin / row.name, bytes)) out.emplace_back(row.name, std::move(bytes));
+    }
+    return out;
+}
+
+bool gpu_present() {
+    GsMemory mem;
+    Rasterizer r;
+    std::string err;
+    return GpuGs::create(mem, r, &err) != nullptr;
+}
+
+}  // namespace
+
+// M12 G4 (DECISIONS #137): `--gs-verify` runs the software GS beside the GPU
+// GS and compares the whole GS state every frame and every capture.
+TEST_CASE("GPU GS: --gs-verify finds nothing on the GS golden programs and changes no hash") {
+    const auto progs = golden_programs();
+    if (progs.empty() || !gpu_present()) {
+        MESSAGE("no golden programs or no Vulkan device; skipping");
+        return;
+    }
+    u64 checks = 0;
+    for (const auto& [name, bytes] : progs) {
+        INFO(name);
+        auto run = [&](bool verify, u64& n_checks, u64& n_frames, u64& n_bad) {
+            MachineConfig cfg;
+            cfg.libc_fio_hook = false;
+            cfg.gs = MachineConfig::GsKind::Gpu;
+            cfg.gs_threads = 2;
+            cfg.gs_verify = verify ? 1 : 0;
+            Machine m(cfg);
+            std::string err;
+            REQUIRE_MESSAGE(m.load_elf(bytes, name, &err), err);
+            RunBudget b;
+            b.cycles = 400'000'000;
+            m.run(b);
+            const u64 h = m.state_hash();
+            if (gs::VerifyGs* v = m.gs_verify()) {
+                n_checks = v->checks();
+                n_frames = v->frames_compared();
+                n_bad = v->mismatches();
+                INFO(v->first());
+                CHECK(v->first().empty());
+            }
+            g_counters.clear();
+            return h;
+        };
+        u64 c = 0, f = 0, bad = 0;
+        const u64 plain = run(false, c, f, bad);
+        const u64 verified = run(true, c, f, bad);
+        CHECK(verified == plain);
+        CHECK(bad == 0);
+        CHECK(f > 0);
+        checks += c;
+    }
+    CHECK(checks > 0);
+}
+
+TEST_CASE("GPU GS: --gs-verify reports a reference page that differs, once") {
+    GsMemory mem;
+    Rasterizer raster;
+    std::string err;
+    auto g = GpuGs::create(mem, raster, &err);
+    if (!g) {
+        MESSAGE("no Vulkan device (" << err << "); skipping");
+        return;
+    }
+    VerifyGs v(std::move(g), mem, raster, 2, 1);
+    GsPriv priv;
+    v.capture(priv, false, 1);
+    CHECK(v.mismatches() == 0);
+    v.corrupt_reference(37u * 8192u + 5u);
+    v.capture(priv, false, 2);
+    CHECK(v.checks() == 2);
+    CHECK(v.mismatches() == 1);
+    CHECK(v.first().find("frame 2: GS memory page 37 (byte 0x04a004)") == 0);
+    v.capture(priv, false, 3);  // the reference was re-seeded: nothing new
+    CHECK(v.mismatches() == 1);
+    Frame f;
+    u64 index = 0;
+    u64 taken = 0;
+    while (v.captures_in_flight()) {
+        v.wait_capture();
+        while (v.take_capture(f, index)) ++taken;
+    }
+    CHECK(taken == 3);
+    CHECK(v.frames_compared() == 3);
+    CHECK(v.mismatches() == 1);
+}
+
+TEST_CASE("GPU GS: a save state made with one GS backend continues identically on the other") {
+    const auto progs = golden_programs();
+    if (progs.empty() || !gpu_present()) {
+        MESSAGE("no golden programs or no Vulkan device; skipping");
+        return;
+    }
+    for (const auto& [name, bytes] : progs) {
+        for (const bool gpu_first : {true, false}) {
+            INFO(name << (gpu_first ? " gpu -> soft" : " soft -> gpu"));
+            auto make = [&](bool gpu) {
+                MachineConfig cfg;
+                cfg.libc_fio_hook = false;
+                if (gpu)
+                    cfg.gs = MachineConfig::GsKind::Gpu;
+                else
+                    cfg.gs_threads = 2;
+                auto m = std::make_unique<Machine>(cfg);
+                std::string err;
+                REQUIRE_MESSAGE(m->load_elf(bytes, name, &err), err);
+                return m;
+            };
+            auto a = make(gpu_first);
+            RunBudget b;
+            b.cycles = 150'000'000;
+            a->run(b);
+            std::vector<u8> st;
+            std::string err;
+            REQUIRE_MESSAGE(a->save_state(st, &err), err);
+            auto c = make(!gpu_first);
+            REQUIRE_MESSAGE(c->load_state(st, &err), err);
+            CHECK(c->state_hash() == a->state_hash());
+            a->run(b);
+            c->run(b);
+            CHECK(c->state_hash() == a->state_hash());
+            g_counters.clear();
+        }
+    }
+}
 
 TEST_CASE("EE elf: GS golden programs run in short calls without the GS sync on return match the synced runs") {
     // RunBudget::sync_gs = false (bench / play, M9): the GS thread keeps

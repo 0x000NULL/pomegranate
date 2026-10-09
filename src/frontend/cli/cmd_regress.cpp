@@ -273,6 +273,8 @@ int cmd_regress(int argc, char** argv) {
             base.gs_threads = static_cast<unsigned>(n < 0 ? 0 : n);
         } else if (const int g = cli::gs_flag(argc, argv, i, false, base.gs); g != 0) {
             if (g < 0) usage = true;
+        } else if (const int v = cli::gs_verify_flag(a, base.gs_verify); v != 0) {
+            if (v < 0) usage = true;
         } else if (a == "--wav" && i + 1 < argc) {
             wav_path = argv[++i];
         } else if (a == "--dump-frames" && i + 1 < argc) {
@@ -288,10 +290,11 @@ int cmd_regress(int argc, char** argv) {
         }
     }
     if ((!wav_path.empty() || !card_out.empty()) && only.empty()) usage = true;
+    if (!cli::gs_verify_usage_ok(base)) usage = true;
     if (dir.empty() || usage) {
         std::fputs(
             "usage: ps2emu regress <dir> [--roms-dir D] [--only ID] [--jit] [--gs-threads N] [--gs soft|gpu]\n"
-            "                      [--wav F] [--dump-frames DIR [--dump-every N]] [--card-out F]\n"
+            "                      [--gs-verify[=N]] [--wav F] [--dump-frames DIR [--dump-every N]] [--card-out F]\n"
             "       (--wav and --card-out need --only)\n",
             stderr);
         return 2;
@@ -360,6 +363,7 @@ int cmd_regress(int argc, char** argv) {
         std::string err;
         RunResult r;
         bool failed = false;
+        cli::VerifyTally verify;  // M12 G4: over every boot of the game
         // One pass per boot: the first, then one after every reboot frame
         // below `last`.
         for (size_t leg = 0; leg <= g.reboots.size() && !failed; ++leg) {
@@ -367,6 +371,7 @@ int cmd_regress(int argc, char** argv) {
             if (start >= last) break;
             const u64 stop = leg < g.reboots.size() ? std::min(g.reboots[leg], last) : last;
             if (m) m->set_audio_sink(nullptr);
+            if (m) verify.add(*m);
             if (!boot(img, base, m, holder, err)) {
                 std::printf("%s: FAIL boot%s: %s\n", g.id.c_str(), leg ? " (reboot)" : "", err.c_str());
                 failed = true;
@@ -410,7 +415,12 @@ int cmd_regress(int argc, char** argv) {
             }
         }
         if (m) m->set_audio_sink(nullptr);
+        if (m) verify.add(*m);
         wav.close();
+        if (base.gs_verify && !failed) {
+            const std::string pre = g.id + ": " + (verify.mismatches ? "FAIL " : "");
+            if (!verify.print(stdout, pre.c_str())) rc = 1;
+        }
         if (failed) {
             rc = 1;
             continue;

@@ -97,16 +97,20 @@ run2: build
 
 # One process per game, REGRESS_JOBS at a time, each capped by a timeout
 # (tools/sweep/regress_par.py; logs in runs/regress/).
+# REGRESS_EXTRA / LEDGER_EXTRA append flags to every game / row (M12 G4,
+# e.g. REGRESS_EXTRA="--gs gpu --gs-verify").
 REGRESS_JOBS ?= 8
 REGRESS_TIMEOUT ?= 3600
+REGRESS_EXTRA ?=
 regress: build
-	python3 tools/sweep/regress_par.py --ps2emu $(PS2EMU) --jobs $(REGRESS_JOBS) --timeout $(REGRESS_TIMEOUT)
+	python3 tools/sweep/regress_par.py --ps2emu $(PS2EMU) --jobs $(REGRESS_JOBS) --timeout $(REGRESS_TIMEOUT) --extra="$(REGRESS_EXTRA)"
 
 # M7: determinism ledger (tests/determinism/ledger.txt); M9: the speed bench
 # (Disgaea 3D, God of War II, Kingdom Hearts II scenes; DECISIONS #84).
 LEDGER_JOBS ?= 8
+LEDGER_EXTRA ?=
 ledger: build
-	python3 tools/bench/ledger.py --ps2emu $(PS2EMU) --jobs $(LEDGER_JOBS)
+	python3 tools/bench/ledger.py --ps2emu $(PS2EMU) --jobs $(LEDGER_JOBS) --extra="$(LEDGER_EXTRA)"
 
 # M12 G0 (DECISIONS #111): the per-commit tier. The full ledger (plain
 # interpreter) and regress stay the gate at each stage close and before a tag.
