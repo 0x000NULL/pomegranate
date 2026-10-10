@@ -44,7 +44,10 @@ def run_one(args, image):
     safe = re.sub(r'[^A-Za-z0-9._-]+', '_', stem).strip('_')
     out = os.path.join(args.out, safe)
     os.makedirs(os.path.join(out, 'frames'), exist_ok=True)
-    cmd = [args.ps2emu, 'run', image, '--frames', str(args.frames), '--summary', os.path.join(out, 'latest.txt'),
+    summary = os.path.join(out, 'latest.txt')
+    if os.path.exists(summary):
+        os.remove(summary)  # only this run's summary counts (a crash writes none)
+    cmd = [args.ps2emu, 'run', image, '--frames', str(args.frames), '--summary', summary,
            '--dump-frames', os.path.join(out, 'frames'), '--dump-every', str(args.dump_every), '--quiet']
     t0 = time.time()
     with open(os.path.join(out, 'stderr.txt'), 'w') as err:
@@ -53,7 +56,7 @@ def run_one(args, image):
         except subprocess.TimeoutExpired:
             rc = 'timeout'
     dt = time.time() - t0
-    d, counters = parse_summary(os.path.join(out, 'latest.txt'))
+    d, counters = parse_summary(summary)
     return {'image': os.path.basename(image), 'dir': safe, 'rc': rc, 'secs': dt, 'sum': d, 'counters': counters}
 
 

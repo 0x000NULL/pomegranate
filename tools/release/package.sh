@@ -9,6 +9,9 @@ set -eu
 V=$1
 LIN=$2
 WIN=$3
+# A stale build must not ship under this version's name.
+[ "$("$LIN" --version)" = "ps2emu $V" ] || { echo "package.sh: $LIN is not ps2emu $V" >&2; exit 1; }
+grep -aqF "$V" "$WIN/ps2emu.exe" || { echo "package.sh: $WIN/ps2emu.exe is not $V" >&2; exit 1; }
 OUT=runs/release/dist
 rm -rf "$OUT"
 mkdir -p "$OUT"

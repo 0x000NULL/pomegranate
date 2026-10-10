@@ -25,6 +25,10 @@ add_test(NAME cli_same_card
          COMMAND ps2emu run --boot-elf ${PS2EMU_MIPS_BIN}/ee_hello.elf --quiet
                  --mc1 ${CMAKE_CURRENT_BINARY_DIR}/same.ps2 --mc2 ${CMAKE_CURRENT_BINARY_DIR}/./same.ps2)
 set_tests_properties(cli_same_card PROPERTIES LABELS cli PASS_REGULAR_EXPRESSION "cards 1 and 2 are the same file")
+# A gate run with a ROM missing has not checked that game: it fails (H1).
+add_test(NAME cli_regress_missing_rom
+         COMMAND ps2emu regress ${CMAKE_SOURCE_DIR}/tests/regress --only SLUS-20666 --roms-dir ${CMAKE_CURRENT_BINARY_DIR}/no-roms)
+set_tests_properties(cli_regress_missing_rom PROPERTIES LABELS cli WILL_FAIL TRUE)
 # M11: the SDL window end to end (check preset only, which builds it), with
 # SDL's dummy video and audio drivers: tests/ui/smoke.txt walks the screens.
 if(PS2EMU_SDL)

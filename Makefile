@@ -73,7 +73,7 @@ test: check
 
 info: build
 	mkdir -p runs/recon
-	$(PS2EMU) info --rank --json runs/recon --manifest roms/MANIFEST.md roms/*.chd roms/*.iso
+	$(PS2EMU) info --rank --json runs/recon --manifest roms/MANIFEST.md $(wildcard roms/*.chd roms/*.iso)
 
 # Phase 2: any COMPAT row by serial (tools/sweep/run_id.py).
 FRAMES ?= 1800

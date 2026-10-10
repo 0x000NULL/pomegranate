@@ -212,32 +212,11 @@ bool card_image(const std::filesystem::path& game_dir, const std::string& spec, 
 
 bool boot(const std::string& path, const MachineConfig& base, Machine*& out, std::unique_ptr<Machine>& holder,
           std::string& err) {
-    auto dev = disc::open_image(path, &err);
-    if (!dev) return false;
-    disc::Iso9660 iso;
-    if (!iso.open(*dev, &err)) return false;
-    const disc::DirEntry* cnf = iso.find("SYSTEM.CNF");
-    std::vector<u8> bytes;
-    if (!cnf || !iso.read_file(*cnf, bytes)) {
-        err = "no readable SYSTEM.CNF";
-        return false;
-    }
-    disc::SystemCnf sc;
-    if (!disc::SystemCnf::parse(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), sc)) {
-        err = "SYSTEM.CNF has no BOOT2 line";
-        return false;
-    }
-    const disc::DirEntry* e = iso.find(sc.boot_path());
-    if (!e) e = iso.find(sc.boot2);
-    std::vector<u8> elf;
-    if (!e || !iso.read_file(*e, elf)) {
-        err = "boot ELF not found: " + sc.boot2;
-        return false;
-    }
+    cli::Boot b;
+    if (!cli::boot_from_image(path, true, b, &err)) return false;
     MachineConfig cfg = base;
     cfg.libc_fio_hook = false;
-    const std::string& vm = sc.vmode;
-    cfg.region = (vm == "PAL" || vm == "pal") ? ee::Region::Pal : ee::Region::Ntsc;
+    cfg.region = cli::is_pal(b.vmode) ? ee::Region::Pal : ee::Region::Ntsc;
     holder.reset();  // a reboot: the old machine (and its GS threads) go first
     holder = std::make_unique<Machine>(cfg);
     out = holder.get();
@@ -245,9 +224,9 @@ bool boot(const std::string& path, const MachineConfig& base, Machine*& out, std
         err = "--gs gpu: " + out->gs_error();
         return false;
     }
-    auto dev2 = disc::open_image(path, &err);
-    if (!dev2 || !out->attach_disc(std::move(dev2), &err)) return false;
-    return out->load_elf(elf, sc.boot2, &err);
+    auto dev = disc::open_image(path, &err);
+    if (!dev || !out->attach_disc(std::move(dev), &err)) return false;
+    return out->load_elf(b.elf, b.boot2, &err);
 }
 
 }  // namespace
@@ -268,8 +247,9 @@ int cmd_regress(int argc, char** argv) {
         } else if (a == "--no-vu-jit") {
             base.vu_jit = false;
         } else if (a == "--gs-threads" && i + 1 < argc) {
-            const long n = std::strtol(argv[++i], nullptr, 10);
-            if (n < 0 || n > 64) usage = true;
+            char* end = nullptr;
+            const long n = std::strtol(argv[++i], &end, 10);
+            if (*end || n < 0 || n > 64) usage = true;
             base.gs_threads = static_cast<unsigned>(n < 0 ? 0 : n);
         } else if (const int g = cli::gs_flag(argc, argv, i, false, base.gs); g != 0) {
             if (g < 0) usage = true;
@@ -280,13 +260,17 @@ int cmd_regress(int argc, char** argv) {
         } else if (a == "--dump-frames" && i + 1 < argc) {
             dump_dir = argv[++i];
         } else if (a == "--dump-every" && i + 1 < argc) {
-            dump_every = std::strtoull(argv[++i], nullptr, 10);
+            char* end = nullptr;
+            dump_every = std::strtoull(argv[++i], &end, 10);
+            if (*end || argv[i][0] == '-') usage = true;
         } else if (a == "--card-out" && i + 1 < argc) {
             card_out = argv[++i];
         } else if (!a.empty() && a[0] == '-') {
             usage = true;
         } else if (dir.empty()) {
             dir = a;
+        } else {
+            usage = true;  // one directory only
         }
     }
     if ((!wav_path.empty() || !card_out.empty()) && only.empty()) usage = true;
@@ -310,11 +294,12 @@ int cmd_regress(int argc, char** argv) {
     std::sort(games.begin(), games.end());
 
     int rc = 0;
-    unsigned checked = 0, matched = 0;
+    unsigned checked = 0, matched = 0, run = 0;
     for (const auto& gp : games) {
         Game g;
         g.id = gp.filename().string();
         if (!only.empty() && g.id != only) continue;
+        ++run;
         std::vector<u8> jb;
         if (!cli::read_whole_file((gp / "checkpoints.json").string(), jb)) return 7;
         if (!parse_game(std::string(jb.begin(), jb.end()), g)) {
@@ -323,7 +308,9 @@ int cmd_regress(int argc, char** argv) {
         }
         const std::string img = (std::filesystem::path(roms) / g.image).string();
         if (!std::filesystem::exists(img)) {
-            std::printf("%s: SKIP (image %s not present)\n", g.id.c_str(), img.c_str());
+            // A gate that skips a game has not checked it: that fails the run.
+            std::printf("%s: FAIL (image %s not present)\n", g.id.c_str(), img.c_str());
+            rc = 1;
             continue;
         }
         input::InputScript script;
@@ -457,5 +444,9 @@ int cmd_regress(int argc, char** argv) {
         std::fflush(stdout);
     }
     std::printf("regress: %u/%u checkpoints matched\n", matched, checked);
+    if (run == 0) {
+        std::fprintf(stderr, "ps2emu regress: no game %s under %s\n", only.empty() ? "dirs" : only.c_str(), dir.c_str());
+        return 1;
+    }
     return rc;
 }

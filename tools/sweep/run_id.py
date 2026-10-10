@@ -59,7 +59,10 @@ def main():
         return 2
     out = os.path.join('runs', 'run', args.id)
     os.makedirs(os.path.join(out, 'frames'), exist_ok=True)
-    cmd = [args.ps2emu, 'run', img, '--frames', str(args.frames), '--summary', os.path.join(out, 'latest.txt'),
+    summary = os.path.join(out, 'latest.txt')
+    if os.path.exists(summary):
+        os.remove(summary)  # only this run's summary counts (a crash writes none)
+    cmd = [args.ps2emu, 'run', img, '--frames', str(args.frames), '--summary', summary,
            '--dump-frames', os.path.join(out, 'frames'), '--dump-every', str(args.dump_every)]
     inp = os.path.join(args.regress, args.id, 'input.txt')
     if os.path.exists(inp):
@@ -70,9 +73,12 @@ def main():
     print(' '.join(cmd), flush=True)
     rc = subprocess.run(cmd).returncode
     print(f'ps2emu run exit code: {rc}')
-    with open(os.path.join(out, 'latest.txt'), encoding='utf-8', errors='replace') as f:
-        sys.stdout.write(f.read())
-    return 0
+    if os.path.exists(summary):
+        with open(summary, encoding='utf-8', errors='replace') as f:
+            sys.stdout.write(f.read())
+    else:
+        print('run: no summary (the run did not finish)')
+    return rc
 
 
 if __name__ == '__main__':

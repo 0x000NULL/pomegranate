@@ -76,6 +76,10 @@ def main():
             print(f'{name}: FAIL {h}, ledger {want} (crc {crc})')
             bad += 1
     if args.record:
+        missing = [f'{p[0]} @{p[2]}' for (_, p), (h, _) in zip(rows, results) if h == 'none']
+        if missing:  # a missing ROM or a crashed run has no hash to record
+            print(f'ledger: not recorded, no hash for {", ".join(missing)}')
+            return 1
         open(LEDGER, 'w', encoding='utf-8', newline='\n').write('\n'.join(lines) + '\n')
     print(f'ledger: {len(rows) - bad}/{len(rows)} identical')
     return 1 if bad else 0

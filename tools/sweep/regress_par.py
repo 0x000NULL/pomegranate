@@ -75,6 +75,9 @@ def main():
         kept = [i for i in ids if last_frame(i) <= args.max_frames]
         print(f'regress: {len(ids) - len(kept)} games past frame {args.max_frames} skipped (quick tier)')
         ids = kept
+    if not ids:
+        print('regress: no games selected', file=sys.stderr)
+        return 1
     os.makedirs(args.log_dir, exist_ok=True)
     bad = 0
     with cf.ThreadPoolExecutor(max_workers=args.jobs) as ex:
