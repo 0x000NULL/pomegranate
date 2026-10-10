@@ -48,6 +48,12 @@ file(GLOB_RECURSE PS2EMU_CORE_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/machine/*.cpp
 )
 target_sources(ps2emu_core PRIVATE ${PS2EMU_CORE_SOURCES})
+# GCC at -O3 without LTO (the `gui` preset) inlines EeDmac::src_step into a
+# caller whose channel it cannot bound and reports eng_[10] (DECISIONS #141).
+# Every channel index is < kChannels; a warning flag changes no code.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/ee/ee_dmac.cpp PROPERTIES COMPILE_OPTIONS -Wno-array-bounds)
+endif()
 
 add_subdirectory(ui)
 add_subdirectory(frontend/cli)
