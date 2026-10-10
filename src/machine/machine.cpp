@@ -163,6 +163,7 @@ Machine::Machine(const MachineConfig& cfg)
                 auto v = std::make_unique<gs::VerifyGs>(std::move(g), gs_mem_, raster_, cfg_.gs_threads,
                                                         cfg_.gs_verify);
                 gs_verify_ = v.get();
+                gs_verify_->set_gpu(gpu_gs_);
                 gs_backend_ = std::move(v);
             } else {
                 gs_backend_ = std::move(g);

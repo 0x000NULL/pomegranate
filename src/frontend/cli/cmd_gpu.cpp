@@ -2,6 +2,9 @@
 // (M12 G1, gpu/smoke.h) - a 4 MB integer kernel run on it and compared with
 // the host bit for bit. Exit 0 when it passes, 1 when Vulkan is missing or
 // a result differs. PS2EMU_VK_DEVICE picks a device (gpu/vk.h).
+// `ps2emu gpu --replay FILE` (M12 G4): one draw --gs-verify dumped
+// (PS2EMU_GS_VERIFY_DUMP, gs/gs_verify.h) on the software GS and on this
+// device from the same state; exit 0 when they agree.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -12,12 +15,28 @@
 #include "commands.h"
 #include "gpu/smoke.h"
 #include "gpu/vk.h"
+#include "gs/gs_verify.h"
 
 using namespace ps2;
 
-int cmd_gpu(int argc, char**) {
+int cmd_gpu(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[0]) == "--replay") {
+        gs::DrawDump d;
+        if (!d.read(argv[1])) {
+            std::fprintf(stderr, "ps2emu: gpu: cannot read %s\n", argv[1]);
+            return 1;
+        }
+        std::string report, err;
+        const u32 n = gs::replay_draw(d, 64, &report, &err);
+        if (n == ~0u) {
+            std::fprintf(stderr, "ps2emu: gpu: %s\n", err.c_str());
+            return 1;
+        }
+        std::fputs(report.c_str(), stdout);
+        return n ? 1 : 0;
+    }
     if (argc != 0) {
-        std::fputs("usage: ps2emu gpu\n", stderr);
+        std::fputs("usage: ps2emu gpu [--replay FILE]\n", stderr);
         return 2;
     }
     std::string err;

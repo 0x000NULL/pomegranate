@@ -225,6 +225,16 @@ bool GpuGs::init(std::string* err) {
         take_stats();  // clears the block
     }
     cpu_only_.all();  // nothing uploaded yet
+    if (std::getenv("PS2EMU_GS_GPU_POISON")) {
+        // Diagnostic (M12 G4): device memory starts as garbage on real GPUs
+        // and zeroed on lavapipe; a pattern makes a read of a page that was
+        // never uploaded show everywhere.
+        record();
+        vk_->fn().CmdFillBuffer(vk_->cmd(), vram_.buf, 0, GsMemory::kBytes, 0xA5C3E1F7u);
+        if (snap_.buf) vk_->fn().CmdFillBuffer(vk_->cmd(), snap_.buf, 0, GsMemory::kBytes, 0x5A3C1E7Fu);
+        vk_->fn().CmdFillBuffer(vk_->cmd(), cluts_.buf, 0, VK_WHOLE_SIZE, 0x7E1F3C5Au);
+        vk_->barrier_all();
+    }
     return true;
 }
 

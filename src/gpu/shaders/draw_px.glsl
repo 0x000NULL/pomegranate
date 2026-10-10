@@ -28,16 +28,19 @@ Swz RSWZ(uint o) { return Swz(R(o), R(o + 1u), R(o + 2u), R(o + 3u), R(o + 4u), 
 // ---- integer helpers (gs_raster.cpp) ------------------------------------------------------
 
 // floor(n / d) for 0 < d, n < 2^62, exact. A 64-bit divide is a long
-// software routine on GPUs, so: a float estimate refined three times
-// against the exact remainder (each step shrinks the error by ~2^-22), then
-// a last correction by whole d's - the integer quotient, not an
-// approximation of it.
+// software routine on GPUs, so: a float estimate refined against the exact
+// remainder (each step shrinks the error by ~2^-22; once for 32-bit n,
+// three times above), then a last correction by whole d's - the integer
+// quotient, not an approximation of it. No integer divide at all: with
+// 32-bit n this used to be uint(n) / uint(d), which NVIDIA's driver (RTX
+// 5060 Ti, Vulkan 1.4.351) got wrong - 314690144 / 18511185 gave 249 - while
+// a plain 32-bit divide there is right (DECISIONS #139).
 uint64_t udiv(uint64_t n, uint64_t d) {
     if (n < d) return 0ul;
-    if (n <= 0xFFFFFFFFul) return uint64_t(uint(n) / uint(d));  // d < n fits too
     const float inv = 1.0 / float(d);
     int64_t q = int64_t(float(n) * inv);
-    for (int i = 0; i < 3; ++i) q += int64_t(float(int64_t(n - uint64_t(q) * d)) * inv);
+    const int steps = n <= 0xFFFFFFFFul ? 1 : 3;
+    for (int i = 0; i < steps; ++i) q += int64_t(float(int64_t(n - uint64_t(q) * d)) * inv);
     int64_t r = int64_t(n - uint64_t(q) * d);
     while (r < 0) {
         --q;

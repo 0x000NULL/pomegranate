@@ -14,6 +14,7 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -537,6 +538,22 @@ TEST_CASE("GPU GS: --gs-verify reports a reference page that differs, once") {
     CHECK(taken == 3);
     CHECK(v.frames_compared() == 3);
     CHECK(v.mismatches() == 1);
+}
+
+// PS2EMU_GS_DRAW_DUMP=FILE (a PS2EMU_GS_VERIFY_DUMP file, gs/gs_verify.h):
+// the one draw --gs-verify found, on the synchronous GS and on the GPU GS
+// from the same state; prints the frame pixels that differ. A diagnostic:
+// skipped without the variable.
+TEST_CASE("GPU GS: replay a --gs-verify draw dump") {
+    const char* path = std::getenv("PS2EMU_GS_DRAW_DUMP");
+    if (!path || !*path) return;
+    DrawDump d;
+    REQUIRE_MESSAGE(d.read(path), path);
+    std::string report, err;
+    const u32 n = replay_draw(d, 64, &report, &err);
+    REQUIRE_MESSAGE(n != ~0u, err);
+    MESSAGE(report);
+    CHECK(n == 0);
 }
 
 TEST_CASE("GPU GS: a save state made with one GS backend continues identically on the other") {
