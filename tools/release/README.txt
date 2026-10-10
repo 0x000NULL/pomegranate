@@ -41,10 +41,23 @@ For launchers
   The launcher lists .chd, .iso and .cue files, as the Library does: a
   .bin/.cue disc appears once, by its .cue.
 
+Graphics card
+  Settings (F2) > Renderer picks who draws: Automatic (the default) uses
+  the graphics card when one is found that can do the drawing, otherwise
+  the processor; Graphics card always tries it; Software always uses the
+  processor. Games look and play exactly the same either way; the card is
+  only faster. The speed note in Settings names the card that was found.
+  The card needs Vulkan 1.2 with 64-bit integers in shaders and a current
+  driver. If it cannot be used, the game draws on the processor and a
+  message says so. A change starts with the next game.
+  `ps2emu play <image> --gs gpu` or `--gs soft` picks the renderer for
+  that run only, without changing Settings.
+
 Requirements
   A 64-bit x86 CPU. SSE4.1 and AVX-512 are used when the CPU has them. A
-  fast CPU matters: on a Ryzen 9 9950X3D Disgaea runs at full speed, but
-  God of War II and Kingdom Hearts II do not yet.
+  fast CPU matters: on a Ryzen 9 9950X3D Disgaea runs at full speed; with
+  an RTX 5060 Ti drawing, Kingdom Hearts II runs at about full speed and
+  God of War II at about two thirds.
 
 Compatibility
   This is an early build. Of 32 tested games, 24 reach their title or menu,
