@@ -763,8 +763,10 @@ void elf_load_start(IopHle& h, const RCall& c, bool mg) {
             return fail(kint::ke::FILEERR, "section headers");
         if (le32_of(sh + 4) != 3 || le32_of(sh + 8) != 0 || le32_of(sh + 24) != 0 || le32_of(sh + 28) != 0)
             return fail(kint::ke::ILLEGAL_OBJECT, "bad .shstrtab");
-        std::vector<u8> strtab(le32_of(sh + 20) + 1u, 0);
-        if (strtab.size() > (1u << 20) || !disc_read(h, e->lba, le32_of(sh + 16), le32_of(sh + 20), strtab.data()))
+        const u32 names = le32_of(sh + 20);
+        if (names >= (1u << 20)) return fail(kint::ke::FILEERR, "section names");
+        std::vector<u8> strtab(names + 1u, 0);
+        if (!disc_read(h, e->lba, le32_of(sh + 16), names, strtab.data()))
             return fail(kint::ke::FILEERR, "section names");
         bool found = false;
         for (u32 i = 0; i < shnum && !found; ++i) {

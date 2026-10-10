@@ -501,6 +501,10 @@ u32 Machine::exec_load(void* self, const std::string& path, std::string* err) {
     }
     const disc::DirEntry* e = m->iso_->find(file);
     std::vector<u8> bytes;
+    if (e && e->size > EeMemory::kRamSize) {
+        *err = "larger than EE RAM";
+        return 0;
+    }
     if (!e || !m->iso_->read_file(*e, bytes)) {
         *err = e ? "unreadable" : "not on the disc";
         return 0;

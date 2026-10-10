@@ -447,6 +447,8 @@ void Spu2::serialize(Stream& s) {
             s.value(V.cur);
             s.value(V.lsa);
             s.value(V.counter);
+            if (s.loading() && V.counter >= (static_cast<u32>(std::size(V.buf)) << 12))
+                s.fail("SPU2: voice pitch counter past its block");
             s.value(V.hist1);
             s.value(V.hist2);
             s.array(V.buf);

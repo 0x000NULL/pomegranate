@@ -15,6 +15,7 @@
 #include "support/iso_builder.h"
 #if PS2EMU_HAVE_CHD
 #include "disc/image_chd.h"
+#include "support/chd_builder.h"
 #endif
 
 using namespace ps2;
@@ -200,3 +201,100 @@ TEST_CASE("open_image reads sectors past 2 GB and 4 GB of a large .iso (64-bit o
     std::error_code ec;
     std::filesystem::remove(path, ec);
 }
+
+// Crafted CHDs (support/chd_builder.h) must be refused cleanly: open fails
+// with an error, or the bad hunk's read returns false, and nothing crashes.
+#if PS2EMU_HAVE_CHD
+namespace {
+
+std::unique_ptr<BlockDevice> open_built_chd(const char* name, const std::vector<u8>& bytes, std::string* err) {
+    auto path = std::filesystem::temp_directory_path() / name;
+    REQUIRE(write_file(path, bytes));
+    auto dev = open_image(path.string(), err);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);  // the device keeps its handle; Windows refuses this one, harmlessly
+    return dev;
+}
+
+bool sector_is_hunk(BlockDevice& dev, u32 lba, u32 hunk) {
+    u8 got[2048];
+    if (!dev.read_sector(lba, got)) return false;
+    for (u32 i = 0; i < 2048; ++i)
+        if (got[i] != chd_hunk_byte(hunk, i)) return false;
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("CHD hardening: a v4 SELF_HUNK at itself or a later hunk fails its read, earlier ones still read") {
+    // Before the fix hunk 1 recursed until the stack overflowed.
+    using M = ChdV4Map;
+    std::string err;
+    auto dev = open_built_chd("ps2emu_chd_self.chd",
+                              build_chd_v4({{M::Uncompressed, 0}, {M::SelfHunk, 1}, {M::SelfHunk, 3},
+                                            {M::Uncompressed, 0}, {M::SelfHunk, 0}}),
+                              &err);
+    REQUIRE_MESSAGE(dev != nullptr, err);
+    CHECK(dev->media() == Media::DVD);
+    CHECK(dev->sector_count() == 5);
+    u8 buf[2048];
+    CHECK(sector_is_hunk(*dev, 0, 0));
+    CHECK_FALSE(dev->read_sector(1, buf));  // itself
+    CHECK_FALSE(dev->read_sector(2, buf));  // a later hunk
+    CHECK(sector_is_hunk(*dev, 3, 3));
+    CHECK(sector_is_hunk(*dev, 4, 0));  // an earlier hunk is a legal self reference
+}
+
+TEST_CASE("CHD hardening: a v4 PARENT_HUNK in a CHD without a parent fails its read") {
+    // Before the fix libchdr read the hunk through a null parent.
+    using M = ChdV4Map;
+    std::string err;
+    auto dev = open_built_chd("ps2emu_chd_parent.chd", build_chd_v4({{M::Uncompressed, 0}, {M::ParentHunk, 0}}), &err);
+    REQUIRE_MESSAGE(dev != nullptr, err);
+    u8 buf[2048];
+    CHECK_FALSE(dev->read_sector(1, buf));
+    CHECK(sector_is_hunk(*dev, 0, 0));
+}
+
+TEST_CASE("CHD hardening: failed hunk reads keep the hunk cache's slots usable") {
+    // Nine good hunks fill the 8-slot cache and evict on every read; hunk 9
+    // never reads. Before the fix each failure dropped its slot from the LRU
+    // list, and once the list was empty the next eviction read past it.
+    using M = ChdV4Map;
+    std::vector<ChdV4Hunk> hunks(9, {M::Uncompressed, 0});
+    hunks.push_back({M::SelfHunk, 9});
+    std::string err;
+    auto dev = open_built_chd("ps2emu_chd_cache.chd", build_chd_v4(hunks), &err);
+    REQUIRE_MESSAGE(dev != nullptr, err);
+    u8 buf[2048];
+    for (u32 i = 0; i < 30; ++i) {
+        CHECK(sector_is_hunk(*dev, i % 9, i % 9));
+        CHECK_FALSE(dev->read_sector(9, buf));
+    }
+}
+
+TEST_CASE("CHD hardening: A/V Huffman CHDs are refused at open") {
+    std::string err;
+    // v4 CHDCOMPRESSION_AV: libchdr opens it, ps2emu refuses the codec.
+    CHECK(open_built_chd("ps2emu_chd_av4.chd", build_chd_v4({ChdV4Hunk{}}, CHDCOMPRESSION_AV), &err) == nullptr);
+    CHECK(err.find("codec") != std::string::npos);
+
+    // The same v5 file opens with no codecs, so the refusals below are the codec's.
+    const u32 none[4] = {0, 0, 0, 0};
+    auto ok = open_built_chd("ps2emu_chd_v5.chd", build_chd_v5(none), &err);
+    REQUIRE_MESSAGE(ok != nullptr, err);
+    CHECK(sector_is_hunk(*ok, 0, 0));
+
+    // 'avhu' in a secondary slot: libchdr opens it, ps2emu refuses the codec.
+    err.clear();
+    const u32 avhu_second[4] = {0, CHD_CODEC_AVHUFF, 0, 0};
+    CHECK(open_built_chd("ps2emu_chd_avhu1.chd", build_chd_v5(avhu_second), &err) == nullptr);
+    CHECK(err.find("codec") != std::string::npos);
+
+    // 'avhu' as compression[0]: refused by whichever layer sees it first.
+    err.clear();
+    const u32 avhu_first[4] = {CHD_CODEC_AVHUFF, 0, 0, 0};
+    CHECK(open_built_chd("ps2emu_chd_avhu0.chd", build_chd_v5(avhu_first), &err) == nullptr);
+    CHECK_FALSE(err.empty());
+}
+#endif  // PS2EMU_HAVE_CHD

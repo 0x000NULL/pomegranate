@@ -437,6 +437,8 @@ void IopDmac::serialize(Stream& s) {
         s.array(chcr_);
         s.array(tadr_);
         s.array(pending_words_);
+        for (const u32 w : pending_words_)
+            if (s.loading() && w > kMaxTransferBytes / 4u) s.fail("IDMA: pending transfer larger than IOP RAM");
         s.array(stalled_);
         s.value(dpcr_);
         s.value(dpcr2_);

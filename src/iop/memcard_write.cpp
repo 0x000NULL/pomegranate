@@ -50,6 +50,9 @@ CardWriter::CardWriter(std::vector<u8>& image) : img_(image) {
     const CardFs fs(image);
     if (!fs.ok()) return;
     sb_ = fs.super();
+    // Every cluster index below is alloc_start + rel with rel < alloc_end:
+    // both, and the root's cluster, must lie on the card.
+    if (sb_.alloc_end > kClusters - sb_.alloc_start || sb_.rootdir_cluster >= sb_.alloc_end) return;
     // The FAT through the first indirect cluster (an 8 MB card needs 32 FAT
     // clusters, all listed in ifc_list[0]).
     u8 ifc[kClusterBytes];
@@ -91,7 +94,7 @@ void CardWriter::flush_fat() {
 
 std::vector<u32> CardWriter::chain(u32 rel) const {
     std::vector<u32> out;
-    while (rel < fat_.size() && out.size() < kClusters) {
+    while (rel < sb_.alloc_end && out.size() < kClusters) {
         out.push_back(rel);
         const u32 e = fat_[rel];
         if (!(e & kFatUsed) || (e & kFatNext) == kFatNext) break;

@@ -17,6 +17,7 @@
 #include <optional>
 
 #include "common/elf.h"
+#include "common/memory.h"
 
 namespace ps2::iop {
 
@@ -360,6 +361,10 @@ bool irx_parse(std::span<const u8> file, IrxModule& out, std::string* err) {
     out.data_size = p.mod.data_size;
     out.bss_size = p.mod.bss_size;
     out.mem_size = p.seg_load->memsz;
+    if (out.mem_size > IopMemory::kRamSize) {  // it could never load; and img below is that big
+        if (err) *err = "IRX larger than IOP RAM";
+        return false;
+    }
     out.file_image_size = p.seg_load->filesz;
     out.mod_id_addr = (p.mod.mod_id_raw == 0xFFFFFFFFu) ? 0u : p.mod.mod_id_raw;
     out.base = 0;

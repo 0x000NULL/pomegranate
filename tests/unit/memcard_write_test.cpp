@@ -79,6 +79,29 @@ TEST_CASE("memcard write: a created save reads back, ECC clean, space accounted"
     CHECK(img == before);
 }
 
+TEST_CASE("memcard write: a superblock pointing off the card is refused, not followed") {
+    std::vector<u8> src = mc::format_image();
+    {
+        mc::CardWriter w(src);
+        std::string err;
+        REQUIRE(w.create_save("BASLUS-2066600", sample_files(), kWhen, &err));
+    }
+    auto patched = [](u32 at, u32 v) {
+        std::vector<u8> img = mc::format_image();
+        for (int b = 0; b < 4; ++b) img[at + b] = u8(v >> (8 * b));
+        mc::page_spare(img.data(), img.data() + mc::kPageData);  // ECC must not undo the patch
+        return img;
+    };
+    for (const auto& [at, v] : {std::pair<u32, u32>{0x03C, 8191u}, {0x038, 0xFFFFFFF0u}}) {
+        std::vector<u8> to = patched(at, v);
+        const std::vector<u8> before = to;
+        mc::CardWriter w(to);
+        std::string err;
+        CHECK_FALSE(w.copy_save(src, "BASLUS-2066600", &err));
+        CHECK(to == before);
+    }
+}
+
 TEST_CASE("memcard write: delete frees everything and the slot is reused") {
     std::vector<u8> img = mc::format_image();
     const u32 free0 = mc::free_clusters(mc::CardFs(img));

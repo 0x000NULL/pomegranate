@@ -551,6 +551,7 @@ void GsMemory::Trx::serialize(Stream& s) {
     if (s.loading()) {
         active = a != 0;
         if (carry_n > sizeof carry) carry_n = 0;
+        if (active && (w == 0 || h == 0 || dir > 1 || !psm::valid(psm))) s.fail("GSTX: invalid active transfer");
     }
     s.section_end();
 }

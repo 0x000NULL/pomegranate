@@ -138,7 +138,7 @@ struct Alarm {
     u32 handler, arg;
     s64 target;   ///< absolute time in EE cycles
     EventId ev;
-    u16 pad2;
+    u16 pad2, pad3;  ///< named: KState is saved and hashed as raw bytes
 };
 
 /// Interrupt handler table entry (intrman). `internal` marks a handler the
@@ -252,6 +252,7 @@ struct KState {
     Mbx mbxs[kcfg::kMaxMbxs];
     Vpl vpls[kcfg::kMaxVpls];
     Fpl fpls[kcfg::kMaxFpls];
+    u32 pad_alarms;  ///< the 4 bytes before the 8-aligned alarms, named (they were padding)
     Alarm alarms[kcfg::kMaxAlarms];
     // --- interrupts ------------------------------------------------------------
     IntrSlot intr[kcfg::kIntrSlots];
@@ -287,6 +288,7 @@ struct KState {
 };
 
 static_assert(std::is_trivially_copyable_v<KState>);
+static_assert(std::has_unique_object_representations_v<KState>);  // no padding bytes to differ
 
 /// Zero a POD table entry (padding included).
 template <class T>

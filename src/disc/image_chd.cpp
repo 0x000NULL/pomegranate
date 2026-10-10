@@ -26,6 +26,28 @@ constexpr u32 kPadded(u32 frames) { return (frames + kTrackPadding - 1u) & ~(kTr
 // elsewhere in this layer).
 constexpr u32 kDvdSectorThreshold = 400000;
 
+// A CD has at most 99 tracks; a metadata chain that repeats would otherwise
+// be walked from the start again for every index.
+constexpr u32 kMaxTracks = 99;
+// chdman writes 19584-byte (CD) or 4096-byte (DVD) hunks; libchdr accepts up
+// to 128 MB, and the hunk cache keeps eight of them.
+constexpr u32 kMaxHunkBytes = 1u << 20;
+
+/// The codecs a CD or DVD CHD is made with. libchdr's audio/video codec
+/// (AVHuff, v5 'avhu' or v3/v4 CHDCOMPRESSION_AV) sizes its output from the
+/// hunk itself, so a crafted file can make it write past the hunk buffer.
+bool codec_ok(u32 version, u32 c) {
+    if (version < 5) return c <= CHDCOMPRESSION_ZLIB_PLUS;
+    switch (c) {
+    case CHD_CODEC_NONE: case CHD_CODEC_ZLIB: case CHD_CODEC_LZMA: case CHD_CODEC_HUFFMAN:
+    case CHD_CODEC_FLAC: case CHD_CODEC_ZSTD: case CHD_CODEC_CD_ZLIB: case CHD_CODEC_CD_LZMA:
+    case CHD_CODEC_CD_FLAC: case CHD_CODEC_CD_ZSTD:
+        return true;
+    default:
+        return false;
+    }
+}
+
 struct TrackMeta {
     u32 track_num = 0;
     std::string type;
@@ -64,6 +86,15 @@ bool ChdImage::init_tracks(std::string* err) {
         set_err(err, "chd: hunkbytes is not a multiple of unitbytes");
         return false;
     }
+    if (hdr->hunkbytes > kMaxHunkBytes) {
+        set_err(err, "chd: hunks larger than 1 MB");
+        return false;
+    }
+    for (u32 i = 0; i < (hdr->version < 5 ? 1u : 4u); ++i)
+        if (!codec_ok(hdr->version, hdr->compression[i])) {
+            set_err(err, "chd: compressed with a codec no disc image uses");
+            return false;
+        }
     frames_per_hunk_ = hdr->hunkbytes / hdr->unitbytes;
 
     if (hdr->unitbytes == 2048) {
@@ -80,6 +111,10 @@ bool ChdImage::init_tracks(std::string* err) {
     std::vector<TrackMeta> tracks;
     char buf[256];
     for (u32 idx = 0;; ++idx) {
+        if (idx == kMaxTracks + 1) {
+            set_err(err, "chd: more than 99 tracks");
+            return false;
+        }
         u32 resultlen = 0, resulttag = 0;
         u8 resultflags = 0;
         chd_error e = chd_get_metadata(chd_, CDROM_TRACK_METADATA2_TAG, idx, buf, sizeof(buf) - 1, &resultlen,
@@ -173,6 +208,7 @@ const u8* ChdImage::get_hunk(u32 hunk_index) {
     chd_error e = chd_read(chd_, hunk_index, cache_[slot].data.data());
     if (e != CHDERR_NONE) {
         cache_[slot].valid = false;
+        lru_order_.push_back(static_cast<u32>(slot));  // the slot stays usable
         return nullptr;
     }
     cache_[slot].hunk = hunk_index;

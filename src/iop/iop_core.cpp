@@ -244,6 +244,7 @@ void IopCore::serialize(Stream& st) {
         s.branch_pending = bp != 0;
         s.in_delay_slot = ds != 0;
         st.value(s.load_reg);
+        if (st.loading() && s.load_reg >= 32) st.fail("IOPC: load-delay register out of range");
         st.value(s.load_val);
         // load_delay_watch is transient scratch (always 0 between
         // instructions, like EeState::irq_recheck) and not saved.

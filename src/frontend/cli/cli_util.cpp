@@ -3,6 +3,7 @@
 
 #include <string_view>
 
+#include "common/memory.h"
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
 #include "disc/system_cnf.h"
@@ -38,6 +39,10 @@ bool boot_from_image(const std::string& path, bool want_elf, Boot& boot, std::st
     if (!e) e = iso.find(sc.boot2);
     if (!e) {
         *err = "boot ELF not found on the disc: " + sc.boot2;
+        return false;
+    }
+    if (e->size > EeMemory::kRamSize) {
+        *err = "boot ELF larger than EE RAM: " + sc.boot2;
         return false;
     }
     if (!iso.read_file(*e, boot.elf)) {

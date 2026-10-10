@@ -482,7 +482,14 @@ TEST_CASE("IOP loadfile RPC: MOD_LOAD, MOD_STOP, MOD_UNLOAD, ELF_LOAD (all / one
     c.op(A::jr(ra));
     c.op(A::addiu(v0, zero, 1));
     const std::vector<u8> elf = ee_elf();
-    EeSim e(iso_of({{"DRV.IRX", irx("drv", c.w)}, {"GAME.ELF", elf}}));
+    // BAD.ELF: .shstrtab claims 0xFFFFFFFF bytes (its +1 used to wrap to an
+    // empty buffer that the read then overran).
+    std::vector<u8> bad = elf;
+    u32 shoff = 0;
+    std::memcpy(&shoff, &bad[32], 4);
+    const u32 huge = 0xFFFFFFFFu;
+    std::memcpy(&bad[shoff + 80 + 20], &huge, 4);
+    EeSim e(iso_of({{"DRV.IRX", irx("drv", c.w)}, {"GAME.ELF", elf}, {"BAD.ELF", bad}}));
     e.init_rpc();
     const Pkt lf = e.bind(0x80000006u);
 
@@ -522,6 +529,10 @@ TEST_CASE("IOP loadfile RPC: MOD_LOAD, MOD_STOP, MOD_UNLOAD, ELF_LOAD (all / one
     CHECK(e.ee32(kEeRecv) != 0);
     CHECK(std::memcmp(e.ee(0x00200000u), &elf[0x1000], 0x100) == 0);
     CHECK(e.ee32(0x00300000u) == 0);
+
+    // A section-name table larger than 1 MB is refused: epc 0.
+    e.call(lf, 1, lf_packet({0, 0}, "cdrom0:\\BAD.ELF;1", ".text"), 16);
+    CHECK(e.ee32(kEeRecv) == 0);
 
     // Missing file: epc 0 (the EE's -SCE_ELOADMISS), KE_NOFILE in word 3.
     e.call(lf, 1, lf_packet({0, 0}, "cdrom0:\\NONE.ELF;1", "all"), 16);

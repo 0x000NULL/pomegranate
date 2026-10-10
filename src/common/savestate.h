@@ -62,6 +62,13 @@ public:
         }
     }
 
+    /// One byte; any non-zero byte loads as true.
+    void value(bool& b) {
+        u8 v = b ? 1 : 0;
+        bytes(&v, 1);
+        b = v != 0;
+    }
+
     void quad(u128& q) {
         value(q.d[0]);
         value(q.d[1]);

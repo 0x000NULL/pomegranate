@@ -329,7 +329,9 @@ void Sio2::serialize(Stream& s) {
             in_dma_len_ = std::min(in_dma_len_, kBufBytes);
             out_fifo_len_ = std::min(out_fifo_len_, kBufBytes);
             out_fifo_pos_ = std::min(out_fifo_pos_, out_fifo_len_);
-            for (u32& l : out_dma_len_) l = std::min(l, kBufBytes);
+            u32 sum = 0;
+            for (u32& l : out_dma_len_) sum += l = std::min(l, kBufBytes);
+            if (sum > kBufBytes) s.fail("SIO2: output DMA lengths exceed the buffer");
         }
     }
     for (auto& p : pads_) p.serialize(s);

@@ -110,7 +110,8 @@ bool DrawDump::read(const char* path) {
     u32 head[2] = {};
     u64 n = 0;
     bool ok = std::fread(head, sizeof head, 1, f) == 1 && head[0] == 0x44565347u && head[1] == 1u &&
-              std::fread(&prim, sizeof prim, 1, f) == 1 && std::fread(regs.r, sizeof regs.r, 1, f) == 1 &&
+              std::fread(&prim, sizeof prim, 1, f) == 1 && prim.nverts >= 1 && prim.nverts <= 3 &&
+              std::fread(regs.r, sizeof regs.r, 1, f) == 1 &&
               std::fread(&regs.q, sizeof regs.q, 1, f) == 1 && std::fread(&n, sizeof n, 1, f) == 1 &&
               n <= (u64{64} << 20);
     if (ok) {
