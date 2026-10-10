@@ -916,11 +916,20 @@ bool Machine::load_state(std::span<const u8> data, std::string* err) {
         if (err) *err = "save state belongs to a different ELF/region (config hash mismatch)";
         return false;
     }
+    // A section can fail after earlier ones were applied: keep the machine
+    // as it was, and touch the card files only once the whole state loaded.
+    std::vector<u8> undo;
+    if (!save_state(undo, err)) return false;
     serialize(ms);
     if (!ms.ok()) {
         if (err) *err = ms.error();
+        MemoryStream back(std::move(undo));
+        StateHeader h2;
+        h2.serialize(back);
+        serialize(back);
         return false;
     }
+    for (unsigned slot = 0; slot < 2; ++slot) sio2_.card(slot).flush();
     return true;
 }
 

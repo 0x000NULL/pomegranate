@@ -8,33 +8,14 @@
 #include <string>
 #include <vector>
 
+#include "common/file_util.h"
 #include "common/types.h"
 
 namespace ps2::cli {
 
-inline bool read_whole_file(const std::string& path, std::vector<u8>& out) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return false;
-    std::fseek(f, 0, SEEK_END);
-    long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    if (n < 0) {
-        std::fclose(f);
-        return false;
-    }
-    out.resize(static_cast<size_t>(n));
-    size_t got = n ? std::fread(out.data(), 1, out.size(), f) : 0;
-    std::fclose(f);
-    return got == out.size();
-}
-
-inline bool write_whole_file(const std::string& path, const void* data, size_t n) {
-    FILE* f = std::fopen(path.c_str(), "wb");
-    if (!f) return false;
-    size_t put = n ? std::fwrite(data, 1, n, f) : 0;
-    bool ok = std::fclose(f) == 0 && put == n;
-    return ok;
-}
+using ps2::read_whole_file;
+using ps2::write_atomic;
+using ps2::write_whole_file;
 
 inline bool ends_with_ci(const std::string& s, const char* suffix) {
     size_t n = std::strlen(suffix);

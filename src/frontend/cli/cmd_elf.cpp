@@ -213,7 +213,7 @@ int cmd_elf(int argc, char** argv) {
 
     if (!opt.save_state.empty()) {
         std::vector<u8> st;
-        if (!m.save_state(st, &err) || !cli::write_whole_file(opt.save_state, st.data(), st.size())) {
+        if (!m.save_state(st, &err) || !cli::write_atomic(opt.save_state, st.data(), st.size())) {
             std::fprintf(stderr, "ps2emu elf: cannot write state %s: %s\n", opt.save_state.c_str(), err.c_str());
             return kHostError;
         }

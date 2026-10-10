@@ -42,4 +42,13 @@ private:
 bool attach_card(Machine& m, unsigned slot, const std::string& path, std::unique_ptr<CardFile>& holder, bool quiet,
                  std::string* err);
 
+/// True when both paths name the same card file (or would, once created):
+/// two slots writing one file through two images corrupt it.
+bool same_card_file(const std::string& a, const std::string& b);
+
+/// attach_card for both slots (an empty path leaves the slot empty); false,
+/// with nothing attached, when both name the same file.
+bool attach_cards(Machine& m, const std::string (&paths)[2], std::unique_ptr<CardFile> (&holders)[2], bool quiet,
+                  std::string* err);
+
 }  // namespace ps2::cli

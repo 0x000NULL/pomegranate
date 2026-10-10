@@ -87,6 +87,26 @@ bool attach_card(Machine& m, unsigned slot, const std::string& path, std::unique
     return m.insert_card(slot, std::move(image), holder.get(), err);
 }
 
+bool same_card_file(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return false;
+    std::error_code ea, eb;
+    if (std::filesystem::equivalent(a, b, ea)) return true;
+    const std::filesystem::path ca = std::filesystem::weakly_canonical(a, ea);
+    const std::filesystem::path cb = std::filesystem::weakly_canonical(b, eb);
+    return !ea && !eb && ca == cb;
+}
+
+bool attach_cards(Machine& m, const std::string (&paths)[2], std::unique_ptr<CardFile> (&holders)[2], bool quiet,
+                  std::string* err) {
+    if (same_card_file(paths[0], paths[1])) {
+        *err = "cards 1 and 2 are the same file (" + paths[1] + ")";
+        return false;
+    }
+    for (unsigned slot = 0; slot < 2; ++slot)
+        if (!paths[slot].empty() && !attach_card(m, slot, paths[slot], holders[slot], quiet, err)) return false;
+    return true;
+}
+
 }  // namespace ps2::cli
 
 namespace {
@@ -151,7 +171,7 @@ int cmd_create(int argc, char** argv) {
         return 7;
     }
     const std::vector<u8> img = mc::format_image();
-    if (!cli::write_whole_file(path, img.data(), img.size())) {
+    if (!cli::write_atomic(path, img.data(), img.size())) {
         std::fprintf(stderr, "ps2emu mc: cannot write %s\n", path.c_str());
         return 7;
     }
@@ -196,13 +216,17 @@ int cmd_rm(int argc, char** argv) {
         std::fprintf(stderr, "ps2emu mc: %s\n", err.c_str());
         return 1;
     }
-    if (!cli::write_whole_file(argv[0], img.data(), img.size())) return 7;
+    if (!cli::write_atomic(argv[0], img.data(), img.size())) return 7;
     std::printf("%s: deleted %s\n", argv[0], argv[1]);
     return 0;
 }
 
 int cmd_cp(int argc, char** argv) {
     if (argc != 3) return usage();
+    if (cli::same_card_file(argv[0], argv[1])) {
+        std::fprintf(stderr, "ps2emu mc: %s and %s are the same file\n", argv[0], argv[1]);
+        return 1;
+    }
     std::vector<u8> from, to;
     if (!load(argv[0], from) || !load(argv[1], to)) return 7;
     mc::CardWriter w(to);
@@ -211,7 +235,7 @@ int cmd_cp(int argc, char** argv) {
         std::fprintf(stderr, "ps2emu mc: %s\n", err.c_str());
         return 1;
     }
-    if (!cli::write_whole_file(argv[1], to.data(), to.size())) return 7;
+    if (!cli::write_atomic(argv[1], to.data(), to.size())) return 7;
     std::printf("%s: copied %s from %s\n", argv[1], argv[2], argv[0]);
     return 0;
 }

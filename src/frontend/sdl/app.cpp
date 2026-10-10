@@ -82,14 +82,8 @@ bool read_text(const std::string& path, std::string& out) {
     return true;
 }
 
-/// Writes through a temporary file and a rename, so a crash never leaves
-/// half a file.
 bool write_atomic(const std::string& path, const std::string& data) {
-    const std::string tmp = path + ".tmp";
-    if (!cli::write_whole_file(tmp, data.data(), data.size())) return false;
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    return !ec;
+    return cli::write_atomic(path, data.data(), data.size());
 }
 
 ui::Color mean_colour(const ui::Image& img) {
@@ -636,6 +630,7 @@ bool App::start_game(SessionConfig cfg, bool from_library) {
     }
     s_ = std::move(s);
     if (!s_->gs_note().empty()) toast("GRAPHICS CARD UNAVAILABLE; DRAWING IN SOFTWARE");
+    if (!s_->card_note().empty()) toast("CARDS 1 AND 2 ARE THE SAME FILE; CARD 2 LEFT EMPTY");
     ui::migrate_legacy_state(data_, states_dir_, s_->stem());
     cur_slot_ = -1;
     hold_since_ = 0;
@@ -1046,7 +1041,7 @@ void App::cards_input(const ui::InputEv& ev) {
     using K = ui::CardsCmd::Kind;
     const ui::CardsCmd c = ui::cards_handle(cards_state_, cards_, ev);
     auto write_card = [&](int i, const std::vector<u8>& img) {
-        return write_atomic(card_file(i), std::string(img.begin(), img.end()));
+        return cli::write_atomic(card_file(i), img.data(), img.size());
     };
     switch (c.kind) {
     case K::Back:
@@ -1071,13 +1066,13 @@ void App::cards_input(const ui::InputEv& ev) {
     case K::New: {
         std::error_code ec;
         fs::create_directories(cards_dir_, ec);
-        const std::string path = cards_dir_ + "/" + c.name;
+        const std::string path = cards_dir_ + "/" + safe_name(c.name);
         if (fs::exists(path, ec)) {
             cards_.notice = c.name + " already exists; it was left alone.";
             break;
         }
         const std::vector<u8> img = mc::format_image();
-        if (!write_atomic(path, std::string(img.begin(), img.end()))) {
+        if (!cli::write_atomic(path, img.data(), img.size())) {
             cards_.notice = "Can't write " + path + ".";
             break;
         }
@@ -1092,6 +1087,10 @@ void App::cards_input(const ui::InputEv& ev) {
         const std::string folder = cards_.cards[c.card].rows[size_t(c.row)].folder;
         std::vector<u8> src, dst;
         const int to = c.kind == K::Copy ? c.card ^ 1 : c.card;
+        if (c.kind == K::Copy && cli::same_card_file(card_file(c.card), card_file(to))) {
+            cards_.notice = "Cards 1 and 2 are the same file.";
+            break;
+        }
         if (!cli::read_whole_file(card_file(c.card), src) || !cli::read_whole_file(card_file(to), dst)) {
             cards_.notice = "Can't read the card files.";
             break;
@@ -1248,8 +1247,11 @@ void App::game_key(SDL_Scancode k) {
     } else if (k == SDL_SCANCODE_F12) {
         std::vector<u8> png;
         char name[32];
-        std::snprintf(name, sizeof name, "_%05" PRIu64 ".png", m.last_frame_index());
-        const std::string path = base + name;
+        std::snprintf(name, sizeof name, "_%05" PRIu64, m.last_frame_index());
+        // After a state load frame numbers repeat: never replace an older shot.
+        std::string path = base + name + ".png";
+        std::error_code ec;
+        for (int n = 2; fs::exists(path, ec); ++n) path = base + name + "-" + std::to_string(n) + ".png";
         if (gs::encode_png(m.last_frame(), png) && cli::write_whole_file(path, png.data(), png.size()))
             toast("SCREENSHOT WRITTEN");
         else

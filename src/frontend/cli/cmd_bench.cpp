@@ -55,6 +55,7 @@
 #include "machine/machine.h"
 #include "gs_opt.h"
 #include "pc_sample.h"
+#include "ui/slots.h"
 #include "vu/jit/vu_jit.h"
 
 using namespace ps2;
@@ -274,13 +275,13 @@ int cmd_bench(int argc, char** argv) {
     if (!dev || !m.attach_disc(std::move(dev), &err)) return fail(image.c_str(), err);
     // M8: memory cards (card_file.h), written through like `run`'s.
     std::unique_ptr<cli::CardFile> cards[2];
-    for (unsigned slot = 0; slot < 2; ++slot)
-        if (!mc[slot].empty() && !cli::attach_card(m, slot, mc[slot], cards[slot], false, &err))
-            return fail("memory card", err);
+    if (!cli::attach_cards(m, mc, cards, false, &err)) return fail("memory card", err);
     if (!m.load_elf(boot.elf, boot.boot2, &err)) return fail(boot.boot2.c_str(), err);
     if (!load_state.empty()) {
         std::vector<u8> st;
         if (!cli::read_whole_file(load_state, st)) return fail("cannot read state", load_state);
+        for (const std::string& c : mc)
+            if (!c.empty() && !ui::backup_card(c)) return fail("cannot back up memory card", c);
         if (!m.load_state(st, &err)) return fail(load_state.c_str(), err);
     }
     if (!input_path.empty()) m.set_input(&script);
@@ -380,7 +381,7 @@ int cmd_bench(int argc, char** argv) {
 
     if (!save_state.empty()) {
         std::vector<u8> st;
-        if (!m.save_state(st, &err) || !cli::write_whole_file(save_state, st.data(), st.size()))
+        if (!m.save_state(st, &err) || !cli::write_atomic(save_state, st.data(), st.size()))
             return fail("cannot write state", save_state);
     }
 

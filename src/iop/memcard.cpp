@@ -599,8 +599,6 @@ void MemCard::serialize(Stream& s) {
         s.blob(wbuf_, sizeof wbuf_);
         s.blob(image_.data(), image_.size());
         s.section_end();
-        // The loaded image is now the card; keep the host file identical.
-        if (s.loading() && s.ok()) emit(0, mc::kImageBytes);
     }
 }
 

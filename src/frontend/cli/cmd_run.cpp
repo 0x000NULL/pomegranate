@@ -64,6 +64,7 @@
 #include "gs_output.h"
 #include "machine/machine.h"
 #include "machine/triage.h"
+#include "ui/slots.h"
 
 using namespace ps2;
 
@@ -244,13 +245,14 @@ int cmd_run(int argc, char** argv) {
         if (!dev || !m.attach_disc(std::move(dev), &err)) return host_error(opt.image.c_str(), err);
     }
     std::unique_ptr<cli::CardFile> cards[2];
-    for (unsigned slot = 0; slot < 2; ++slot)
-        if (!opt.mc[slot].empty() && !cli::attach_card(m, slot, opt.mc[slot], cards[slot], opt.quiet, &err))
-            return host_error("memory card", err);
+    if (!cli::attach_cards(m, opt.mc, cards, opt.quiet, &err)) return host_error("memory card", err);
     if (!m.load_elf(boot.elf, boot.boot2, &err)) return host_error(boot.boot2.c_str(), err);
     if (!opt.load_state.empty()) {
         std::vector<u8> st;
         if (!cli::read_whole_file(opt.load_state, st)) return host_error("cannot read state", opt.load_state);
+        // The state replaces each inserted card's file: keep one backup (DECISIONS #94).
+        for (const std::string& c : opt.mc)
+            if (!c.empty() && !ui::backup_card(c)) return host_error("cannot back up memory card", c);
         if (!m.load_state(st, &err)) return host_error(opt.load_state.c_str(), err);
     }
     if (!opt.quiet)
@@ -287,7 +289,7 @@ int cmd_run(int argc, char** argv) {
 
     if (!opt.save_state.empty()) {
         std::vector<u8> st;
-        if (!m.save_state(st, &err) || !cli::write_whole_file(opt.save_state, st.data(), st.size()))
+        if (!m.save_state(st, &err) || !cli::write_atomic(opt.save_state, st.data(), st.size()))
             return host_error("cannot write state", opt.save_state + (err.empty() ? "" : ": " + err));
     }
 

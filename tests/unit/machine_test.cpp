@@ -5,12 +5,14 @@
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
 #include <doctest.h>
 
+#include <span>
 #include <string>
 #include <vector>
 
 #include "common/counters.h"
 #include "common/log.h"
 #include "ee/ee_regs.h"
+#include "iop/memcard.h"
 #include "machine/machine.h"
 #include "support/elf_builder.h"
 #include "support/mips_asm.h"
@@ -257,6 +259,37 @@ TEST_CASE("Machine: save at 1000 cycles, load into a fresh machine, identical ou
     err.clear();
     CHECK(!c.load_state(junk, &err));
     CHECK(!err.empty());
+}
+
+TEST_CASE("Machine: a state that fails part-way leaves the machine and the card file as they were") {
+    struct Store final : iop::CardStore {
+        u64 bytes = 0;
+        void store(u32, std::span<const u8> b) override { bytes += b.size(); }
+    } store;
+    auto elf = make_elf(hi_program(9, 3000));
+    std::string err;
+    Machine a(quiet_cfg());
+    REQUIRE(a.insert_card(0, iop::mc::format_image(), &store, &err));
+    REQUIRE(a.load_elf(elf, "s.elf", &err));
+    RunBudget step;
+    step.cycles = 1000;
+    REQUIRE(a.run(step).reason == StopReason::BudgetCycles);
+    std::vector<u8> state;
+    REQUIRE_MESSAGE(a.save_state(state, &err), err);
+    REQUIRE(a.run(step).reason == StopReason::BudgetCycles);
+    const u64 now = a.state_hash();
+
+    // Cut inside the last sections: the card's section (and everything
+    // before it) parses, then the load fails.
+    std::vector<u8> cut(state.begin(), state.end() - 64);
+    store.bytes = 0;
+    CHECK(!a.load_state(cut, &err));
+    CHECK(a.state_hash() == now);
+    CHECK(store.bytes == 0);
+
+    // The whole state loads and only then rewrites the card file.
+    REQUIRE_MESSAGE(a.load_state(state, &err), err);
+    CHECK(store.bytes == iop::mc::kImageBytes);
 }
 
 namespace {

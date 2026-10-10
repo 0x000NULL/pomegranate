@@ -548,7 +548,9 @@ TEST_CASE("Memory card: save state carries the protocol state and the image") {
     REQUIRE(load.ok());
     CHECK(dst.terminator() == 0x5A);
     CHECK(dst.image()[5 * 16 * 528] == 0x00);
-    CHECK(store.calls == 1);  // the host file is rewritten with the loaded card
+    CHECK(store.calls == 0);  // loading leaves the host file alone (H1)...
+    dst.flush();              // ...until the Machine has loaded the whole state
+    CHECK(store.calls == 1);
     CHECK(store.last_size == mc::kImageBytes);
     // And the erase on `a` works on the latched block.
     a.exchange(erase, std::span<u8>(out, 4));

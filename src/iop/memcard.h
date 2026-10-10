@@ -246,6 +246,9 @@ public:
     void eject();
     bool present() const { return !image_.empty(); }
     std::span<const u8> image() const { return image_; }
+    /// Writes the whole image to the store: after a save state's card
+    /// replaced it, and only once the whole state has loaded.
+    void flush() { if (present()) emit(0, mc::kImageBytes); }
 
     bool exchange(std::span<const u8> in, std::span<u8> out) override;
     /// Power-on protocol state (terminator, latched page); the inserted

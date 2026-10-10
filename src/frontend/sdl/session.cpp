@@ -86,9 +86,12 @@ bool Session::start(const SessionConfig& cfg, SDL_AudioStream* audio, std::strin
         std::unique_ptr<disc::BlockDevice> dev = disc::open_image(cfg.image, err);
         if (!dev || !m_->attach_disc(std::move(dev), err)) return false;
     }
-    for (unsigned slot = 0; slot < 2; ++slot)
-        if (!cfg.mc[slot].empty() && !cli::attach_card(*m_, slot, cfg.mc[slot], cards_[slot], cfg.quiet, err))
-            return false;
+    if (cli::same_card_file(cfg_.mc[0], cfg_.mc[1])) {
+        card_note_ = "cards 1 and 2 are the same file; card 2 left empty";
+        if (!cfg.quiet) std::fprintf(stderr, "ps2emu: %s (%s)\n", card_note_.c_str(), cfg_.mc[1].c_str());
+        cfg_.mc[1].clear();
+    }
+    if (!cli::attach_cards(*m_, cfg_.mc, cards_, cfg.quiet, err)) return false;
     if (!m_->load_elf(boot.elf, boot.boot2, err)) return false;
     pal_ = mc.region == ee::Region::Pal;
     boot_id_ = boot.boot_id;

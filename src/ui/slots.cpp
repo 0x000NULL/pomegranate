@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <vector>
 
+#include "common/file_util.h"
 #include "ui/image_io.h"
 
 namespace ps2::ui {
@@ -12,32 +13,6 @@ namespace ps2::ui {
 namespace fs = std::filesystem;
 
 namespace {
-
-bool read_file(const std::string& path, std::vector<u8>& out) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return false;
-    out.clear();
-    u8 buf[1 << 16];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
-    const bool ok = !std::ferror(f);
-    std::fclose(f);
-    return ok;
-}
-
-bool write_file_atomic(const std::string& path, std::span<const u8> data) {
-    const std::string tmp = path + ".tmp";
-    FILE* f = std::fopen(tmp.c_str(), "wb");
-    if (!f) return false;
-    const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
-    if (std::fclose(f) != 0 || !ok) {
-        std::remove(tmp.c_str());
-        return false;
-    }
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    return !ec;
-}
 
 /// Days since 1970-01-01 of a civil date (proleptic Gregorian).
 s64 days_from_civil(int y, int m, int d) {
@@ -108,7 +83,7 @@ std::array<SlotInfo, kSlots> list_slots(const std::string& dir, const std::strin
         out[size_t(s)].used = true;
         out[size_t(s)].state_path = p.state;
         std::vector<u8> text;
-        if (read_file(p.meta, text))
+        if (read_whole_file(p.meta, text))
             parse_slot_meta(std::string_view(reinterpret_cast<const char*>(text.data()), text.size()),
                             out[size_t(s)].meta);
     }
@@ -144,15 +119,15 @@ bool write_slot(const std::string& dir, const std::string& stem, int slot, std::
     const SlotPaths p = slot_paths(dir, stem, slot);
     std::error_code ec;
     fs::create_directories(dir, ec);
-    if (!write_file_atomic(p.state, state)) {
+    if (!write_atomic(p.state, state.data(), state.size())) {
         if (err) *err = "cannot write " + p.state;
         return false;
     }
     std::vector<u8> png;
-    if (!frame.empty() && encode_png(frame, png)) write_file_atomic(p.png, png);
+    if (!frame.empty() && encode_png(frame, png)) write_atomic(p.png, png.data(), png.size());
     else fs::remove(p.png, ec);
     const std::string text = slot_meta_text(meta);
-    write_file_atomic(p.meta, std::span<const u8>(reinterpret_cast<const u8*>(text.data()), text.size()));
+    write_atomic(p.meta, text.data(), text.size());
     return true;
 }
 

@@ -20,6 +20,11 @@ set(PS2EMU_MIPS_BIN ${CMAKE_SOURCE_DIR}/tests/mips/bin)
 add_test(NAME elf_hello
          COMMAND ps2emu elf ${PS2EMU_MIPS_BIN}/ee_hello.elf --expect ${PS2EMU_MIPS_BIN}/ee_hello.expected --quiet)
 set_tests_properties(elf_hello PROPERTIES LABELS cli)
+# Two slots on one card file would corrupt it: refused (H1).
+add_test(NAME cli_same_card
+         COMMAND ps2emu run --boot-elf ${PS2EMU_MIPS_BIN}/ee_hello.elf --quiet
+                 --mc1 ${CMAKE_CURRENT_BINARY_DIR}/same.ps2 --mc2 ${CMAKE_CURRENT_BINARY_DIR}/./same.ps2)
+set_tests_properties(cli_same_card PROPERTIES LABELS cli PASS_REGULAR_EXPRESSION "cards 1 and 2 are the same file")
 # M11: the SDL window end to end (check preset only, which builds it), with
 # SDL's dummy video and audio drivers: tests/ui/smoke.txt walks the screens.
 if(PS2EMU_SDL)

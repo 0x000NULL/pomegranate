@@ -86,10 +86,13 @@ public:
     /// M12 G6: why the graphics card asked for is not drawing ("" when it is,
     /// or when software was asked for).
     const std::string& gs_note() const { return gs_note_; }
+    /// Why card 2 was left out ("" when it was not).
+    const std::string& card_note() const { return card_note_; }
 
 private:
     SessionConfig cfg_;
     std::string gs_note_;
+    std::string card_note_;
     std::unique_ptr<Machine> m_;
     std::unique_ptr<cli::CardFile> cards_[2];
     input::LiveInput live_;
