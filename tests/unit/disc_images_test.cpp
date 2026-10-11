@@ -112,6 +112,50 @@ TEST_CASE("open_image opens a bare .bin (no .cue) of synthetic MODE1 frames") {
     std::filesystem::remove(path, ec);
 }
 
+TEST_CASE("open_image follows a .cue to its first data track, past an audio track") {
+    // Track 1: 150 audio frames; track 2 (MODE1/2352) starts at 00:02:00, so
+    // the filesystem is 150 * 2352 bytes into the bin.
+    std::vector<u8> iso_bytes = build_test_iso();
+    std::vector<u8> bin(150 * 2352, 0x5A);
+    const std::vector<u8> data = make_bare_bin(iso_bytes);
+    bin.insert(bin.end(), data.begin(), data.end());
+    const auto dir = std::filesystem::temp_directory_path();
+    REQUIRE(write_file(dir / "ps2emu_cue.bin", bin));
+    auto cue = [&](const std::string& name, const std::string& text) {
+        const std::filesystem::path p = dir / name;
+        REQUIRE(write_file(p, std::vector<u8>(text.begin(), text.end())));
+        return p.string();
+    };
+
+    std::string err;
+    auto dev = open_image(cue("ps2emu_cue.cue", "FILE \"ps2emu_cue.bin\" BINARY\n"
+                                                "  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                                                "  TRACK 02 MODE1/2352\n    INDEX 00 00:01:74\n    INDEX 01 00:02:00\n"),
+                          &err);
+    REQUIRE_MESSAGE(dev != nullptr, err);
+    CHECK(dev->sector_count() == iso_bytes.size() / 2048);
+    u8 got[2048];
+    for (u32 lba : {0u, 16u, dev->sector_count() - 1u}) {
+        REQUIRE(dev->read_sector(lba, got));
+        CHECK(std::memcmp(got, iso_bytes.data() + size_t{lba} * 2048, 2048) == 0);
+    }
+    Iso9660 fs;
+    REQUIRE(fs.open(*dev, &err));
+    CHECK(fs.volume_id() == "PS2EMUTEST");
+    dev.reset();
+
+    // Sheets with no FILE, no data track, or an INDEX that is not mm:ss:ff.
+    for (const char* bad : {"  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n",
+                            "FILE \"ps2emu_cue.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+                            "FILE \"ps2emu_cue.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 0x:02\n"}) {
+        err.clear();
+        CHECK(open_image(cue("ps2emu_bad.cue", bad), &err) == nullptr);
+        CHECK_FALSE(err.empty());
+    }
+    std::error_code ec;
+    for (const char* f : {"ps2emu_cue.bin", "ps2emu_cue.cue", "ps2emu_bad.cue"}) std::filesystem::remove(dir / f, ec);
+}
+
 TEST_CASE("open_image reports an error for an unknown/unopenable path") {
     std::string err;
     auto dev = open_image("this/path/does/not/exist.iso", &err);

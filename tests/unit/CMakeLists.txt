@@ -74,6 +74,12 @@ if(PS2EMU_SDL)
   set_tests_properties(gui_slot_empty PROPERTIES PASS_REGULAR_EXPRESSION "slot 7: no state at .*; starting from boot")
   set_tests_properties(gui_slot_bad PROPERTIES PASS_REGULAR_EXPRESSION "slot 8: can't load .*; starting from boot")
   set_tests_properties(gui_slot_no_game gui_slot_range PROPERTIES PASS_REGULAR_EXPRESSION "usage: ps2emu")
+  # play --gs gpu on a computer with no usable graphics card: the game still
+  # starts, on the software GS, and says so (H1).
+  add_test(NAME gui_gpu_fallback COMMAND ${GUI_PLAY} --gs gpu ${GUI_WAIT})
+  set_tests_properties(gui_gpu_fallback PROPERTIES LABELS gui FIXTURES_REQUIRED gui_data_empty ENVIRONMENT "${PS2EMU_GUI_TEST_ENV}"
+                       PASS_REGULAR_EXPRESSION "toast: GRAPHICS CARD UNAVAILABLE; DRAWING IN SOFTWARE"
+                       FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error")
   # A pass regex ignores the exit code: catch sanitizer reports by their text.
   set_tests_properties(gui_slot_load gui_slot_empty gui_slot_bad gui_slot_no_game gui_slot_range
                        PROPERTIES FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error")
