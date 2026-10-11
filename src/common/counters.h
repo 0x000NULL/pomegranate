@@ -27,7 +27,6 @@ enum class Cat : u8 {
     Count
 };
 
-const char* cat_name(Cat c);
 
 /// Which categories mean "something is unimplemented". stub, progress and
 /// gs_undef are informational: print_ranked() shows them, --stop-on-unimpl

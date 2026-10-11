@@ -17,6 +17,18 @@ namespace ps2::cli {
 
 /// A Machine frame sink writing DIR/frame_NNNNN.png (NNNNN = the vblank
 /// index) for every N-th capture.
+/// `<dir>/frame_<index>.png`; false (and a line on stderr, `who` naming the
+/// command) when it cannot be written.
+inline bool write_frame_png(const std::string& dir, const gs::Frame& f, u64 index, const char* who) {
+    std::vector<u8> png;
+    if (!gs::encode_png(f, png)) return true;  // nothing to write
+    char name[32];
+    std::snprintf(name, sizeof name, "/frame_%05llu.png", static_cast<unsigned long long>(index));
+    if (write_whole_file(dir + name, png.data(), png.size())) return true;
+    std::fprintf(stderr, "%s: cannot write %s%s (frame dumping stopped)\n", who, dir.c_str(), name);
+    return false;
+}
+
 struct FrameDumper {
     std::string dir;
     unsigned long long every = 1;
@@ -26,12 +38,7 @@ struct FrameDumper {
     static void sink(void* self, const gs::Frame& f, u64 index) {
         FrameDumper* d = static_cast<FrameDumper*>(self);
         if (d->dir.empty() || d->failed || d->every == 0 || index % d->every != 0) return;
-        std::vector<u8> png;
-        if (!gs::encode_png(f, png)) return;
-        char name[32];
-        std::snprintf(name, sizeof name, "/frame_%05llu.png", static_cast<unsigned long long>(index));
-        if (!write_whole_file(d->dir + name, png.data(), png.size())) {
-            std::fprintf(stderr, "ps2emu: cannot write %s%s (frame dumping stopped)\n", d->dir.c_str(), name);
+        if (!write_frame_png(d->dir, f, index, "ps2emu")) {
             d->failed = true;
             return;
         }

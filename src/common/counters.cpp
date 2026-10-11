@@ -11,9 +11,6 @@ static constexpr const char* kCatNames[static_cast<unsigned>(Cat::Count)] = {
     "gs.undef",
 };
 
-const char* cat_name(Cat c) {
-    return kCatNames[static_cast<unsigned>(c)];
-}
 
 void Counters::bump(Cat c, u32 id, const char* name, u64 n) {
     auto& m = cats_[static_cast<unsigned>(c)];

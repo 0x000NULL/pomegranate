@@ -92,31 +92,4 @@ private:
     const char* name_;
 };
 
-/// Fixed-capacity quadword ring shared by the two SIF DMA directions
-/// (IOP->EE and EE->IOP): both a DmaSink (the sending side pushes into it)
-/// and a DmaSource (the receiving side pulls from it).
-class SifFifo final : public DmaSink, public DmaSource {
-public:
-    static constexpr size_t kSifFifoQw = 64;
-
-    size_t push(std::span<const u128> qw) override;
-    size_t pull(std::span<u128> out) override;
-    const char* name() const override { return "sif.fifo"; }
-
-    size_t used() const { return count_; }
-    size_t free() const { return kSifFifoQw - count_; }
-    void clear() {
-        head_ = 0;
-        count_ = 0;
-    }
-
-    /// "SIFF" v1.
-    void serialize(Stream& s);
-
-private:
-    std::array<u128, kSifFifoQw> buf_{};
-    size_t head_ = 0;
-    size_t count_ = 0;
-};
-
 }  // namespace ps2

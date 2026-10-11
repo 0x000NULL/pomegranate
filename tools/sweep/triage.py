@@ -9,6 +9,8 @@ import os
 import re
 import sys
 
+from sweep import parse_summary
+
 
 def main():
     root = sys.argv[1]
@@ -18,11 +20,7 @@ def main():
         if not os.path.exists(p) or (only and only.lower() not in d.lower()):
             continue
         text = open(p, encoding='utf-8', errors='replace').read().splitlines()
-        kv = {}
-        for line in text:
-            m = re.match(r'^([a-z0-9_]+): ?(.*)$', line)
-            if m:
-                kv.setdefault(m.group(1), m.group(2))
+        kv, _ = parse_summary(p)
         events, counters, lle = [], [], 0
         sect = None
         for line in text:

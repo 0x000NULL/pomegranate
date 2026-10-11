@@ -3,14 +3,11 @@
 #include <algorithm>
 #include <cstring>
 
+#include "common/le.h"
+
 namespace ps2::iop::mc {
 
 namespace {
-
-u32 get32(const u8* p) { return u32(p[0]) | u32(p[1]) << 8 | u32(p[2]) << 16 | u32(p[3]) << 24; }
-void put32(u8* p, u32 v) {
-    p[0] = u8(v), p[1] = u8(v >> 8), p[2] = u8(v >> 16), p[3] = u8(v >> 24);
-}
 
 constexpr u32 kPerCluster = kClusterBytes / kEntryBytes;  // 2 entries
 
@@ -61,11 +58,11 @@ CardWriter::CardWriter(std::vector<u8>& image) : img_(image) {
     fat_.assign(size_t(n) * kFatPerCluster, kFatFree);
     u8 cl[kClusterBytes];
     for (u32 j = 0; j < n; ++j) {
-        const u32 abs = get32(ifc + 4 * j);
+        const u32 abs = le32(ifc + 4 * j);
         if (abs >= kClusters) return;
         fat_clusters_.push_back(abs);
         read(abs, cl);
-        for (u32 k = 0; k < kFatPerCluster; ++k) fat_[size_t(j) * kFatPerCluster + k] = get32(cl + 4 * k);
+        for (u32 k = 0; k < kFatPerCluster; ++k) fat_[size_t(j) * kFatPerCluster + k] = le32(cl + 4 * k);
     }
     ok_ = true;
 }
@@ -86,7 +83,7 @@ void CardWriter::write(u32 abs, const u8* data) {
 void CardWriter::flush_fat() {
     u8 cl[kClusterBytes], now[kClusterBytes];
     for (size_t j = 0; j < fat_clusters_.size(); ++j) {
-        for (u32 k = 0; k < kFatPerCluster; ++k) put32(cl + 4 * k, fat_[j * kFatPerCluster + k]);
+        for (u32 k = 0; k < kFatPerCluster; ++k) put_le32(cl + 4 * k, fat_[j * kFatPerCluster + k]);
         read(fat_clusters_[j], now);
         if (std::memcmp(cl, now, sizeof cl) != 0) write(fat_clusters_[j], cl);
     }

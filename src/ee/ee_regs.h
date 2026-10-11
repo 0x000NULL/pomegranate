@@ -35,12 +35,6 @@ constexpr u32 bits(u32 v, unsigned lo, unsigned hi) {
     return (v >> lo) & mask;
 }
 
-/// Extract bits hi..lo (inclusive) of a 64-bit v.
-constexpr u64 bits64(u64 v, unsigned lo, unsigned hi) {
-    const unsigned width = hi - lo + 1u;
-    const u64 mask = width >= 64u ? ~u64{0} : ((u64{1} << width) - 1u);
-    return (v >> lo) & mask;
-}
 
 // ---------------------------------------------------------------------------
 // Clocks and video timing                                              [tek]

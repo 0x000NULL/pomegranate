@@ -47,6 +47,7 @@
 #include <string>
 
 #include "app.h"
+#include "cli_util.h"
 #include "commands.h"
 #include "common/log.h"
 
@@ -77,14 +78,6 @@ int usage() {
     return 2;
 }
 
-bool parse_s64(const char* s, s64& out) {
-    char* end = nullptr;
-    long long v = std::strtoll(s, &end, 0);
-    if (!end || *end != '\0' || end == s || v < 0) return false;
-    out = static_cast<s64>(v);
-    return true;
-}
-
 /// Shared by `play` and `gui`; `gui` refuses a game argument.
 int parse_and_run(int argc, char** argv, bool want_game) {
     sdl::AppOptions opt;
@@ -92,9 +85,9 @@ int parse_and_run(int argc, char** argv, bool want_game) {
         std::string a = argv[i];
         const bool more = i + 1 < argc;
         if (a == "--frames" && more) {
-            if (!parse_s64(argv[++i], opt.frames)) return usage();
+            if (!cli::parse_s64(argv[++i], opt.frames)) return usage();
         } else if (a == "--scale" && more) {
-            if (!parse_s64(argv[++i], opt.scale) || opt.scale < 1 || opt.scale > 8) return usage();
+            if (!cli::parse_s64(argv[++i], opt.scale) || opt.scale < 1 || opt.scale > 8) return usage();
         } else if (a == "--input" && more) {
             opt.game.input = argv[++i];
         } else if (a == "--record-input" && more) {
@@ -113,7 +106,7 @@ int parse_and_run(int argc, char** argv, bool want_game) {
             opt.gs = a == "--gs" ? argv[++i] : a.substr(5);
             if (opt.gs != "gpu" && opt.gs != "soft") return usage();
         } else if (a == "--gs-threads" && more) {
-            if (!parse_s64(argv[++i], opt.game.gs_threads) || opt.game.gs_threads > 64) return usage();
+            if (!cli::parse_s64(argv[++i], opt.game.gs_threads) || opt.game.gs_threads > 64) return usage();
         } else if ((a == "--mc1" || a == "--mc2") && more) {
             opt.game.mc[a[4] - '1'] = argv[++i];
         } else if (a == "--data" && more) {
@@ -121,7 +114,7 @@ int parse_and_run(int argc, char** argv, bool want_game) {
             if (opt.data_dir.empty()) return usage();
         } else if (a == "--slot" && more) {
             s64 n = 0;
-            if (!parse_s64(argv[++i], n) || n > 9) return usage();
+            if (!cli::parse_s64(argv[++i], n) || n > 9) return usage();
             opt.slot = int(n);
         } else if (a == "--fullscreen") {
             opt.fullscreen = true;

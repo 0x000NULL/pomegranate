@@ -77,7 +77,7 @@ fi
 man=$(mktemp)
 trap 'rm -f "$man" "$man".*' EXIT
 { git ls-files -z --recurse-submodules; git ls-files -z -o --exclude-standard; } \
-  | xargs -0 stat -c '%n	%s	%Y' 2>/dev/null | LC_ALL=C sort -u > "$man"   # deleted-but-tracked files drop out here
+  | { xargs -0 stat -c '%n	%s	%Y' 2>/dev/null || true; } | LC_ALL=C sort -u > "$man"   # deleted-but-tracked files drop out here (xargs then exits 123)
 # The VM's files as they are now, not as last sent: a remote run that rewrote
 # a tracked file (make sweep -> COMPAT.md, ledger --record) is sent again.
 ssh_ "cd $(q "$dir") 2>/dev/null && cut -f1 .remote-manifest 2>/dev/null | tr '\\n' '\\0' |

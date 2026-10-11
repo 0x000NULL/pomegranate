@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "common/counters.h"
+#include "common/le.h"
 #include "common/log.h"
 #include "common/memory.h"
 #include "disc/block_device.h"
@@ -710,15 +711,12 @@ void loadfile_start(IopHle& h, const RCall& c, std::span<const u8> image, const 
 constexpr u32 kElfTokenTag = 0x45000000u;  ///< 'E' | job slot
 constexpr u32 kElfStage = 0x10000u;
 
-u32 le32_of(const u8* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<u32>(p[3]) << 24); }
-u16 le16_of(const u8* p) { return static_cast<u16>(p[0] | (p[1] << 8)); }
-
 /// Header checks of eeelfloader.c check_elf_header / check_elf_architecture.
 bool elf_header_ok(const u8* eh) {
     if (eh[0] != 0x7F || eh[1] != 'E' || eh[2] != 'L' || eh[3] != 'F') return false;
-    if (eh[4] != 1 || eh[5] != 1 || le16_of(eh + 16) != 2 || le16_of(eh + 18) != 8) return false;
-    if (le16_of(eh + 40) != 52 || le16_of(eh + 42) != 32) return false;
-    return le16_of(eh + 48) == 0 || le16_of(eh + 46) == 40;
+    if (eh[4] != 1 || eh[5] != 1 || le16(eh + 16) != 2 || le16(eh + 18) != 8) return false;
+    if (le16(eh + 40) != 52 || le16(eh + 42) != 32) return false;
+    return le16(eh + 48) == 0 || le16(eh + 46) == 40;
 }
 
 void elf_step(IopHle& h, u32 idx);
@@ -745,15 +743,15 @@ void elf_load_start(IopHle& h, const RCall& c, bool mg) {
         // ELF_LOAD and rejects anything else (an encrypted KELF) here.
         return fail(kint::ke::ILLEGAL_OBJECT, "not an EE ELF (or an encrypted KELF)");
     }
-    const u32 entry = le32_of(eh + 24), phoff = le32_of(eh + 28), shoff = le32_of(eh + 32);
-    const u32 phnum = le16_of(eh + 44), shnum = le16_of(eh + 48), shstrndx = le16_of(eh + 50);
+    const u32 entry = le32(eh + 24), phoff = le32(eh + 28), shoff = le32(eh + 32);
+    const u32 phnum = le16(eh + 44), shnum = le16(eh + 48), shstrndx = le16(eh + 50);
     u32 seg_off = 0, seg_addr = 0, seg_size = 0;
     const bool all = sec == "all";
     if (all) {
         for (u32 i = 0; i < phnum; ++i) {
             u8 ph[32];
             if (!disc_read(h, e->lba, phoff + 32 * i, 32, ph)) return fail(kint::ke::FILEERR, "program headers");
-            if (le32_of(ph) == 1 && le32_of(ph + 16) && le32_of(ph + 8) < 0x80000u)
+            if (le32(ph) == 1 && le32(ph + 16) && le32(ph + 8) < 0x80000u)
                 return fail(kint::ke::ILLEGAL_OBJECT, "segment below 0x80000");
         }
     } else {
@@ -761,22 +759,22 @@ void elf_load_start(IopHle& h, const RCall& c, bool mg) {
         u8 sh[40];
         if (shstrndx >= shnum || !disc_read(h, e->lba, shoff + 40 * shstrndx, 40, sh))
             return fail(kint::ke::FILEERR, "section headers");
-        if (le32_of(sh + 4) != 3 || le32_of(sh + 8) != 0 || le32_of(sh + 24) != 0 || le32_of(sh + 28) != 0)
+        if (le32(sh + 4) != 3 || le32(sh + 8) != 0 || le32(sh + 24) != 0 || le32(sh + 28) != 0)
             return fail(kint::ke::ILLEGAL_OBJECT, "bad .shstrtab");
-        const u32 names = le32_of(sh + 20);
+        const u32 names = le32(sh + 20);
         if (names >= (1u << 20)) return fail(kint::ke::FILEERR, "section names");
         std::vector<u8> strtab(names + 1u, 0);
-        if (!disc_read(h, e->lba, le32_of(sh + 16), names, strtab.data()))
+        if (!disc_read(h, e->lba, le32(sh + 16), names, strtab.data()))
             return fail(kint::ke::FILEERR, "section names");
         bool found = false;
         for (u32 i = 0; i < shnum && !found; ++i) {
             if (!disc_read(h, e->lba, shoff + 40 * i, 40, sh)) return fail(kint::ke::FILEERR, "section headers");
-            const u32 nm = le32_of(sh);
-            if (nm < strtab.size() && sec == reinterpret_cast<const char*>(&strtab[nm]) && le32_of(sh + 20)) {
+            const u32 nm = le32(sh);
+            if (nm < strtab.size() && sec == reinterpret_cast<const char*>(&strtab[nm]) && le32(sh + 20)) {
                 found = true;
-                seg_addr = le32_of(sh + 12);
-                seg_off = le32_of(sh + 16);
-                seg_size = le32_of(sh + 20);
+                seg_addr = le32(sh + 12);
+                seg_off = le32(sh + 16);
+                seg_size = le32(sh + 20);
             }
         }
         if (!found || seg_addr < 0x80000u) return fail(kint::ke::ILLEGAL_OBJECT, "no such section");
@@ -823,10 +821,10 @@ void elf_step(IopHle& h, u32 idx) {
             u8 ph[32]{};
             disc_read(h, j.lsn, j.tail + 32 * j.head, 32, ph);
             ++j.head;
-            if (le32_of(ph) == 1 && le32_of(ph + 16)) {
-                j.sema = le32_of(ph + 4);
-                j.res_dest = le32_of(ph + 8);
-                j.res_size = le32_of(ph + 16);
+            if (le32(ph) == 1 && le32(ph + 16)) {
+                j.sema = le32(ph + 4);
+                j.res_dest = le32(ph + 8);
+                j.res_size = le32(ph + 16);
                 j.done = 0;
             }
         }

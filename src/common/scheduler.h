@@ -19,8 +19,6 @@ constexpr s64 kEeHz = 294'912'000;
 /// two EE cycles.
 constexpr Cycles bus_cycles(s64 n) { return n * 2; }
 
-/// The IOP clock is EE/8 (36.864 MHz): one IOP cycle is eight EE cycles.
-constexpr Cycles iop_cycles(s64 n) { return n * 8; }
 
 /// EE cycles per SPU2 sample at 48 kHz: 294912000 / 48000 = 6144 exactly.
 constexpr Cycles kSpu2SamplePeriod = 6144;

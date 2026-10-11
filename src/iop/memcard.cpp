@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "common/counters.h"
+#include "common/le.h"
 #include "common/log.h"
 #include "common/savestate.h"
 
@@ -17,11 +18,6 @@ void put16(u8* p, u16 v) {
     p[0] = static_cast<u8>(v);
     p[1] = static_cast<u8>(v >> 8);
 }
-void put32(u8* p, u32 v) {
-    for (int i = 0; i < 4; ++i) p[i] = static_cast<u8>(v >> (8 * i));
-}
-u16 get16(const u8* p) { return static_cast<u16>(p[0] | (p[1] << 8)); }
-u32 get32(const u8* p) { return u32(p[0]) | (u32(p[1]) << 8) | (u32(p[2]) << 16) | (u32(p[3]) << 24); }
 
 void put_time(u8* p, const DateTime& t) {
     p[0] = t.resv;
@@ -40,7 +36,7 @@ DateTime get_time(const u8* p) {
     t.hour = p[3];
     t.day = p[4];
     t.month = p[5];
-    t.year = get16(p + 6);
+    t.year = le16(p + 6);
     return t;
 }
 
@@ -135,82 +131,82 @@ void Superblock::encode(u8* p) const {
     put16(p + 0x02A, pages_per_cluster);
     put16(p + 0x02C, pages_per_block);
     put16(p + 0x02E, unused);
-    put32(p + 0x030, clusters_total);
-    put32(p + 0x034, alloc_start);
-    put32(p + 0x038, alloc_end);
-    put32(p + 0x03C, rootdir_cluster);
-    put32(p + 0x040, backup_block1);
-    put32(p + 0x044, backup_block2);
-    for (u32 i = 0; i < 32; ++i) put32(p + 0x050 + 4 * i, ifc_list[i]);
-    for (u32 i = 0; i < 32; ++i) put32(p + 0x0D0 + 4 * i, static_cast<u32>(bad_block_list[i]));
+    put_le32(p + 0x030, clusters_total);
+    put_le32(p + 0x034, alloc_start);
+    put_le32(p + 0x038, alloc_end);
+    put_le32(p + 0x03C, rootdir_cluster);
+    put_le32(p + 0x040, backup_block1);
+    put_le32(p + 0x044, backup_block2);
+    for (u32 i = 0; i < 32; ++i) put_le32(p + 0x050 + 4 * i, ifc_list[i]);
+    for (u32 i = 0; i < 32; ++i) put_le32(p + 0x0D0 + 4 * i, static_cast<u32>(bad_block_list[i]));
     p[0x150] = card_type;
     p[0x151] = card_flags;
-    put32(p + 0x154, cluster_size);
-    put32(p + 0x158, fat_per_cluster);
-    put32(p + 0x15C, clusters_per_block);
-    put32(p + 0x160, static_cast<u32>(cardform));
-    put32(p + 0x164, rootdir_cluster2);
-    put32(p + 0x168, unknown1);
-    put32(p + 0x16C, unknown2);
-    put32(p + 0x170, max_allocatable_clusters);
-    put32(p + 0x174, unknown3);
-    put32(p + 0x178, unknown4);
-    put32(p + 0x17C, static_cast<u32>(unknown5));
+    put_le32(p + 0x154, cluster_size);
+    put_le32(p + 0x158, fat_per_cluster);
+    put_le32(p + 0x15C, clusters_per_block);
+    put_le32(p + 0x160, static_cast<u32>(cardform));
+    put_le32(p + 0x164, rootdir_cluster2);
+    put_le32(p + 0x168, unknown1);
+    put_le32(p + 0x16C, unknown2);
+    put_le32(p + 0x170, max_allocatable_clusters);
+    put_le32(p + 0x174, unknown3);
+    put_le32(p + 0x178, unknown4);
+    put_le32(p + 0x17C, static_cast<u32>(unknown5));
 }
 
 Superblock Superblock::decode(const u8* p) {
     Superblock s;
     s.magic = get_str(p, 28);
     s.version = get_str(p + 0x01C, 12);
-    s.page_len = get16(p + 0x028);
-    s.pages_per_cluster = get16(p + 0x02A);
-    s.pages_per_block = get16(p + 0x02C);
-    s.unused = get16(p + 0x02E);
-    s.clusters_total = get32(p + 0x030);
-    s.alloc_start = get32(p + 0x034);
-    s.alloc_end = get32(p + 0x038);
-    s.rootdir_cluster = get32(p + 0x03C);
-    s.backup_block1 = get32(p + 0x040);
-    s.backup_block2 = get32(p + 0x044);
-    for (u32 i = 0; i < 32; ++i) s.ifc_list[i] = get32(p + 0x050 + 4 * i);
-    for (u32 i = 0; i < 32; ++i) s.bad_block_list[i] = static_cast<s32>(get32(p + 0x0D0 + 4 * i));
+    s.page_len = le16(p + 0x028);
+    s.pages_per_cluster = le16(p + 0x02A);
+    s.pages_per_block = le16(p + 0x02C);
+    s.unused = le16(p + 0x02E);
+    s.clusters_total = le32(p + 0x030);
+    s.alloc_start = le32(p + 0x034);
+    s.alloc_end = le32(p + 0x038);
+    s.rootdir_cluster = le32(p + 0x03C);
+    s.backup_block1 = le32(p + 0x040);
+    s.backup_block2 = le32(p + 0x044);
+    for (u32 i = 0; i < 32; ++i) s.ifc_list[i] = le32(p + 0x050 + 4 * i);
+    for (u32 i = 0; i < 32; ++i) s.bad_block_list[i] = static_cast<s32>(le32(p + 0x0D0 + 4 * i));
     s.card_type = p[0x150];
     s.card_flags = p[0x151];
-    s.cluster_size = get32(p + 0x154);
-    s.fat_per_cluster = get32(p + 0x158);
-    s.clusters_per_block = get32(p + 0x15C);
-    s.cardform = static_cast<s32>(get32(p + 0x160));
-    s.rootdir_cluster2 = get32(p + 0x164);
-    s.unknown1 = get32(p + 0x168);
-    s.unknown2 = get32(p + 0x16C);
-    s.max_allocatable_clusters = get32(p + 0x170);
-    s.unknown3 = get32(p + 0x174);
-    s.unknown4 = get32(p + 0x178);
-    s.unknown5 = static_cast<s32>(get32(p + 0x17C));
+    s.cluster_size = le32(p + 0x154);
+    s.fat_per_cluster = le32(p + 0x158);
+    s.clusters_per_block = le32(p + 0x15C);
+    s.cardform = static_cast<s32>(le32(p + 0x160));
+    s.rootdir_cluster2 = le32(p + 0x164);
+    s.unknown1 = le32(p + 0x168);
+    s.unknown2 = le32(p + 0x16C);
+    s.max_allocatable_clusters = le32(p + 0x170);
+    s.unknown3 = le32(p + 0x174);
+    s.unknown4 = le32(p + 0x178);
+    s.unknown5 = static_cast<s32>(le32(p + 0x17C));
     return s;
 }
 
 void DirEntry::encode(u8* p) const {
     std::memset(p, 0, kEntryBytes);
     put16(p + 0, mode);
-    put32(p + 4, length);
+    put_le32(p + 4, length);
     put_time(p + 8, created);
-    put32(p + 16, cluster);
-    put32(p + 20, dir_entry);
+    put_le32(p + 16, cluster);
+    put_le32(p + 20, dir_entry);
     put_time(p + 24, modified);
-    put32(p + 32, attr);
+    put_le32(p + 32, attr);
     put_str(p + 64, 32, name);
 }
 
 DirEntry DirEntry::decode(const u8* p) {
     DirEntry e;
-    e.mode = get16(p + 0);
-    e.length = get32(p + 4);
+    e.mode = le16(p + 0);
+    e.length = le32(p + 4);
     e.created = get_time(p + 8);
-    e.cluster = get32(p + 16);
-    e.dir_entry = get32(p + 20);
+    e.cluster = le32(p + 16);
+    e.dir_entry = le32(p + 20);
     e.modified = get_time(p + 24);
-    e.attr = get32(p + 32);
+    e.attr = le32(p + 32);
     e.name = get_str(p + 64, 32);
     return e;
 }
@@ -249,7 +245,7 @@ std::vector<u8> format_image() {
     const u32 fat_clusters = (kClusters * 4 + kClusterBytes - 1) / kClusterBytes;  // 32
     const u32 ifc = sb.ifc_list[0];                                                 // 8
     std::memset(cl, 0xFF, sizeof cl);
-    for (u32 j = 0; j < fat_clusters; ++j) put32(cl + 4 * j, ifc + 1 + j);
+    for (u32 j = 0; j < fat_clusters; ++j) put_le32(cl + 4 * j, ifc + 1 + j);
     write_cluster(img, ifc, cl);
 
     // FAT: relative cluster 0 (the root) is in use and ends its chain, every
@@ -259,7 +255,7 @@ std::vector<u8> format_image() {
         std::memset(cl, 0xFF, sizeof cl);
         for (u32 k = 0; k < kFatPerCluster; ++k) {
             const u32 rel = j * kFatPerCluster + k;
-            if (rel < sb.alloc_end) put32(cl + 4 * k, rel == 0 ? kFatEnd : kFatFree);
+            if (rel < sb.alloc_end) put_le32(cl + 4 * k, rel == 0 ? kFatEnd : kFatFree);
         }
         write_cluster(img, ifc + 1 + j, cl);
     }
@@ -303,8 +299,8 @@ u32 CardFs::fat(u32 rel) const {
     if (ifc_index >= 32) return kFatFree;
     u8 cl[kClusterBytes];
     read_cluster(sb_.ifc_list[ifc_index], cl);
-    read_cluster(get32(cl + 4 * (fat_cluster % kFatPerCluster)), cl);
-    return get32(cl + 4 * (rel % kFatPerCluster));
+    read_cluster(le32(cl + 4 * (fat_cluster % kFatPerCluster)), cl);
+    return le32(cl + 4 * (rel % kFatPerCluster));
 }
 
 std::vector<u32> CardFs::chain(u32 rel) const {

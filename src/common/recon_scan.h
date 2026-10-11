@@ -4,9 +4,8 @@
 // paths (which HLE/IOP modules and disc files a game expects), a VU
 // microcode heuristic, and an MPEG/PSS stream-header sniff (FMV at boot).
 //
-// Lives in src/common/ (not src/frontend/cli/recon/) so unit tests, which
-// only link ps2emu_core, can exercise the scanning logic directly; the
-// frontend/cli/recon/*.h wrappers just re-export these names for the CLI.
+// Lives in src/common/ so unit tests, which only link ps2emu_core, can
+// exercise the scanning logic directly; the CLI's `info` uses it as is.
 #pragma once
 #include <array>
 #include <cstddef>

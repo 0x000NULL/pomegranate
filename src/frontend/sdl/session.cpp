@@ -9,6 +9,7 @@
 #include "cli_util.h"
 #include "common/log.h"
 #include "disc/block_device.h"
+#include "ui/settings.h"
 
 namespace ps2::sdl {
 
@@ -68,7 +69,7 @@ bool Session::start(const SessionConfig& cfg, SDL_AudioStream* audio, std::strin
     mc.jit = cfg.jit;
     mc.vu_jit = cfg.vu_jit;
     if (cfg.gs_threads < 0)
-        mc.gs_threads = std::clamp(std::thread::hardware_concurrency() / 2u, 1u, 6u);
+        mc.gs_threads = static_cast<unsigned>(ui::auto_drawing_threads(std::thread::hardware_concurrency()));
     else
         mc.gs_threads = static_cast<unsigned>(cfg.gs_threads);
     mc.gs = cfg.gs;

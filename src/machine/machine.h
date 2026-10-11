@@ -194,7 +194,6 @@ public:
     /// (only when inserted, so card-less hashes are unchanged) and its
     /// contents are part of the save state.
     bool insert_card(unsigned slot, std::vector<u8> image, iop::CardStore* store, std::string* err);
-    void eject_card(unsigned slot);
 
     RunResult run(const RunBudget& budget);
 
@@ -223,12 +222,9 @@ public:
     iop::hle::IopHle& iop_hle() { return iop_hle_; }
     iop::IopIntc& iop_intc() { return iop_intc_; }
     iop::IopDmac& iop_dmac() { return iop_dmac_; }
-    iop::IopTimers& iop_timers() { return iop_timers_; }
     iop::Sio2& sio2() { return sio2_; }
     iop::Spu2& spu2() { return spu2_; }
     iop::UsbOhci& usb() { return usb_; }
-    iop::IopDebugExit& iop_debug_exit() { return iop_exit_; }
-    IopBus& iop_bus() { return iop_bus_; }
     IopMemory& iop_mem() { return iop_mem_; }
     sif::Sif& sif_hw() { return sif_hw_; }
     ee::EeDmac& dmac() { return dmac_; }
@@ -339,7 +335,6 @@ public:
     u64 frames() const { return vblank_.frames(); }
     Cycles idle_cycles() const { return idle_cycles_; }
     int exit_code() const { return exit_code_; }
-    StopReason last_stop() const { return last_stop_; }
     u32 elf_entry() const { return elf_entry_; }
     /// Lowercase hex SHA-256 of the loaded ELF ("" before load_elf).
     std::string elf_sha256_hex() const;

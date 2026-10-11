@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "common/counters.h"
+#include "common/le.h"
 #include "common/log.h"
 #include "common/memory.h"
 #include "common/savestate.h"
@@ -83,8 +84,6 @@ constexpr u64 kRetryDelay = 2048;
 /// that queued it returned.
 constexpr u64 kCbDelay = 2048;
 constexpr u64 kCbPoll = 2048;
-
-u32 le32(const u8* p) { return static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8) | (static_cast<u32>(p[2]) << 16) | (static_cast<u32>(p[3]) << 24); }
 
 /// The IOPRP module names that exist as HLE libraries (DECISIONS.md #41c:
 /// every IOPRP270 module stays HLE).

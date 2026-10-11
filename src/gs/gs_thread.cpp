@@ -173,13 +173,6 @@ GsThread::~GsThread() {
     cmd_wait_.notify();
     front_.join();
     for (std::thread& t : threads_) t.join();
-    if (std::getenv("PS2EMU_GS_DIAG")) {
-        std::fprintf(stderr,
-                     "gs_thread: workers %u cmds %" PRIu64 " states %" PRIu64 " jobs %" PRIu64 " empty %" PRIu64
-                     " serial %" PRIu64 " barriers %" PRIu64 " waits %" PRIu64 "\n",
-                     workers(), diag_.cmds, diag_.states, diag_.jobs, diag_.empty, diag_.serial, diag_.barriers,
-                     diag_.waits);
-    }
 }
 
 // --- emulation side -----------------------------------------------------------------------

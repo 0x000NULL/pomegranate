@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "common/le.h"
+
 namespace ps2 {
 
 namespace {
@@ -11,15 +13,6 @@ namespace {
 constexpr size_t kEhdrSize = 52;
 constexpr size_t kPhdrSize = 32;
 constexpr size_t kShdrSize = 40;
-
-u16 rd16(std::span<const u8> d, size_t off) {
-    return static_cast<u16>(static_cast<u16>(d[off]) | (static_cast<u16>(d[off + 1]) << 8));
-}
-
-u32 rd32(std::span<const u8> d, size_t off) {
-    return static_cast<u32>(d[off]) | (static_cast<u32>(d[off + 1]) << 8) | (static_cast<u32>(d[off + 2]) << 16) |
-           (static_cast<u32>(d[off + 3]) << 24);
-}
 
 }  // namespace
 
@@ -50,17 +43,17 @@ bool ElfFile::parse(std::span<const u8> data, std::string* err) {
     if (data[4] != 1) return fail("not ELFCLASS32");
     if (data[5] != 1) return fail("not ELFDATA2LSB (little-endian)");
 
-    const u16 e_type = rd16(data, 16);
-    const u16 e_machine = rd16(data, 18);
-    const u32 e_entry = rd32(data, 24);
-    const u32 e_phoff = rd32(data, 28);
-    const u32 e_shoff = rd32(data, 32);
-    const u32 e_flags = rd32(data, 36);
-    const u16 e_phentsize = rd16(data, 42);
-    const u16 e_phnum = rd16(data, 44);
-    const u16 e_shentsize = rd16(data, 46);
-    const u16 e_shnum = rd16(data, 48);
-    const u16 e_shstrndx = rd16(data, 50);
+    const u16 e_type = le16(data, 16);
+    const u16 e_machine = le16(data, 18);
+    const u32 e_entry = le32(data, 24);
+    const u32 e_phoff = le32(data, 28);
+    const u32 e_shoff = le32(data, 32);
+    const u32 e_flags = le32(data, 36);
+    const u16 e_phentsize = le16(data, 42);
+    const u16 e_phnum = le16(data, 44);
+    const u16 e_shentsize = le16(data, 46);
+    const u16 e_shnum = le16(data, 48);
+    const u16 e_shstrndx = le16(data, 50);
 
     if (e_machine != kEmMips) return fail("e_machine is not EM_MIPS");
     if (e_type != kEtExec && e_type != kEtIrxRelocatable && e_type != kEtIrxRelocatableAlt)
@@ -81,14 +74,14 @@ bool ElfFile::parse(std::span<const u8> data, std::string* err) {
         for (u16 i = 0; i < e_phnum; ++i) {
             const size_t base = static_cast<size_t>(e_phoff) + static_cast<size_t>(i) * e_phentsize;
             ElfSegment seg;
-            seg.type = rd32(data, base + 0);
-            seg.offset = rd32(data, base + 4);
-            seg.vaddr = rd32(data, base + 8);
-            seg.paddr = rd32(data, base + 12);
-            seg.filesz = rd32(data, base + 16);
-            seg.memsz = rd32(data, base + 20);
-            seg.flags = rd32(data, base + 24);
-            seg.align = rd32(data, base + 28);
+            seg.type = le32(data, base + 0);
+            seg.offset = le32(data, base + 4);
+            seg.vaddr = le32(data, base + 8);
+            seg.paddr = le32(data, base + 12);
+            seg.filesz = le32(data, base + 16);
+            seg.memsz = le32(data, base + 20);
+            seg.flags = le32(data, base + 24);
+            seg.align = le32(data, base + 28);
             segments_.push_back(seg);
         }
     }
@@ -108,16 +101,16 @@ bool ElfFile::parse(std::span<const u8> data, std::string* err) {
             for (u16 i = 0; i < e_shnum; ++i) {
                 const size_t base = static_cast<size_t>(e_shoff) + static_cast<size_t>(i) * e_shentsize;
                 RawShdr r;
-                r.name = rd32(data, base + 0);
-                r.type = rd32(data, base + 4);
-                r.flags = rd32(data, base + 8);
-                r.addr = rd32(data, base + 12);
-                r.offset = rd32(data, base + 16);
-                r.size = rd32(data, base + 20);
-                r.link = rd32(data, base + 24);
-                r.info = rd32(data, base + 28);
-                r.addralign = rd32(data, base + 32);
-                r.entsize = rd32(data, base + 36);
+                r.name = le32(data, base + 0);
+                r.type = le32(data, base + 4);
+                r.flags = le32(data, base + 8);
+                r.addr = le32(data, base + 12);
+                r.offset = le32(data, base + 16);
+                r.size = le32(data, base + 20);
+                r.link = le32(data, base + 24);
+                r.info = le32(data, base + 28);
+                r.addralign = le32(data, base + 32);
+                r.entsize = le32(data, base + 36);
                 raw.push_back(r);
             }
 
@@ -178,11 +171,11 @@ std::vector<ElfSymbol> ElfFile::read_symtab(const ElfSection& symtab, const ElfS
     for (size_t i = 0; i < n; ++i) {
         const size_t base = i * kSymSize;
         ElfSymbol sym;
-        const u32 name_off = rd32(data, base + 0);
-        sym.value = rd32(data, base + 4);
-        sym.size = rd32(data, base + 8);
+        const u32 name_off = le32(data, base + 0);
+        sym.value = le32(data, base + 4);
+        sym.size = le32(data, base + 8);
         sym.info = data[base + 12];
-        sym.shndx = rd16(data, base + 14);
+        sym.shndx = le16(data, base + 14);
         if (!strs.empty() && name_off < strs.size()) {
             size_t end = name_off;
             while (end < strs.size() && strs[end] != 0) ++end;
@@ -202,8 +195,8 @@ std::vector<ElfRel> ElfFile::read_rel(const ElfSection& sec) const {
     for (size_t i = 0; i < n; ++i) {
         const size_t base = i * kRelSize;
         ElfRel r;
-        r.offset = rd32(data, base + 0);
-        const u32 info = rd32(data, base + 4);
+        r.offset = le32(data, base + 0);
+        const u32 info = le32(data, base + 4);
         r.sym = info >> 8;
         r.type = static_cast<u8>(info & 0xFFu);
         out.push_back(r);

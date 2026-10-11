@@ -157,8 +157,6 @@ public:
     void alu(Alu op, Reg d, Reg s, bool w) { rr(static_cast<u8>(op * 8 + 1), s, d, w); }
     /// d = d op [m]
     void alu(Alu op, Reg d, const Mem& m, bool w) { rm(static_cast<u8>(op * 8 + 3), d, m, w); }
-    /// [m] = [m] op s
-    void alu_store(Alu op, const Mem& m, Reg s, bool w) { rm(static_cast<u8>(op * 8 + 1), s, m, w); }
     /// d = d op sign-extended imm32
     void alu_imm(Alu op, Reg d, s32 v, bool w) {
         if (v >= -128 && v <= 127) {

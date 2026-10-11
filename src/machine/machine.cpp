@@ -461,9 +461,6 @@ bool Machine::insert_card(unsigned slot, std::vector<u8> image, iop::CardStore* 
     return sio2_.card(slot).insert(std::move(image), store, err);
 }
 
-void Machine::eject_card(unsigned slot) {
-    if (slot <= 1) sio2_.card(slot).eject();
-}
 
 // --- ELF boot -------------------------------------------------------------------------
 

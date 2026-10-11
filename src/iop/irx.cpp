@@ -17,6 +17,7 @@
 #include <optional>
 
 #include "common/elf.h"
+#include "common/le.h"
 #include "common/memory.h"
 
 namespace ps2::iop {
@@ -27,22 +28,6 @@ namespace {
 // accepts both 0xFF80 and 0xFF81; this is just a local name for the second
 // one where it's convenient to spell out.
 constexpr u16 kEtIrxAlt = 0xFF81u;
-
-u16 rd16(std::span<const u8> d, size_t off) {
-    return static_cast<u16>(static_cast<u16>(d[off]) | (static_cast<u16>(d[off + 1]) << 8));
-}
-
-u32 rd32(std::span<const u8> d, size_t off) {
-    return static_cast<u32>(d[off]) | (static_cast<u32>(d[off + 1]) << 8) | (static_cast<u32>(d[off + 2]) << 16) |
-           (static_cast<u32>(d[off + 3]) << 24);
-}
-
-void wr32(std::span<u8> d, size_t off, u32 v) {
-    d[off + 0] = static_cast<u8>(v & 0xFFu);
-    d[off + 1] = static_cast<u8>((v >> 8) & 0xFFu);
-    d[off + 2] = static_cast<u8>((v >> 16) & 0xFFu);
-    d[off + 3] = static_cast<u8>((v >> 24) & 0xFFu);
-}
 
 /// NUL-trimmed name from at most 8 raw bytes (irx_import_table::name /
 /// irx_export_table::name / .iopmod's modname[] are all treated this way).
@@ -75,13 +60,13 @@ bool read_iopmod(std::span<const u8> file, const ElfSegment& seg, IopMod& out, s
         if (err) *err = "iopmod header (phdr[0]) truncated";
         return false;
     }
-    out.mod_id_raw = rd32(file, seg.offset + 0);
-    out.entry = rd32(file, seg.offset + 4);
-    out.gp = rd32(file, seg.offset + 8);
-    out.text_size = rd32(file, seg.offset + 12);
-    out.data_size = rd32(file, seg.offset + 16);
-    out.bss_size = rd32(file, seg.offset + 20);
-    out.version = rd16(file, seg.offset + 24);
+    out.mod_id_raw = le32(file, seg.offset + 0);
+    out.entry = le32(file, seg.offset + 4);
+    out.gp = le32(file, seg.offset + 8);
+    out.text_size = le32(file, seg.offset + 12);
+    out.data_size = le32(file, seg.offset + 16);
+    out.bss_size = le32(file, seg.offset + 20);
+    out.version = le16(file, seg.offset + 24);
 
     const size_t name_off = static_cast<size_t>(seg.offset) + kFixedSize;
     const size_t name_avail = name_off < file.size() ? std::min<size_t>(8, file.size() - name_off) : 0;
@@ -134,13 +119,13 @@ std::optional<IrxImport> try_parse_import(std::span<const u8> image, u32 addr_ba
     if (off + 20 > n) return std::nullopt;
     IrxImport imp;
     imp.addr = addr_base + static_cast<u32>(off);
-    imp.version = rd16(image, off + 8);
+    imp.version = le16(image, off + 8);
     imp.name = trimmed_name(image.subspan(off + 12, 8));
 
     size_t p = off + 20;
     while (p + 8 <= n) {
-        const u32 w0 = rd32(image, p);
-        const u32 w1 = rd32(image, p + 4);
+        const u32 w0 = le32(image, p);
+        const u32 w1 = le32(image, p + 4);
         if (w0 == 0 && w1 == 0) return imp;  // terminator: a complete, valid table
         IrxStub stub;
         stub.addr = addr_base + static_cast<u32>(p);
@@ -159,13 +144,13 @@ std::optional<IrxExport> try_parse_export(std::span<const u8> image, u32 addr_ba
     if (off + 20 > n) return std::nullopt;
     IrxExport exp;
     exp.addr = addr_base + static_cast<u32>(off);
-    exp.version = rd16(image, off + 8);
+    exp.version = le16(image, off + 8);
     exp.name = trimmed_name(image.subspan(off + 12, 8));
 
     size_t p = off + 20;
     u32 count = 0;
     while (p + 4 <= n) {
-        if (rd32(image, p) == 0) {
+        if (le32(image, p) == 0) {
             exp.count = static_cast<u16>(std::min<u32>(count, 0xFFFFu));
             return exp;
         }
@@ -183,7 +168,7 @@ std::optional<IrxExport> try_parse_export(std::span<const u8> image, u32 addr_ba
 void scan_tables(std::span<const u8> image, u32 addr_base, IrxModule& out) {
     const size_t n = image.size();
     for (size_t off = 0; off + 4 <= n; off += 4) {
-        const u32 word = rd32(image, off);
+        const u32 word = le32(image, off);
         if (word == kImportMagic) {
             if (auto imp = try_parse_import(image, addr_base, off)) out.imports.push_back(std::move(*imp));
         } else if (word == kExportMagic) {
@@ -249,7 +234,7 @@ bool apply_rel_section(std::span<u8> image, u32 base, const std::vector<ElfRel>&
                     if (err) *err = "R_MIPS_32 relocation offset out of range";
                     return false;
                 }
-                wr32(image, r.offset, rd32(image, r.offset) + base);
+                put_le32(image, r.offset, le32(image, r.offset) + base);
                 break;
             }
             case 4: {  // R_MIPS_26: j/jal target field += base (same 256 MB region)
@@ -257,10 +242,10 @@ bool apply_rel_section(std::span<u8> image, u32 base, const std::vector<ElfRel>&
                     if (err) *err = "R_MIPS_26 relocation offset out of range";
                     return false;
                 }
-                const u32 word = rd32(image, r.offset);
+                const u32 word = le32(image, r.offset);
                 const u32 pre_target = (r.offset & 0xF0000000u) | ((word & 0x03FFFFFFu) << 2);
                 const u32 new_target = base + pre_target;
-                wr32(image, r.offset, (word & 0xFC000000u) | ((new_target >> 2) & 0x03FFFFFFu));
+                put_le32(image, r.offset, (word & 0xFC000000u) | ((new_target >> 2) & 0x03FFFFFFu));
                 break;
             }
             case 5: {  // R_MIPS_HI16: carries from the immediately following LO16 relocation
@@ -277,11 +262,11 @@ bool apply_rel_section(std::span<u8> image, u32 base, const std::vector<ElfRel>&
                     if (err) *err = "R_MIPS_HI16's LO16 carry offset out of range";
                     return false;
                 }
-                const s32 lo_signed = static_cast<s16>(rd32(image, lo_off) & 0xFFFFu);
-                const u32 hi_field = rd32(image, r.offset) & 0xFFFFu;
+                const s32 lo_signed = static_cast<s16>(le32(image, lo_off) & 0xFFFFu);
+                const u32 hi_field = le32(image, r.offset) & 0xFFFFu;
                 const u32 addend = (hi_field << 16) + static_cast<u32>(lo_signed);
                 const u32 target = base + addend;
-                wr32(image, r.offset, (rd32(image, r.offset) & 0xFFFF0000u) | (hi16_of(target) & 0xFFFFu));
+                put_le32(image, r.offset, (le32(image, r.offset) & 0xFFFF0000u) | (hi16_of(target) & 0xFFFFu));
                 break;
             }
             case 6: {  // R_MIPS_LO16
@@ -289,9 +274,9 @@ bool apply_rel_section(std::span<u8> image, u32 base, const std::vector<ElfRel>&
                     if (err) *err = "R_MIPS_LO16 relocation offset out of range";
                     return false;
                 }
-                const u32 word = rd32(image, r.offset);
+                const u32 word = le32(image, r.offset);
                 const u32 lo16 = (base + word) & 0xFFFFu;  // upper 16 (opcode) bits vanish mod 2^16
-                wr32(image, r.offset, (word & 0xFFFF0000u) | lo16);
+                put_le32(image, r.offset, (word & 0xFFFF0000u) | lo16);
                 break;
             }
             case 250: {  // R_MIPSSCE_MHI16: one merged HI16 value patched across a linked chain
@@ -317,8 +302,8 @@ bool apply_rel_section(std::span<u8> image, u32 base, const std::vector<ElfRel>&
                         if (err) *err = "R_MIPSSCE_MHI16 chain too long (cycle in malformed input?)";
                         return false;
                     }
-                    const u16 link_field = static_cast<u16>(rd32(image, cur) & 0xFFFFu);
-                    wr32(image, cur, (rd32(image, cur) & 0xFFFF0000u) | hi16);
+                    const u16 link_field = static_cast<u16>(le32(image, cur) & 0xFFFFu);
+                    put_le32(image, cur, (le32(image, cur) & 0xFFFF0000u) | hi16);
                     const s64 elements = static_cast<s64>(static_cast<s16>(link_field)) * 4;
                     if (elements == 0) break;
                     const s64 next = static_cast<s64>(cur) + elements * 4;
@@ -435,7 +420,7 @@ void irx_link(const IrxModule& mod, std::span<u8> ram, const IrxResolver& resolv
         for (const IrxStub& stub : imp.stubs) {
             if (static_cast<u64>(stub.addr) + 4 > ram.size()) continue;  // defensive; addr is already in-range
             const u32 word = resolve(imp.name, imp.version, stub.ordinal, stub.addr);
-            if (word != 0) wr32(ram, stub.addr, word);
+            if (word != 0) put_le32(ram, stub.addr, word);
         }
     }
 }
@@ -448,9 +433,9 @@ std::vector<u32> find_embedded_irx(std::span<const u8> blob) {
     for (size_t off = 0; off + 52 <= blob.size(); off += 4) {
         const auto sub = blob.subspan(off);
         if (!irx_is_irx(sub)) continue;
-        const u32 e_phoff = rd32(sub, 28);
-        const u16 e_phentsize = rd16(sub, 42);
-        const u16 e_phnum = rd16(sub, 44);
+        const u32 e_phoff = le32(sub, 28);
+        const u16 e_phentsize = le16(sub, 42);
+        const u16 e_phnum = le16(sub, 44);
         if (e_phnum == 0 || e_phentsize < 32) continue;
         const u64 need = static_cast<u64>(e_phoff) + static_cast<u64>(e_phnum) * e_phentsize;
         if (need > sub.size()) continue;

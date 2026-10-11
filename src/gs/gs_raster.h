@@ -153,7 +153,6 @@ public:
     /// integers of the per-pixel path; default on). Tests and benchmarks
     /// switch it off to compare. Not thread safe against drawing.
     static void set_span_path(bool on);
-    static bool span_path();
 
     RasterStats stats;
 

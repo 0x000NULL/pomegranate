@@ -3,19 +3,14 @@
 #include <cstdint>
 #include <cstring>
 
+#include "common/le.h"
+
 namespace ps2::disc {
 
 namespace {
 
 void set_err(std::string* err, const std::string& msg) {
     if (err) *err = msg;
-}
-
-u16 read_le16(const u8* p) { return static_cast<u16>(p[0] | (static_cast<u16>(p[1]) << 8)); }
-
-u32 read_le32(const u8* p) {
-    return static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8) | (static_cast<u32>(p[2]) << 16) |
-           (static_cast<u32>(p[3]) << 24);
 }
 
 constexpr char kResetMagic[6] = {'R', 'E', 'S', 'E', 'T', '\0'};
@@ -63,8 +58,8 @@ bool parse_romdir(std::span<const u8> image, std::vector<RomDirEntry>& out, std:
 
         RomDirEntry entry;
         entry.name.assign(name_buf, name_len);
-        entry.extinfo_size = read_le16(e + 10);
-        entry.size = read_le32(e + 12);
+        entry.extinfo_size = le16(e + 10);
+        entry.size = le32(e + 12);
         entry.offset = cumulative_offset;
         out.push_back(std::move(entry));
 

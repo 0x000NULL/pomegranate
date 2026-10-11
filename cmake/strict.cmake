@@ -7,7 +7,6 @@
 function(ps2emu_strict tgt)
   target_compile_options(${tgt} PRIVATE
     -Wall -Wextra -Werror -Wshadow -Wundef -Wcast-align
-    -Wno-unused-function
     -ffp-contract=off -frounding-math -fno-fast-math
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
     $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>

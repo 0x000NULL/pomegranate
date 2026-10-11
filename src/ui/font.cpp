@@ -145,7 +145,6 @@ static float glyph_top(const TextStyle& s, u32 cp) {
 }
 
 float cap_height(const TextStyle& s) { return glyph_top(s, 'H'); }
-float x_height(const TextStyle& s) { return glyph_top(s, 'x'); }
 
 float draw_text(Canvas& c, const TextStyle& s, float x, float baseline, Color col, std::string_view text) {
     FontSet& fs = fonts();

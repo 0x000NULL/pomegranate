@@ -42,8 +42,6 @@ float text_ascent(const TextStyle& s);
 float text_descent(const TextStyle& s);
 /// Height of a capital H above the baseline, for centring UPPERCASE text.
 float cap_height(const TextStyle& s);
-/// Height of a lowercase x above the baseline.
-float x_height(const TextStyle& s);
 
 /// Draws with the pen starting at `x` on the baseline `baseline` (rounded to
 /// a whole pixel so stems stay sharp). Returns the advance.

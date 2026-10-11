@@ -134,30 +134,6 @@ bool Config::get_bool(std::string_view section, std::string_view key, bool def) 
     return def;
 }
 
-std::vector<std::string> Config::get_list(std::string_view section, std::string_view key) const {
-    std::vector<std::string> out;
-    const Line* l = find(section, key);
-    if (!l) return out;
-    std::string_view v = trim(l->value);
-    if (v.size() < 2 || v.front() != '[' || v.back() != ']') return out;
-    v = v.substr(1, v.size() - 2);
-    size_t i = 0;
-    while (i < v.size()) {
-        while (i < v.size() && (v[i] == ' ' || v[i] == ',')) ++i;
-        if (i >= v.size()) break;
-        size_t j = i;
-        if (v[i] == '"') {
-            ++j;
-            while (j < v.size() && v[j] != '"') j += v[j] == '\\' ? 2 : 1;
-            ++j;
-        } else {
-            while (j < v.size() && v[j] != ',') ++j;
-        }
-        out.push_back(toml_unquote(v.substr(i, std::min(j, v.size()) - i)));
-        i = j;
-    }
-    return out;
-}
 
 void Config::put(std::string_view section, std::string_view key, std::string value) {
     if (Line* l = find(section, key)) {
@@ -188,11 +164,6 @@ void Config::set(std::string_view section, std::string_view key, std::string_vie
 void Config::set_int(std::string_view section, std::string_view key, s64 v) { put(section, key, std::to_string(v)); }
 void Config::set_bool(std::string_view section, std::string_view key, bool v) {
     put(section, key, v ? "true" : "false");
-}
-void Config::set_list(std::string_view section, std::string_view key, const std::vector<std::string>& v) {
-    std::string s = "[";
-    for (size_t i = 0; i < v.size(); ++i) s += (i ? ", " : "") + toml_quote(v[i]);
-    put(section, key, s + "]");
 }
 void Config::erase(std::string_view section, std::string_view key) {
     for (size_t i = 0; i < lines_.size(); ++i)

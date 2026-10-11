@@ -23,13 +23,11 @@ public:
     std::string get(std::string_view section, std::string_view key, std::string_view def = {}) const;
     s64 get_int(std::string_view section, std::string_view key, s64 def) const;
     bool get_bool(std::string_view section, std::string_view key, bool def) const;
-    std::vector<std::string> get_list(std::string_view section, std::string_view key) const;
     bool has(std::string_view section, std::string_view key) const;
 
     void set(std::string_view section, std::string_view key, std::string_view value);
     void set_int(std::string_view section, std::string_view key, s64 v);
     void set_bool(std::string_view section, std::string_view key, bool v);
-    void set_list(std::string_view section, std::string_view key, const std::vector<std::string>& v);
     void erase(std::string_view section, std::string_view key);
 
 private:

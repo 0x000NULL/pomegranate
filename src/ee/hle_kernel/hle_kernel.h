@@ -304,7 +304,6 @@ public:
     u32 stack_top() const { return stack_top_; }
     u32 root_func() const { return root_func_; }
     u32 thread_args() const { return thread_args_; }
-    u32 osd_config() const { return osd_config_; }
     bool hle_active() const { return hle_active_; }
     u32 current_thread() const { return current_; }
     bool dispatch_pending() const { return dispatch_pending_; }
@@ -337,9 +336,7 @@ public:
     u32 threads_created() const { return threads_created_; }
 
     // --- sif (hle_sif.cpp) ---
-    u32 sif_sysreg_subaddr() const { return sif_sysreg_subaddr_; }
     u32 sif_sysreg_mainaddr() const { return sif_sysreg_mainaddr_; }
-    u32 sif_sysreg_rpcinit() const { return sif_sysreg_rpcinit_; }
 
     // --- lane P ---
     u32 gs_crt_interlace() const { return gs_crt_interlace_; }

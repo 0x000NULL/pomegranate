@@ -62,6 +62,7 @@
 #include "gs/gs_crtc.h"
 #include "iop/memcard.h"
 #include "gs_opt.h"
+#include "gs_output.h"
 #include "machine/machine.h"
 
 using namespace ps2;
@@ -175,15 +176,7 @@ struct Sink {
             }
         if (s->dump_dir.empty() || s->dump_failed) return;
         if (!is_cp && (s->dump_every == 0 || at % s->dump_every != 0)) return;
-        std::vector<u8> png;
-        if (!gs::encode_png(f, png)) return;
-        char name[32];
-        std::snprintf(name, sizeof name, "/frame_%05llu.png", static_cast<unsigned long long>(at));
-        if (!cli::write_whole_file(s->dump_dir + name, png.data(), png.size())) {
-            std::fprintf(stderr, "ps2emu regress: cannot write %s%s (frame dumping stopped)\n", s->dump_dir.c_str(),
-                         name);
-            s->dump_failed = true;
-        }
+        if (!cli::write_frame_png(s->dump_dir, f, at, "ps2emu regress")) s->dump_failed = true;
     }
 };
 

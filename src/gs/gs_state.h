@@ -55,7 +55,6 @@ constexpr unsigned bpp(u32 p) {
         default: return 0;
     }
 }
-constexpr bool is_z(u32 p) { return (p & 0x30u) == 0x30u; }
 }  // namespace psm
 
 /// Primitive types (PRIM bits 2..0).
@@ -116,7 +115,6 @@ constexpr u32 clamp_maxv(u64 v) { return bits(v, 34, 10); }
 // TEX1: 0 LCM, 4..2 MXL, 5 MMAG (0 nearest, 1 linear), 8..6 MMIN (0..5),
 // 9 MTBA, 20..19 L, 43..32 K (signed 7.4).
 constexpr u32 tex1_lcm(u64 v) { return bits(v, 0, 1); }
-constexpr u32 tex1_mxl(u64 v) { return bits(v, 2, 3); }
 constexpr u32 tex1_mmag(u64 v) { return bits(v, 5, 1); }
 constexpr u32 tex1_mmin(u64 v) { return bits(v, 6, 3); }
 // XYOFFSET: 15..0 OFX, 47..32 OFY (12.4).

@@ -22,6 +22,12 @@ import sys
 import time
 
 
+def safe_dir(image):
+    """The run directory of an image: its stem, with anything odd as '_'."""
+    stem = os.path.splitext(os.path.basename(image))[0].strip()
+    return re.sub(r'[^A-Za-z0-9._-]+', '_', stem).strip('_')
+
+
 def parse_summary(path):
     d = {}
     counters = []
@@ -40,8 +46,7 @@ def parse_summary(path):
 
 
 def run_one(args, image):
-    stem = os.path.splitext(os.path.basename(image))[0].strip()
-    safe = re.sub(r'[^A-Za-z0-9._-]+', '_', stem).strip('_')
+    safe = safe_dir(image)
     out = os.path.join(args.out, safe)
     os.makedirs(os.path.join(out, 'frames'), exist_ok=True)
     summary = os.path.join(out, 'latest.txt')

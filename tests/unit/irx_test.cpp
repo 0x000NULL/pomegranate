@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/elf.h"
+#include "common/le.h"
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
 #include "disc/romdir.h"
@@ -31,15 +32,6 @@ using ps2::test::put_sym;
 using ps2::test::words_to_bytes;
 
 namespace {
-
-u16 rd16(std::span<const u8> d, size_t off) {
-    return static_cast<u16>(static_cast<u16>(d[off]) | (static_cast<u16>(d[off + 1]) << 8));
-}
-
-u32 rd32(std::span<const u8> d, size_t off) {
-    return static_cast<u32>(d[off]) | (static_cast<u32>(d[off + 1]) << 8) | (static_cast<u32>(d[off + 2]) << 16) |
-           (static_cast<u32>(d[off + 3]) << 24);
-}
 
 struct LinkCheck {
     unsigned unresolved = 0;
@@ -154,7 +146,7 @@ TEST_CASE("IRX: R_MIPS_32 relocation adds the load base") {
     IrxModule mod;
     std::string err;
     REQUIRE_MESSAGE(iop::irx_load(file, base, ram, mod, &err), err);
-    CHECK(rd32(ram, base + 0) == base + 0x10u);
+    CHECK(le32(ram, base + 0) == base + 0x10u);
 }
 
 TEST_CASE("IRX: R_MIPS_26 relocation shifts a j/jal target by the load base") {
@@ -175,7 +167,7 @@ TEST_CASE("IRX: R_MIPS_26 relocation shifts a j/jal target by the load base") {
     std::string err;
     REQUIRE_MESSAGE(iop::irx_load(file, base, ram, mod, &err), err);
     // new target = base + 0x40 = 0x00100040; encoded as 0x08000000 | (target >> 2).
-    CHECK(rd32(ram, base + 0) == 0x08040010u);
+    CHECK(le32(ram, base + 0) == 0x08040010u);
 }
 
 TEST_CASE("IRX: R_MIPS_HI16/LO16 pair reconstructs a positive (non-carry) address") {
@@ -198,8 +190,8 @@ TEST_CASE("IRX: R_MIPS_HI16/LO16 pair reconstructs a positive (non-carry) addres
     REQUIRE_MESSAGE(iop::irx_load(file, base, ram, mod, &err), err);
 
     const u32 target = base + 0x00050004u;
-    const u16 hi = static_cast<u16>(rd32(ram, base + 0) & 0xFFFFu);
-    const u16 lo = static_cast<u16>(rd32(ram, base + 4) & 0xFFFFu);
+    const u16 hi = static_cast<u16>(le32(ram, base + 0) & 0xFFFFu);
+    const u16 lo = static_cast<u16>(le32(ram, base + 4) & 0xFFFFu);
     CHECK(hi == 0x0015u);
     CHECK(lo == 0x0004u);
     // Round-trip: (hi << 16) + sign_extend16(lo) must reconstruct the target exactly.
@@ -227,8 +219,8 @@ TEST_CASE("IRX: R_MIPS_HI16/LO16 pair carries when the LO16 half is negative") {
     REQUIRE_MESSAGE(iop::irx_load(file, base, ram, mod, &err), err);
 
     const u32 target = base + 0x00018000u;  // == 0x00118000
-    const u16 hi = static_cast<u16>(rd32(ram, base + 0) & 0xFFFFu);
-    const u16 lo = static_cast<u16>(rd32(ram, base + 4) & 0xFFFFu);
+    const u16 hi = static_cast<u16>(le32(ram, base + 0) & 0xFFFFu);
+    const u16 lo = static_cast<u16>(le32(ram, base + 4) & 0xFFFFu);
     CHECK(hi == 0x0012u);  // 0x11 + 1 (carry)
     CHECK(lo == 0x8000u);
     CHECK(static_cast<u32>((static_cast<u32>(hi) << 16) + static_cast<u32>(static_cast<s16>(lo))) == target);
@@ -263,9 +255,9 @@ TEST_CASE("IRX: R_MIPSSCE_MHI16 patches a whole chain of lui sites with one merg
     const u32 target = base + 0x00002004u;  // 0x00102004
     const u16 expect_hi = static_cast<u16>((target >> 16) + ((target >> 15) & 1u));
     CHECK(expect_hi == 0x0010u);
-    CHECK((rd32(ram, base + 0) & 0xFFFFu) == expect_hi);
-    CHECK((rd32(ram, base + 16) & 0xFFFFu) == expect_hi);
-    CHECK((rd32(ram, base + 32) & 0xFFFFu) == expect_hi);
+    CHECK((le32(ram, base + 0) & 0xFFFFu) == expect_hi);
+    CHECK((le32(ram, base + 16) & 0xFFFFu) == expect_hi);
+    CHECK((le32(ram, base + 32) & 0xFFFFu) == expect_hi);
 }
 
 // ===========================================================================
@@ -327,12 +319,12 @@ TEST_CASE("IRX: phdr[1] file range beyond the file fails cleanly") {
     // Patch phdr[1]'s p_filesz (32 (ehdr) + 32 (phdr0) + 16, at +16 within
     // phdr[1]) to claim far more file-backed bytes than the file has.
     const size_t phdr1_off = 52 + 32;  // ehdr size + one phdr
-    REQUIRE(rd32(file, phdr1_off + 16) == 4u);  // sanity: that is indeed p_filesz
+    REQUIRE(le32(file, phdr1_off + 16) == 4u);  // sanity: that is indeed p_filesz
     file[phdr1_off + 16 + 0] = 0xFF;
     file[phdr1_off + 16 + 1] = 0xFF;
     file[phdr1_off + 16 + 2] = 0x00;
     file[phdr1_off + 16 + 3] = 0x00;
-    REQUIRE(rd32(file, phdr1_off + 16) == 0xFFFFu);
+    REQUIRE(le32(file, phdr1_off + 16) == 0xFFFFu);
 
     IrxModule mod;
     std::string err;
@@ -405,7 +397,7 @@ TEST_CASE("IRX: overlapping relocation sections apply cleanly without out-of-ran
     // Both sections are SHT_REL, so loadcore.c's own semantics apply R_MIPS_32
     // twice; that's a well-defined (if redundant) outcome, not a crash.
     REQUIRE_MESSAGE(iop::irx_load(file, base, ram, mod, &err), err);
-    CHECK(rd32(ram, base + 0) == 0x10u + 2 * base);
+    CHECK(le32(ram, base + 0) == 0x10u + 2 * base);
 }
 
 // ===========================================================================
@@ -431,7 +423,7 @@ TEST_CASE("IRX: Disgaea MODIRX.PAK's 7 modules link in PAK order with 0 unresolv
     REQUIRE(iso.read_file(*pak_entry, pak));
     REQUIRE(pak.size() >= 4);
 
-    const u32 count = rd32(pak, 0);
+    const u32 count = le32(pak, 0);
     REQUIRE(count == 8);
     REQUIRE(static_cast<u64>(4) + static_cast<u64>(count) * 8 <= pak.size());
 
@@ -440,8 +432,8 @@ TEST_CASE("IRX: Disgaea MODIRX.PAK's 7 modules link in PAK order with 0 unresolv
     };
     std::vector<PakSlot> slots(count);
     for (u32 i = 0; i < count; ++i) {
-        slots[i].offset = rd32(pak, 4 + i * 8 + 0);
-        slots[i].size = rd32(pak, 4 + i * 8 + 4);
+        slots[i].offset = le32(pak, 4 + i * 8 + 0);
+        slots[i].size = le32(pak, 4 + i * 8 + 4);
     }
 
     static const char* const kNames[7] = {"sio2man", "mcman", "mcserv", "padman", "libsd", "usbd", "NIS"};

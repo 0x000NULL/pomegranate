@@ -159,15 +159,6 @@ public:
         }
     }
 
-    /// Resets `[vbase, vbase+size)` to unmapped (does not reclaim MMIO
-    /// range storage; reset_maps() is the way to fully rebuild a table).
-    void unmap(u32 vbase, u32 size) {
-        const u32 pages = (size + 0xFFFu) >> kPageBits;
-        for (u32 i = 0; i < pages; ++i) {
-            const u32 va = vbase + (i << kPageBits);
-            table_[page_index(va)] = PageEntry{};
-        }
-    }
 
     /// Drops every mapping. Host memories are never touched or freed here -
     /// call install_fixed_map() again to rebuild.
@@ -223,12 +214,6 @@ public:
         write128_slow(vaddr, v, e);
     }
 
-    /// Instruction fetch through the same table. Unmapped -> 0 and a
-    /// Cat::unmapped bump, exactly like a data read; there is no separate
-    /// exec-permission trap (the core, not the bus, is where "this address
-    /// should never be fetched from" would be diagnosed - see
-    /// PS2EMU_PROMPT.md 4.3, "no trap ever" at the bus layer).
-    u32 fetch32(u32 pc) { return read<u32>(pc); }
 
     /// A host pointer to `bytes` contiguous guest bytes at `vaddr`, or an
     /// empty span if any byte in the range is not host-backed, or if the

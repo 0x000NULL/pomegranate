@@ -1761,7 +1761,6 @@ void Rasterizer::draw_rows(const Prim& p, const detail::State& st, s64 ofx, s64 
 }
 
 void Rasterizer::set_span_path(bool on) { g_span_path.store(on, std::memory_order_relaxed); }
-bool Rasterizer::span_path() { return g_span_path.load(std::memory_order_relaxed); }
 
 bool Rasterizer::sprite_setup(const Prim& p, const State& st, s64 ofx, s64 ofy, SpriteSetup& o) {
     if (p.type != prim_type::SPRITE || p.nverts < 2) return false;

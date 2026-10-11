@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstring>
 
+#include "common/le.h"
+
 namespace ps2::disc {
 
 namespace {
@@ -12,13 +14,8 @@ void set_err(std::string* err, const std::string& msg) {
     if (err) *err = msg;
 }
 
-u16 read_le16(const u8* p) { return static_cast<u16>(p[0] | (static_cast<u16>(p[1]) << 8)); }
 u16 read_be16(const u8* p) { return static_cast<u16>((static_cast<u16>(p[0]) << 8) | p[1]); }
 
-u32 read_le32(const u8* p) {
-    return static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8) | (static_cast<u32>(p[2]) << 16) |
-           (static_cast<u32>(p[3]) << 24);
-}
 u32 read_be32(const u8* p) {
     return (static_cast<u32>(p[0]) << 24) | (static_cast<u32>(p[1]) << 16) | (static_cast<u32>(p[2]) << 8) |
            static_cast<u32>(p[3]);
@@ -104,22 +101,22 @@ bool Iso9660::open(BlockDevice& dev, std::string* err) {
         set_err(err, "iso9660: missing CD001 standard identifier");
         return false;
     }
-    const u16 block_size = read_le16(pvd + 128);
+    const u16 block_size = le16(pvd + 128);
     if (block_size != 2048) {
         set_err(err, "iso9660: unsupported logical block size (must be 2048)");
         return false;
     }
 
-    volume_sectors_ = read_le32(pvd + 80);
+    volume_sectors_ = le32(pvd + 80);
     volume_id_ = trim_trailing(std::string(reinterpret_cast<const char*>(pvd + 40), 32));
     // ECMA-119 8.4.14-8.4.17: path table size, type-L and type-M locations.
-    pt_size_ = read_le32(pvd + 132);
-    pt_l_lba_ = read_le32(pvd + 140);
+    pt_size_ = le32(pvd + 132);
+    pt_l_lba_ = le32(pvd + 140);
     pt_m_lba_ = read_be32(pvd + 148);
 
     const u8* root = pvd + 156;
-    root_lba_ = read_le32(root + 2);
-    const u32 root_size = read_le32(root + 10);
+    root_lba_ = le32(root + 2);
+    const u32 root_size = le32(root + 10);
 
     std::vector<u32> visited;
     if (!walk_directory(root_lba_, root_size, "", 0, visited, err)) return false;
@@ -155,8 +152,8 @@ bool Iso9660::walk_directory(u32 lba, u32 size_bytes, const std::string& parent_
 
             const u8* rec = buf + pos;
             pos += rec_len;
-            const u32 child_lba = read_le32(rec + 2) + rec[1];  // + extended attribute record (9.1.2)
-            const u32 child_size = read_le32(rec + 10);
+            const u32 child_lba = le32(rec + 2) + rec[1];  // + extended attribute record (9.1.2)
+            const u32 child_size = le32(rec + 10);
             const u8 flags = rec[25];  // 9.1.6: 0x02 directory, 0x04 associated, 0x80 multi-extent
             const u8 name_len = rec[32];
             const bool is_dir = (flags & 0x02) != 0;
@@ -219,8 +216,8 @@ bool Iso9660::read_path_table(u32 lba, bool big_endian, std::vector<DirEntry>& o
             set_err(err, "iso9660: malformed path table record");
             return false;
         }
-        const u32 extent = (big_endian ? read_be32(&pt[p + 2]) : read_le32(&pt[p + 2])) + pt[p + 1];
-        const u16 parent = big_endian ? read_be16(&pt[p + 6]) : read_le16(&pt[p + 6]);
+        const u32 extent = (big_endian ? read_be32(&pt[p + 2]) : le32(&pt[p + 2])) + pt[p + 1];
+        const u16 parent = big_endian ? read_be16(&pt[p + 6]) : le16(&pt[p + 6]);
         const std::string_view id(reinterpret_cast<const char*>(&pt[p + 8]), len);
         p += 8u + len + (len & 1u);
         if (paths.empty()) {  // the root: identifier 0x00, parent 1

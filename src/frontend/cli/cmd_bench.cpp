@@ -73,14 +73,6 @@ int usage() {
     return 2;
 }
 
-bool parse_s64(const char* s, s64& out) {
-    char* end = nullptr;
-    const long long v = std::strtoll(s, &end, 0);
-    if (!end || *end != '\0' || end == s || v < 0) return false;
-    out = static_cast<s64>(v);
-    return true;
-}
-
 int fail(const char* what, const std::string& detail) {
     std::fprintf(stderr, "ps2emu bench: %s%s%s\n", what, detail.empty() ? "" : ": ", detail.c_str());
     return 7;
@@ -197,9 +189,9 @@ int cmd_bench(int argc, char** argv) {
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--frames" && i + 1 < argc) {
-            if (!parse_s64(argv[++i], frames) || frames == 0) return usage();
+            if (!cli::parse_s64(argv[++i], frames) || frames == 0) return usage();
         } else if (a == "--warmup" && i + 1 < argc) {
-            if (!parse_s64(argv[++i], warmup)) return usage();
+            if (!cli::parse_s64(argv[++i], warmup)) return usage();
         } else if (a == "--input" && i + 1 < argc) {
             input_path = argv[++i];
         } else if (a == "--load-state" && i + 1 < argc) {
@@ -226,7 +218,7 @@ int cmd_bench(int argc, char** argv) {
             pc_sample = argv[++i];
         } else if (a == "--gs-threads" && i + 1 < argc) {
             s64 n = 0;
-            if (!parse_s64(argv[++i], n) || n > 64) return usage();
+            if (!cli::parse_s64(argv[++i], n) || n > 64) return usage();
             gs_threads = static_cast<unsigned>(n);
         } else if (const int g = cli::gs_flag(argc, argv, i, true, gs_kind); g != 0) {
             // M12: soft (default), gpu, or null (gs_null.h: no GS cost at all).

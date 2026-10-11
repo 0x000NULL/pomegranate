@@ -27,6 +27,8 @@ import re
 import subprocess
 import sys
 
+from sweep import parse_summary, safe_dir
+
 DEFAULT_PRIORITY = {
     'SLUS-20666': 'A',   # Disgaea
     'SLUS-21005': 'P1',  # Kingdom Hearts II
@@ -109,17 +111,10 @@ def last_commit(regress, rom_id):
 
 
 def sweep_result(sweep, rom):
-    stem = os.path.splitext(rom['image'])[0].strip()
-    safe = re.sub(r'[^A-Za-z0-9._-]+', '_', stem).strip('_')
-    path = os.path.join(sweep, safe, 'latest.txt')
+    path = os.path.join(sweep, safe_dir(rom['image']), 'latest.txt')
     if not os.path.exists(path):
         return ''
-    d = {}
-    with open(path, encoding='utf-8', errors='replace') as f:
-        for line in f:
-            m = re.match(r'^([a-z0-9_]+): ?(.*)$', line.rstrip('\n'))
-            if m:
-                d.setdefault(m.group(1), m.group(2))
+    d, _ = parse_summary(path)
     stop, frames = d.get('stop', '?'), d.get('frames', '?')
     first = d.get('first_nonblack_frame', '-1')
     pic = f'picture@{first}' if first not in ('-1', '') else 'black'

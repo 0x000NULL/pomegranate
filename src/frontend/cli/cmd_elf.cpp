@@ -76,14 +76,6 @@ int usage() {
     return kUsage;
 }
 
-bool parse_s64(const char* s, s64& out) {
-    char* end = nullptr;
-    long long v = std::strtoll(s, &end, 0);
-    if (!end || *end != '\0' || end == s || v < 0) return false;
-    out = static_cast<s64>(v);
-    return true;
-}
-
 /// Prints the first differing line of two texts as `-expected` / `+actual`.
 void print_first_diff(const std::string& expected, const std::string& actual) {
     size_t ep = 0, ap = 0;
@@ -113,9 +105,9 @@ int cmd_elf(int argc, char** argv) {
     for (int i = 0; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--frames" && i + 1 < argc) {
-            if (!parse_s64(argv[++i], opt.frames)) return usage();
+            if (!cli::parse_s64(argv[++i], opt.frames)) return usage();
         } else if (a == "--cycles" && i + 1 < argc) {
-            if (!parse_s64(argv[++i], opt.cycles)) return usage();
+            if (!cli::parse_s64(argv[++i], opt.cycles)) return usage();
         } else if (a == "--trace" && i + 1 < argc) {
             opt.trace = argv[++i];
         } else if (a == "--save-state" && i + 1 < argc) {
@@ -139,7 +131,7 @@ int cmd_elf(int argc, char** argv) {
         } else if (a == "--dump-frames" && i + 1 < argc) {
             opt.dump_frames = argv[++i];
         } else if (a == "--dump-every" && i + 1 < argc) {
-            if (!parse_s64(argv[++i], opt.dump_every) || opt.dump_every == 0) return usage();
+            if (!cli::parse_s64(argv[++i], opt.dump_every) || opt.dump_every == 0) return usage();
         } else if (!a.empty() && a[0] == '-') {
             return usage();
         } else if (opt.elf.empty()) {

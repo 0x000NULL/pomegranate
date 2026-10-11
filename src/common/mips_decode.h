@@ -64,10 +64,6 @@ constexpr u32 target(u32 w) {
 constexpr bool is_syscall(u32 w) {
     return (w & 0xFC00003Fu) == 0x0000000Cu;
 }
-/// SPECIAL opcode, funct BREAK (0x0D); the 20-bit code field is ignored.
-constexpr bool is_break(u32 w) {
-    return (w & 0xFC00003Fu) == 0x0000000Du;
-}
 /// The 20-bit BREAK/SYSCALL code field, bits 25..6.
 constexpr u32 break_code(u32 w) {
     return (w >> 6) & 0xFFFFFu;
@@ -80,13 +76,6 @@ constexpr bool is_addiu(u32 w, u32 rt_, u32 rs_) {
 /// `ori rt_, rs_, imm` with specific register operands.
 constexpr bool is_ori(u32 w, u32 rt_, u32 rs_) {
     return op(w) == 0x0Du && rt(w) == rt_ && rs(w) == rs_;
-}
-/// `jr $ra`, the standard leaf-function return.
-constexpr bool is_jr_ra(u32 w) {
-    return w == 0x03E00008u;
-}
-constexpr bool is_nop(u32 w) {
-    return w == 0u;
 }
 
 // --- Encoders (hand-assembled test fixtures / HLE trampolines) ------------
@@ -119,31 +108,11 @@ constexpr u32 enc_break(u32 code) {
 constexpr u32 enc_nop() {
     return 0u;
 }
-constexpr u32 enc_jr(u32 rs_) {
-    return enc_r_type(0u, rs_, 0u, 0u, 0u, 0x08u);
-}
 constexpr u32 enc_j(u32 target_addr) {
     return enc_j_type(0x02u, target_addr);
 }
 constexpr u32 enc_jal(u32 target_addr) {
     return enc_j_type(0x03u, target_addr);
-}
-constexpr u32 enc_lui(u32 rt_, s32 imm_) {
-    return enc_i_type(0x0Fu, 0u, rt_, imm_);
-}
-constexpr u32 enc_sw(u32 rt_, u32 base, s32 off) {
-    return enc_i_type(0x2Bu, base, rt_, off);
-}
-constexpr u32 enc_sb(u32 rt_, u32 base, s32 off) {
-    return enc_i_type(0x28u, base, rt_, off);
-}
-constexpr u32 enc_lw(u32 rt_, u32 base, s32 off) {
-    return enc_i_type(0x23u, base, rt_, off);
-}
-/// `beq rs_, rt_, off_words`: `off_words` is the branch displacement in
-/// instructions (not bytes), matching the hardware's PC+4+(imm<<2) rule.
-constexpr u32 enc_beq(u32 rs_, u32 rt_, s32 off_words) {
-    return enc_i_type(0x04u, rs_, rt_, off_words);
 }
 
 }  // namespace ps2::mips

@@ -117,14 +117,6 @@ int usage() {
     return kUsage;
 }
 
-bool parse_s64(const char* s, s64& out) {
-    char* end = nullptr;
-    long long v = std::strtoll(s, &end, 0);
-    if (!end || *end != '\0' || end == s || v < 0) return false;
-    out = static_cast<s64>(v);
-    return true;
-}
-
 int host_error(const char* what, const std::string& detail) {
     std::fprintf(stderr, "ps2emu run: %s%s%s\n", what, detail.empty() ? "" : ": ", detail.c_str());
     return kHostError;
@@ -156,9 +148,9 @@ int cmd_run(int argc, char** argv) {
     for (int i = 0; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--frames" && i + 1 < argc) {
-            if (!parse_s64(argv[++i], opt.frames)) return usage();
+            if (!cli::parse_s64(argv[++i], opt.frames)) return usage();
         } else if (a == "--cycles" && i + 1 < argc) {
-            if (!parse_s64(argv[++i], opt.cycles)) return usage();
+            if (!cli::parse_s64(argv[++i], opt.cycles)) return usage();
         } else if (a == "--trace" && i + 1 < argc) {
             opt.trace = argv[++i];
         } else if (a == "--save-state" && i + 1 < argc) {
@@ -176,7 +168,7 @@ int cmd_run(int argc, char** argv) {
         } else if (a == "--dump-frames" && i + 1 < argc) {
             opt.dump_frames = argv[++i];
         } else if (a == "--dump-every" && i + 1 < argc) {
-            if (!parse_s64(argv[++i], opt.dump_every) || opt.dump_every == 0) return usage();
+            if (!cli::parse_s64(argv[++i], opt.dump_every) || opt.dump_every == 0) return usage();
         } else if (a == "--boot-elf" && i + 1 < argc) {
             opt.boot_elf = argv[++i];
         } else if (a == "--wav" && i + 1 < argc) {
@@ -189,7 +181,7 @@ int cmd_run(int argc, char** argv) {
             opt.vu_jit = false;
         } else if (a == "--gs-threads" && i + 1 < argc) {
             s64 n = 0;
-            if (!parse_s64(argv[++i], n) || n > 64) return usage();
+            if (!cli::parse_s64(argv[++i], n) || n > 64) return usage();
             opt.gs_threads = static_cast<unsigned>(n);
         } else if (const int g = cli::gs_flag(argc, argv, i, false, opt.gs); g != 0) {
             if (g < 0) return usage();

@@ -43,7 +43,6 @@ struct Rect {
     float cx() const { return x + w * 0.5f; }
     float cy() const { return y + h * 0.5f; }
     Rect inset(float d) const { return {x + d, y + d, w - 2 * d, h - 2 * d}; }
-    bool contains(Pt p) const { return p.x >= x && p.x < x + w && p.y >= y && p.y < y + h; }
 };
 
 /// A path flattened to polygons as it is built. Curves are subdivided to

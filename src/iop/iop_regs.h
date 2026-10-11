@@ -288,7 +288,6 @@ inline constexpr u32 START = 1u << 24;
 inline constexpr u32 FORCE = 1u << 28;
 inline constexpr u32 PAUSE = 1u << 29;
 }  // namespace chcr
-constexpr bool chcr_start(u32 v) { return (v & chcr::START) != 0; }
 constexpr u32 chcr_mode(u32 v) { return (v & chcr::MODE_MASK) >> chcr::MODE_SHIFT; }
 
 /// Chain-mode tag (2 words, read from TADR; TADR advances by 8 or 16 bytes).
@@ -321,7 +320,6 @@ inline constexpr u32 DPCR_RESET_PSX = 0x07654321;
 /// Nibble shift of channel ch in DPCR (ch 0..6) or DPCR2 (ch 7..12).
 constexpr unsigned dpcr_shift(unsigned ch) { return 4u * (ch < 7 ? ch : ch - 7); }
 constexpr u32 dpcr_enable_bit(unsigned ch) { return 8u << dpcr_shift(ch); }
-constexpr u32 dpcr_priority_mask(unsigned ch) { return 7u << dpcr_shift(ch); }
 constexpr bool uses_dpcr2(unsigned ch) { return ch >= 7; }
 
 /// DICR (channels 0..6).
@@ -394,7 +392,6 @@ inline constexpr u32 MODE = 0x4;
 inline constexpr u32 TARGET = 0x8;
 inline constexpr unsigned NUM_TIMERS = 6;
 constexpr u32 base(unsigned n) { return n < 3 ? BASE_16BIT + n * STRIDE : BASE_32BIT + (n - 3) * STRIDE; }
-constexpr bool is_32bit(unsigned n) { return n >= 3; }
 
 inline constexpr u32 T0_COUNT = 0x1F801100;
 inline constexpr u32 T0_MODE = 0x1F801104;
