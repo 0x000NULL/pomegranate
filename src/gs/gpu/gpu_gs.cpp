@@ -238,9 +238,16 @@ bool GpuGs::init(std::string* err) {
     return true;
 }
 
+void GpuGs::lose(const std::string& err) {
+    if (!lost_) std::fprintf(stderr, "ps2emu: --gs gpu: %s; the graphics card was lost\n", err.c_str());
+    lost_ = true;
+    recording_ = false;
+    caps_.clear();
+}
+
 GpuGs::~GpuGs() {
     if (!vk_) return;
-    flush();
+    if (!lost_) flush();
     vk_->destroy(upload_k_);
     vk_->destroy(copy_k_);
     vk_->destroy(clut_k_);
@@ -274,6 +281,7 @@ void GpuGs::record() {
 }
 
 void GpuGs::submit() {
+    if (lost_) return;
     flush_image();
     flush_draws();
     if (recording_) {
@@ -285,8 +293,8 @@ void GpuGs::submit() {
         std::string err;
         const phase::Scope ph(phase::GpuWaitRing);  // waits only for the slot two submits back
         if (!vk_->submit(&err)) {
-            std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
-            std::abort();  // the GS's memory is gone: nothing can continue exactly
+            lose(err);  // the GS's memory is gone: nothing can continue exactly
+            return;
         }
         ++diag_.submits;
         ++diag_.submit_why[cause_];
@@ -296,12 +304,13 @@ void GpuGs::submit() {
 }
 
 void GpuGs::flush() {
+    if (lost_) return;
     submit();
     std::string err;
     const phase::Scope ph(phase::GpuWait);
     if (!vk_->wait_all(&err)) {
-        std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
-        std::abort();
+        lose(err);
+        return;
     }
     take_stats();
 }
@@ -586,6 +595,7 @@ u32 GpuGs::clut_version() {
 // --- commands ----------------------------------------------------------------------------
 
 void GpuGs::draw(const Prim& p, const GsRegs& regs, bool ok) {
+    if (lost_) return;
     if (p.type < 7) ++raster_.stats.prims[p.type];
     if (!ok) return;
     PageSet written, touched;
@@ -1511,6 +1521,7 @@ bool GpuGs::self_order_walk(const detail::State& st, bool zacc, bool tri, const 
 }
 
 void GpuGs::clut_load(u64 tex0, u64 texclut) {
+    if (lost_) return;
     const phase::Scope ph(phase::GpuClut);
     if (!mem_.clut_decide(tex0)) return;  // CBP0/CBP1 updated either way
     PageSet src;
@@ -1556,6 +1567,7 @@ void GpuGs::clut_load(u64 tex0, u64 texclut) {
 }
 
 void GpuGs::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
+    if (lost_) return;
     flush_image();  // program order: the transfer before it lands first
     const u32 sp = f::bitblt_spsm(bitbltbuf), dp = f::bitblt_dpsm(bitbltbuf);
     const u32 w = f::trxreg_rrw(trxreg), h = f::trxreg_rrh(trxreg);
@@ -1595,6 +1607,7 @@ void GpuGs::copy_local(u64 bitbltbuf, u64 trxpos, u64 trxreg) {
 }
 
 void GpuGs::image(const GsMemory::Trx& before, const GsMemory::Trx& after, std::span<const u8> bytes) {
+    if (lost_) return;
     if (bytes.empty() || !before.active || !psm::valid(before.psm)) return;
     // The next chunk of the open transfer: append its bytes (GsThread
     // coalesces chunks the same way); one dispatch takes them all.
@@ -1672,6 +1685,7 @@ void GpuGs::flush_image() {
 }
 
 void GpuGs::capture(const GsPriv& priv, bool odd_field, u64 index) {
+    if (lost_) return;
     const phase::Scope ph(phase::GpuCapture);
     PageSet shown;
     capture_pages(priv, shown);
@@ -1741,17 +1755,19 @@ void GpuGs::retire_slot_captures(u32 s) {
 }
 
 void GpuGs::wait_capture() {
+    if (lost_) return;
     if (caps_.empty() || !caps_.front().pending) return;
     std::string err;
     const phase::Scope ph(phase::GpuWait);
     if (!vk_->wait_slot(caps_.front().slot, &err)) {
-        std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
-        std::abort();
+        lose(err);
+        return;
     }
     retire_slot_captures(caps_.front().slot);
 }
 
 void GpuGs::sync(u8) {
+    if (lost_) return;
     cause_ = 5;
     to_cpu();
     flush();
@@ -1761,6 +1777,7 @@ void GpuGs::sync(u8) {
 }
 
 void GpuGs::sync_read(const PageSet& pages, u8) {
+    if (lost_) return;
     // Only the pages read come down; the mirror stays current where it was
     // (a read changes nothing), so no page moves back up afterwards.
     cause_ = 5;
@@ -1768,15 +1785,13 @@ void GpuGs::sync_read(const PageSet& pages, u8) {
 }
 
 bool GpuGs::take_capture(Frame& out, u64& index) {
+    if (lost_) return false;
     if (caps_.empty()) return false;
     Capture& c = caps_.front();
     if (c.pending) {
         std::string err;
         if (!vk_->slot_done(c.slot, &err)) {
-            if (!err.empty()) {
-                std::fprintf(stderr, "ps2emu: --gs gpu: %s\n", err.c_str());
-                std::abort();
-            }
+            if (!err.empty()) lose(err);
             return false;
         }
         retire_slot_captures(c.slot);

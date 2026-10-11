@@ -94,6 +94,10 @@ public:
     void wait_capture() override;
 
     const std::string& device_name() const { return vk_->device_name(); }
+    /// The device was lost (a driver reset or update): GS memory on the GPU
+    /// is gone, so nothing can continue exactly. Every later call does
+    /// nothing; the frontend ends the game (H1, #146).
+    bool lost() const { return lost_; }
 
     /// Host-side counters (bench --gs-stats).
     struct Diag {
@@ -342,6 +346,9 @@ private:
     std::vector<u64> memo_key_;  ///< scratch
     u32 lut_off_[8]{};  ///< per swizzle layout (swz::kLayouts), into lut_
     bool recording_ = false;
+    bool lost_ = false;  ///< lost(); set by lose()
+    /// Reports `err` once and turns the backend off (lost()).
+    void lose(const std::string& err);
     u8 cause_ = 0;  ///< Diag::submit_why's index for the next submit
     u64 staged_ = 0;
     PageSet gpu_newer_;  ///< the GPU holds the newest data

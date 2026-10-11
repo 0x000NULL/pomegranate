@@ -60,6 +60,7 @@
 #include "disc/block_device.h"
 #include "disc/iso9660.h"
 #include "disc/system_cnf.h"
+#include "gs/gpu/gpu_gs.h"
 #include "gs_opt.h"
 #include "gs_output.h"
 #include "machine/machine.h"
@@ -283,6 +284,7 @@ int cmd_run(int argc, char** argv) {
     else
         budget.frames = opt.frames >= 0 ? opt.frames : kDefaultFrames;
     const RunResult r = m.run(budget);
+    if (m.gpu_gs() && m.gpu_gs()->lost()) return host_error("--gs gpu", "the graphics card was lost");
     std::fflush(g_log.sink());
     m.set_audio_sink(nullptr);
     wav.close();

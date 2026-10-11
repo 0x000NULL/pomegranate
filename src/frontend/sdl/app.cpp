@@ -1443,6 +1443,14 @@ void App::frame_game() {
         hold_since_ = 0;
     }
     const RunResult r = s_->step(pad);
+    if (const gs::GpuGs* g = s_->machine().gpu_gs(); g && g->lost()) {
+        // GS memory went with the device: the game cannot go on exactly.
+        end_game();
+        lib_.notice = "The graphics card was lost (a driver reset or update); the game ended. Load a save to go on.";
+        dirty_ = true;
+        if (opt_.exit_on_quit) running_ = false;
+        return;
+    }
     ++ran_;
     ++speed_frames_;
     if (r.reason != StopReason::BudgetFrames) {
