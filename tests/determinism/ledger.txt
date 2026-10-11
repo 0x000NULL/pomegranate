@@ -15,7 +15,7 @@ Kingdom Hearts II.chd | - | 1200 | f4a8a4b92f309d37
 # M8 T2 games (DECISIONS #83): the second T2 checkpoint of each regress dir,
 # with its input script; fifth column mc1=fresh as the regress dir's "mc1".
 Kingdom Hearts II.chd | tests/regress/SLUS-21005/input.txt | 8800 | c11222cbd98c8014 | mc1=fresh
-We Love Katamari.chd | tests/regress/SLUS-21230/input.txt | 8480 | 193e8454e65bfc75 | mc1=fresh
+We Love Katamari.chd | tests/regress/SLUS-21230/input.txt | 8480 | 285e1dbe9dc68565 | mc1=fresh
 Shin Megami Tensei - Persona 4.chd | tests/regress/SLUS-21782/input.txt | 7700 | 0173d27938fdfa94
 Shin Megami Tensei - Persona 3 FES.chd | tests/regress/SLUS-21621/input.txt | 9960 | 632439b2b2bab76d
 Final Fantasy X .chd | tests/regress/SLUS-20312/input.txt | 14900 | 1eaf93e818636182 | mc1=fresh

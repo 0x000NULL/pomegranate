@@ -203,8 +203,11 @@ State decode_state(const Prim& p, const GsRegs& regs) {
     if (lcm == 0) {
         const FParts q = decode(p.v[p.nverts ? p.nverts - 1 : 0].q);
         const s32 l = static_cast<s32>(f::bits(c.tex1, 19, 2));
-        const s32 log2inv = q.mant ? 127 - q.exp : 0;  // floor(log2(1/|Q|)) approx.
-        lod16 = log2inv * (1 << l) * 16 + k;
+        // floor(log2(1/|Q|)) for |Q| = 1.m * 2^(exp-127): 127 - exp when m is
+        // 0, one less otherwise (H1, #145; the rounding was up before). Q = 0
+        // is an infinite LOD: minify.
+        const s32 log2inv = 127 - q.exp - ((q.mant & 0x7FFFFFu) != 0 ? 1 : 0);
+        lod16 = q.mant ? log2inv * (1 << l) * 16 + k : (1 << 20);
     }
     if (lod16 > 0) {
         const u32 mmin = f::tex1_mmin(c.tex1);
