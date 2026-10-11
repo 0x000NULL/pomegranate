@@ -1230,6 +1230,31 @@ TEST_CASE("GPU GS: captures on the GPU are the reference readback") {
 // rest on the GPU: nothing moves back up afterwards. Downloads of pages the
 // open batch is drawing, of pages drawn in earlier submits and of pages the
 // GPU never touched; every step identical to the synchronous GS.
+// H1 (#144): one buffer's prims share a batch only while their rows
+// together do not wrap the 4 MB. FBW 16 is 16 CT32 pages a row, so page
+// row 32 (y 1024) is page row 0 again: two sprites there write the same
+// words from different tiles, in no fixed order on the GPU.
+TEST_CASE("GPU GS: prims whose rows wrap onto the same pages are not batched together") {
+    Rng r{0xE7037ED1A0B428DBull};
+    Rig g({0u, kGpu});
+    g.fill(r);
+    g.reg(RG::FRAME_1, u64{16} << 16);          // FBP 0, FBW 16, CT32
+    g.reg(RG::ZBUF_1, u64{200} | (u64{1} << 32));  // ZMSK
+    g.reg(RG::SCISSOR_1, (u64{1023} << 16) | (u64{2047} << 48));
+    const GpuGs& gpu = static_cast<const GpuGs&>(*g.v[1]->be);
+    g.same("wrap start");
+    const u64 b0 = gpu.diag().batches;
+    for (const u32 y : {0u, 1024u}) {
+        g.reg(RG::PRIM, prim_type::SPRITE);
+        g.reg(RG::RGBAQ, r.next());
+        g.reg(RG::XYZ2, u64{y * 16} << 16);
+        g.reg(RG::XYZ2, u64{64 * 16} | (u64{(y + 32) * 16} << 16));
+    }
+    g.same("wrapped rows");
+    CHECK(gpu.diag().batches - b0 == 2);
+    g_counters.clear();
+}
+
 TEST_CASE("GPU GS: a local->host download brings down only the pages it reads") {
     Rng r{0xA0761D6478BD642Full};
     Rig g({0u, kGpu});

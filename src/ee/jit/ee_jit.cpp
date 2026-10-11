@@ -887,6 +887,10 @@ void Compiler::cop2_op(u32 j) {
     }
     if (synced) {
         const X64::Label out = cold(j, kNoResume, kExitAfter, nullptr);
+        // The sync can end a VU program, whose DMA kick asks the EE to stop
+        // here (Machine::ee_horizon); the interpreter returns at once.
+        a_.cmp8_imm(S(o_.stop), 0);
+        a_.jcc(CC_NE, out);
         a_.cmp8_imm(S(o_.irq_recheck), 0);
         a_.jcc(CC_NE, out);
         a_.alu_imm(CMP, mem(RSP, kSyncIdle), 0, false);
@@ -1145,6 +1149,8 @@ bool EeJit::build_stub(EeCore& c) {
     a.mov64(RDX, RAX);
     count_compare_check(a, o, RAX);
     a.cmp8_imm(mem(RBX, o.irq_recheck), 0);
+    a.jcc(CC_NE, ret0);
+    a.cmp8_imm(mem(RBX, o.stop), 0);  // never chain past a stop (EeCore::run_to returns)
     a.jcc(CC_NE, ret0);
     if (chaining) {
         a.cmp8_imm(mem(RBX, o.branch_pending), 0);

@@ -786,8 +786,15 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
     const u64 fkey = u64{st.fpsm} | (u64{st.fbp} << 8) | (u64{st.fbw} << 40);
     const u64 zkey = u64{st.zpsm} | (u64{st.zbp} << 8) | (u64{st.fbw} << 40) | (u64{1} << 63);
     bool clash = tp.meets(batch_w_) || written.meets(batch_r_);
+    // Same buffer: one-to-one pixel -> word only while the batch's rows
+    // together do not wrap the 4 MB - else two tiles' workgroups write one
+    // word in no fixed order (y 0 and y 1024 of a 16-page-wide buffer).
+    auto wraps = [&](const SurfPages& s, const GsMemory::Swz& sw) {
+        return !span_disjoint(sw, std::min(s.pr_lo, y0 >> sw.ph_log), std::max(s.pr_hi, y1 >> sw.ph_log));
+    };
     for (const SurfPages& s : batch_surf_)
-        clash = clash || (s.key != fkey && fp.meets(s.ps)) || (s.key != zkey && zp.meets(s.ps));
+        clash = clash || (s.key != fkey && fp.meets(s.ps)) || (s.key != zkey && zp.meets(s.ps)) ||
+                (s.key == fkey && !fp.empty() && wraps(s, st.fsw)) || (s.key == zkey && !zp.empty() && wraps(s, st.zsw));
     if (!join && (clash || wave)) flush_draws();  // a wave prim runs alone (or in its group), after the batch
     if (slot_prims_ >= kSubmitPrims) {  // closes the batch too
         cause_ = 8;
@@ -1060,17 +1067,20 @@ bool GpuGs::draw_gpu(const Prim& p, const GsRegs& regs, PageSet& written, PageSe
         batch_snap_ |= tp;
         ++diag_.snap_draws;
     }
-    auto note = [&](u64 key, const PageSet& ps) {
+    auto note = [&](u64 key, const PageSet& ps, const GsMemory::Swz& sw) {
         if (ps.empty()) return;
+        const u32 pr0 = y0 >> sw.ph_log, pr1 = y1 >> sw.ph_log;
         for (SurfPages& s : batch_surf_)
             if (s.key == key) {
                 s.ps |= ps;
+                s.pr_lo = std::min(s.pr_lo, pr0);
+                s.pr_hi = std::max(s.pr_hi, pr1);
                 return;
             }
-        batch_surf_.push_back({key, ps});
+        batch_surf_.push_back({key, ps, pr0, pr1});
     };
-    note(fkey, fp);
-    note(zkey, zp);
+    note(fkey, fp, st.fsw);
+    note(zkey, zp, st.zsw);
     newer_on_gpu(fp, st.fsw.cls);
     newer_on_gpu(zp, st.zsw.cls);
     ++diag_.gpu_draws;

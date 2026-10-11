@@ -66,7 +66,7 @@ public:
     /// differs, run() compares the bytes and refreshes it, so an upload
     /// elsewhere in micro memory costs no recompile.
     struct Slot {
-        u32 epoch = 0;
+        u64 epoch = 0;
         u32 n = 0;
         u32 pcs[kMaxPairs];
         u64 raw[kMaxPairs];

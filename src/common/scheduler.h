@@ -88,10 +88,14 @@ enum class EventKind : u16 {
 /// A handle to a scheduled event. `cancel()` is a safe no-op if `gen`
 /// doesn't match the slot's current generation (the slot was already
 /// dispatched, cancelled, or reused for a different event since this id was
-/// issued).
+/// issued). `gen` is 32 bits (H1, DECISIONS #144): a 16-bit one came round
+/// again after 65536 reuses of a slot, and a stale id then cancelled an
+/// unrelated event. `spare` keeps the struct free of padding (it is part of
+/// raw-byte state such as the IOP kernel's).
 struct EventId {
     u16 slot = 0xFFFFu;
-    u16 gen = 0;
+    u16 spare = 0;
+    u32 gen = 0;
 };
 
 /// `self` is whatever bind() was called with; `param` is whatever schedule()
@@ -165,10 +169,14 @@ public:
     bool pending(EventKind kind) const;
     size_t live_count() const { return kMaxEvents - free_slots_.size(); }
 
-    /// "SCHD" v1: now, the sequence counter, and every live event (kind,
-    /// at, param, gen, slot, sequence - the last so a reload reproduces the
-    /// exact same (at, sequence) dispatch order, and slot/gen so an
-    /// EventId captured before the save is still meaningful after a load).
+    /// "SCHD" v2: now, the sequence counter, every live event (kind, at,
+    /// param, slot, sequence - the last so a reload reproduces the exact
+    /// same (at, sequence) dispatch order), every slot's generation and the
+    /// free-slot stack as it is. With the last two, the EventIds handed out
+    /// after a load are the ones a straight run hands out (v1 restarted
+    /// dead slots at generation 0 in slot order, so ids - which devices
+    /// save - and every later state hash differed, #144). Values that
+    /// index the queue are checked: a bad one fails the load.
     /// Bindings are not touched; they stay whatever the live Scheduler had.
     void serialize(Stream& s);
 
@@ -178,7 +186,7 @@ private:
         u64 param = 0;
         u64 seq = 0;
         EventKind kind = EventKind::Test;
-        u16 gen = 0;
+        u32 gen = 0;
         bool live = false;
     };
     struct Binding {

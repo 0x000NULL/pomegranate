@@ -337,7 +337,7 @@ TEST_CASE("VU JIT: the micro-memory epoch - an upload elsewhere keeps the blocks
 
     // An upload far from the program: the epoch moves, the blocks stay.
     const u32 far = a.vu1.micro_size() / 8u - 1u;
-    const u32 epoch = a.vu1.micro_epoch();
+    const u64 epoch = a.vu1.micro_epoch();
     put_pair(a, 1, far, 0x000002FFu, 0x8000033Cu);
     put_pair(b, 1, far, 0x000002FFu, 0x8000033Cu);
     CHECK(a.vu1.micro_epoch() != epoch);

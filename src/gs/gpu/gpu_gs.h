@@ -285,10 +285,13 @@ private:
     std::vector<TriCull> batch_tri_;
     PageSet batch_w_, batch_r_;
     /// The open batch's written pages by the buffer (psm, base, width)
-    /// that wrote them: one each, or the batch would have closed (#133).
+    /// that wrote them: one each, or the batch would have closed (#133);
+    /// and the page rows its prims cover, which must not wrap the 4 MB
+    /// together (span_disjoint, as GsThread's surfaces; #144).
     struct SurfPages {
         u64 key;
         PageSet ps;
+        u32 pr_lo, pr_hi;
     };
     std::vector<SurfPages> batch_surf_;
     u64 batch_entries_ = 0;       ///< tile entries of the open batch

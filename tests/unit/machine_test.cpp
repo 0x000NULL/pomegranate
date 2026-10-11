@@ -261,6 +261,29 @@ TEST_CASE("Machine: save at 1000 cycles, load into a fresh machine, identical ou
     CHECK(!err.empty());
 }
 
+TEST_CASE("Machine: after a load, events get the ids a straight run gives them (SCHD v2)") {
+    // Saved after many events fired and their slots were reused, so the
+    // free list is no longer in slot order and dead slots have gone round
+    // their generations: v1 lost both, and the next ids (saved by the
+    // devices) and every later hash differed from a straight run.
+    auto elf = make_elf(hi_program(9, 2'000'000));
+    std::string err;
+    Machine a(quiet_cfg()), b(quiet_cfg());
+    REQUIRE(a.load_elf(elf, "s.elf", &err));
+    REQUIRE(b.load_elf(elf, "s.elf", &err));
+    RunBudget to_save;
+    to_save.cycles = 3'000'000;
+    REQUIRE(a.run(to_save).reason == StopReason::BudgetCycles);
+    std::vector<u8> state;
+    REQUIRE_MESSAGE(a.save_state(state, &err), err);
+    REQUIRE_MESSAGE(b.load_state(state, &err), err);
+    RunBudget more;
+    more.cycles = 1'500'000;
+    REQUIRE(a.run(more).reason == StopReason::BudgetCycles);
+    REQUIRE(b.run(more).reason == StopReason::BudgetCycles);
+    CHECK(a.state_hash() == b.state_hash());
+}
+
 TEST_CASE("Machine: a state that fails part-way leaves the machine and the card file as they were") {
     struct Store final : iop::CardStore {
         u64 bytes = 0;

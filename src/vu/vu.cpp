@@ -331,7 +331,6 @@ void Vu::reset() {
     const bool was_running = running_;
     running_ = false;
     ++micro_epoch_;  // M12 S6: the machine's reset clears micro memory
-    ++micro_epoch_;  // M12 S6: the machine's reset clears micro memory
     pc_ = next_pc_ = 0;
     branch_pending_ = end_pending_ = false;
     branch_target_ = end_bits_ = 0;

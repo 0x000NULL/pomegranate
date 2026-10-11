@@ -183,7 +183,7 @@ public:
     /// Every writer calls it; the check build's VU1 JIT aborts on one that
     /// did not (vu_jit.cpp, the shadow verify).
     void micro_written() { ++micro_epoch_; }
-    u32 micro_epoch() const { return micro_epoch_; }
+    u64 micro_epoch() const { return micro_epoch_; }
     u8* data() { return data_; }
     VuRegs& regs() { return r_; }
     const VuRegs& regs() const { return r_; }
@@ -435,7 +435,7 @@ public:
     /// M12 S6: bumped by every writer of micro memory (micro_written). The
     /// VU1 JIT's blocks compare one word on entry instead of their bytes.
     /// Derived (host-side), never saved: a load and a reset bump it.
-    u32 micro_epoch_ = 1;
+    u64 micro_epoch_ = 1;  ///< 64-bit: never comes round again (H1)
     bool in_kick_ = false;     ///< re-entrancy guard for xgkick_continue (transient: false between calls, not saved)
 
     u64 pairs_ = 0;

@@ -137,8 +137,7 @@ struct Alarm {
     u16 pad1;
     u32 handler, arg;
     s64 target;   ///< absolute time in EE cycles
-    EventId ev;
-    u16 pad2, pad3;  ///< named: KState is saved and hashed as raw bytes
+    EventId ev;  ///< 8 bytes: the struct is 32, no padding (KState is saved and hashed raw)
 };
 
 /// Interrupt handler table entry (intrman). `internal` marks a handler the

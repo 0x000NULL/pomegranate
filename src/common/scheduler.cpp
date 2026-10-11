@@ -99,14 +99,14 @@ EventId Scheduler::schedule(EventKind kind, Cycles at, u64 param) {
     e.param = param;
     e.seq = next_seq_++;
     e.kind = kind;
-    e.gen = static_cast<u16>(e.gen + 1);
+    ++e.gen;
     e.live = true;
     heap_push(slot);
     if (at < horizon_) {
         horizon_ = at;
         if (horizon_fn_) horizon_fn_(horizon_self_);
     }
-    return EventId{slot, e.gen};
+    return EventId{slot, 0, e.gen};
 }
 
 EventId Scheduler::schedule_in(EventKind kind, Cycles delta, u64 param) {
@@ -166,52 +166,59 @@ bool Scheduler::pending(EventKind kind) const {
 }
 
 void Scheduler::serialize(Stream& s) {
-    if (!s.section_begin("SCHD", 1)) return;
+    if (!s.section_begin("SCHD", 2)) return;
     s.value(now_);
     s.value(next_seq_);
     u32 count = s.saving() ? static_cast<u32>(live_count()) : 0;
     s.value(count);
-
-    if (s.saving()) {
-        for (u16 slot = 0; slot < static_cast<u16>(kMaxEvents); ++slot) {
-            if (!evs_[slot].live) continue;
-            Ev& e = evs_[slot];
-            u16 kindv = static_cast<u16>(e.kind);
-            u16 slotv = slot;
-            s.value(kindv);
-            s.value(e.at);
-            s.value(e.param);
-            s.value(e.gen);
-            s.value(slotv);
-            s.value(e.seq);
-        }
-    } else {
+    if (s.loading()) {
+        if (count > kMaxEvents) s.fail("SCHD: more live events than slots");
         evs_ = {};
         heap_size_ = 0;
+    }
+    u16 slot = 0;
+    for (u32 i = 0; i < count && s.ok(); ++i) {
+        if (s.saving())
+            while (!evs_[slot].live) ++slot;
+        u16 kindv = static_cast<u16>(evs_[slot].kind);
+        Cycles at = evs_[slot].at;
+        u64 param = evs_[slot].param, seq = evs_[slot].seq;
+        u16 slotv = slot++;
+        s.value(kindv);
+        s.value(at);
+        s.value(param);
+        s.value(slotv);
+        s.value(seq);
+        if (s.saving()) continue;
+        if (slotv >= kMaxEvents || evs_[slotv].live || kindv >= static_cast<u16>(EventKind::Count)) {
+            s.fail("SCHD: bad event slot or kind");
+            break;
+        }
+        Ev& e = evs_[slotv];
+        e.kind = static_cast<EventKind>(kindv);
+        e.at = at;
+        e.param = param;
+        e.seq = seq;
+        e.live = true;
+        heap_push(slotv);
+    }
+    for (Ev& e : evs_) s.value(e.gen);
+    u32 nfree = static_cast<u32>(free_slots_.size());
+    s.value(nfree);
+    if (s.loading()) {
         free_slots_.clear();
-        for (u32 i = 0; i < count; ++i) {
-            u16 kindv = 0, gen = 0, slotv = 0;
-            Cycles at = 0;
-            u64 param = 0, seq = 0;
-            s.value(kindv);
-            s.value(at);
-            s.value(param);
-            s.value(gen);
-            s.value(slotv);
-            s.value(seq);
-            if (!s.ok() || slotv >= kMaxEvents) continue;
-            Ev& e = evs_[slotv];
-            e.kind = static_cast<EventKind>(kindv);
-            e.at = at;
-            e.param = param;
-            e.gen = gen;
-            e.seq = seq;
-            e.live = true;
-            heap_push(slotv);
+        if (nfree + count != kMaxEvents) s.fail("SCHD: free and live slots do not add up");
+    }
+    for (u32 i = 0; i < nfree && s.ok(); ++i) {
+        u16 v = s.saving() ? free_slots_[i] : 0;
+        s.value(v);
+        if (s.saving()) continue;
+        // Every slot not live, each once (the count check above makes it all of them).
+        if (v >= kMaxEvents || evs_[v].live || std::find(free_slots_.begin(), free_slots_.end(), v) != free_slots_.end()) {
+            s.fail("SCHD: bad free slot");
+            break;
         }
-        for (u16 slot = 0; slot < static_cast<u16>(kMaxEvents); ++slot) {
-            if (!evs_[slot].live) free_slots_.push_back(slot);
-        }
+        free_slots_.push_back(v);
     }
     s.section_end();
 }

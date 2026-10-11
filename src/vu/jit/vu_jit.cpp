@@ -154,7 +154,7 @@ struct VuAccess {
         }
     }
     static u8* micro(Vu& v) { return v.micro_; }
-    static u32 micro_epoch(const Vu& v) { return v.micro_epoch_; }
+    static u64 micro_epoch(const Vu& v) { return v.micro_epoch_; }
     static u8* data(Vu& v) { return v.data_; }
     static VuRegs& regs(Vu& v) { return v.r_; }
     static u32 pc(const Vu& v) { return v.pc_; }
@@ -894,8 +894,8 @@ bool Compiler::build(u32 pc0) {
     // Vu::micro_written.
     chain_off_ = static_cast<u32>(a_.size());
     a_.mov_imm64(RCX, reinterpret_cast<u64>(&slot_->epoch));
-    a_.load32(RAX, mem(RBX, o_.micro_epoch));
-    a_.alu(CMP, RAX, mem(RCX), false);
+    a_.load64(RAX, mem(RBX, o_.micro_epoch));
+    a_.alu(CMP, RAX, mem(RCX), true);
     a_.jcc(CC_NE, stale);
 #if defined(PS2EMU_CHECK)
     const X64::Label shadow = a_.new_label();
@@ -1070,7 +1070,7 @@ bool VuJit::run(Cycles t) {
         }
         e.interp = false;
     }
-    const u32 epoch = VuAccess::micro_epoch(vu_);
+    const u64 epoch = VuAccess::micro_epoch(vu_);
     for (unsigned w = 0; w < kWays && e.fn[w]; ++w) {
         Slot& s = *e.slot[w];
         if (s.epoch != epoch) {  // M12 S6: micro memory changed since this version was checked

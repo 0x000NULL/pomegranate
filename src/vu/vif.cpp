@@ -708,7 +708,6 @@ size_t Vif::decode(std::span<const u128> qw) {
                     u8* micro = micro_mem();
                     for (unsigned b = 0; b < 4; ++b) micro[idx * 4u + b] = static_cast<u8>(w >> (8u * b));
                     if (vu_) vu_->micro_written();  // M12 S6
-                    if (vu_) vu_->micro_written();  // M12 S6
                     num_ = ((words_left_ - 1u) / 2u) & 0xFFu;
                     break;
                 }

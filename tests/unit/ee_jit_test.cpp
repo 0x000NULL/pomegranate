@@ -19,6 +19,8 @@
 #include <memory>
 #include <vector>
 
+#include "common/ps2float_avx512.h"
+#include "ee/ee_cop2_host.h"
 #include "ee/ee_regs.h"
 #include "support/ee_fixture.h"
 #include "support/mips_asm.h"
@@ -417,6 +419,56 @@ TEST_CASE("EE jit: COP1, COP2 macro, MMI and mul/div classes") {
     };
     run_all(prog, every_cycle(250), init);
     run_all(prog, {5, 60, 61, 500, 3000}, init);
+    // The SSE2 inline FMAC bodies too: a host without AVX-512 runs only those.
+    const bool was = ps2f::avx512::enabled();
+    ps2f::avx512::set_enabled(false);
+    run_all(prog, {5, 60, 61, 500, 3000}, init);
+    ps2f::avx512::set_enabled(was);
+}
+
+namespace {
+
+/// VU0 busy until the first sync, which ends its program and asks the EE
+/// to stop, as Machine's sync does when the end kicks a DMA whose event
+/// lands inside the EE's slice (Machine::ee_horizon).
+struct StopOnSync final : public Cop2Host {
+    EeCore* core = nullptr;
+    bool busy = true;
+    void sync(Cycles) override {
+        if (!busy) return;
+        busy = false;
+        core->request_stop(StopReason::SliceDone, 0);
+    }
+    bool vu0_busy() const override { return busy; }
+    void vu0_wait() override {}
+    void vu0_wait_mbit() override {}
+    void vu0_start(u32) override {}
+    void vu1_start(u32) override {}
+    void write_fbrst(u32) override {}
+    u32 vpu_stat() const override { return busy ? 1u : 0u; }
+};
+
+}  // namespace
+
+TEST_CASE("EE jit: a stop asked for by the COP2 sync ends the run there, as stepping does") {
+    const std::vector<u32> prog = {
+        as::addiu(kV0, kV0, 1),
+        as::cop2_s1(opc::cop2::s1::VADD, 0xF, 2, 1, 3),  // the first COP2 op of the run: syncs VU0
+        as::addiu(kV0, kV0, 2),
+        as::addiu(kV1, kV1, 3),
+        as::beq(0, 0, -1),  // park
+        as::nop(),
+    };
+    std::vector<std::unique_ptr<StopOnSync>> hosts;
+    auto wire = [&](Rig& r, size_t i) {
+        if (i != 0) return;
+        hosts.push_back(std::make_unique<StopOnSync>());
+        hosts.back()->core = &r.f.core;
+        r.f.core.cop2 = hosts.back().get();
+    };
+    run_all(prog, {1000, 2000}, wire);
+    hosts.clear();
+    run_all(prog, every_cycle(40), wire);
 }
 
 TEST_CASE("EE jit: randomized programs match plain stepping") {
