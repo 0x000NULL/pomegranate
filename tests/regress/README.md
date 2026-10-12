@@ -4,7 +4,7 @@ One directory per replay: `input.txt` (per-frame pad state) and `checkpoints.jso
 
 `checkpoints.json` keys (the full grammar is in `src/frontend/cli/cmd_regress.cpp`):
 
-- `"image"`: the disc image under `roms/`.
+- `"image"`: the disc image under `roms/`. A missing image fails `regress`, as does a selection with no games (DECISIONS #142).
 - `"mc1"` / `"mc2"` (optional): a memory card in slot 1 / 2, `"fresh"` (a formatted card) or an image path relative to the directory. The card lives in memory only; nothing is written back.
 - `"reboot": [frame, ...]` (optional): at that vblank the console is power-cycled: a new machine boots the disc from SYSTEM.CNF with each slot's card as the old machine left it, and nothing else. Frame numbers stay global (the input script and checkpoints continue counting from the first boot). This is how a save made through a game's own menus is proven to load back, with no card image committed.
 - `"checkpoints"`: `{ "frame": N, "crc": "8 hex digits" | "?", "tier": "T1"|"T2"|"T3" (optional), "note": "..." }`. `"?"` prints the actual CRC to record it. Only tag a tier after looking at the PNG. Notes must not contain double quotes.

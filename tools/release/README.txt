@@ -25,6 +25,9 @@ Your files
   `ps2emu play <image> --slot N` starts the game from save-state slot N
   (0-9, as numbered on the Save states screen). If that slot is empty or
   will not load, one line says so and the game starts from boot.
+  Save states made by v0.6.0 or earlier do not load in v0.6.1 and later;
+  memory cards always carry over, so save in the game before updating.
+  The two memory card slots cannot use the same card file.
 
 For launchers
   `--fullscreen` opens the window full screen for that run only; your saved
@@ -49,7 +52,9 @@ Graphics card
   only faster. The speed note in Settings names the card that was found.
   The card needs Vulkan 1.2 with 64-bit integers in shaders and a current
   driver. If it cannot be used, the game draws on the processor and a
-  message says so. A change starts with the next game.
+  message says so. A change starts with the next game. If the card stops
+  working mid-game (a driver reset or update), the game ends and the
+  Library says so; load a save to go on.
   `ps2emu play <image> --gs gpu` or `--gs soft` picks the renderer for
   that run only, without changing Settings.
 
