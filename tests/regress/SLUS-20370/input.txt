@@ -3,9 +3,17 @@
 # Toward T2: Cross on NEW GAME, Cross on Normal difficulty, Cross on vibration On: the
 # 'Proceed?' Yes / No confirmation. Stops there: Cross on Yes fades to black and the game
 # never leaves it (EE spins in a GS path-sync busy poll, no CDVD reads; see the T2 report).
+# (Fixed in C2: VIF1 DIRECT data starting mid-quadword, see below.)
 1850 0 cross
 1856 0 none
 2100 0 cross
 2106 0 none
 2300 0 cross
 2306 0 none
+# C2 (lane L3): Cross on Yes at 2500; the opening movie (IDEC still images, DECISIONS
+# C2) plays to ~15000, then Dive to the Heart: Sora on the Snow White station. The
+# stick up at 20100 walks him forward (T2 pair 20000 / 20300).
+2500 0 cross
+2506 0 none
+20100 0 ly=0
+20220 0 none

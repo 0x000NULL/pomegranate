@@ -352,6 +352,14 @@ void ee_dmac(Machine& m, std::string& out) {
                 ee_dma_name(ch), ee::dmac::chcr_str(chcr) ? 1 : 0, (st >> ch) & 1u, (st >> (16 + ch)) & 1u, chcr,
                 d.qwc(ch), d.madr(ch), d.tadr(ch));
     }
+    // The units a GS path-idle poll reads (VIF STAT, VU1 run state, GIF_STAT).
+    appendf(out,
+            "ee_gfx: vif0_stat %08x vif0_code %08x vif1_stat %08x vif1_code %08x gif_stat %08x vu0 %s vu1 %s pc %04x "
+            "xgkick %u\n",
+            m.vif(0).read32(ee::vif::VIF0_STAT), m.vif(0).read32(ee::vif::VIF0_STAT + 0x80),
+            m.vif(1).read32(ee::vif::VIF1_STAT), m.vif(1).read32(ee::vif::VIF1_STAT + 0x80),
+            m.gif().read32(ee::gif::STAT), m.vu(0).busy() ? "run" : "idle", m.vu(1).busy() ? "run" : "idle",
+            m.vu(1).pc(), m.vu(1).xgkick_pending() ? 1u : 0u);
 }
 
 void iop_intc(Machine& m, std::string& out) {

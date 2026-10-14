@@ -260,7 +260,7 @@ TEST_CASE("VIF: UNPACK consumes the right number of words for each format, CL/WL
         {0x0201, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 3, 8},  // 1*(3/2) + min(1,1) = 2 read
         {0x0102, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 3, 12}, // CL 2 > WL 1: skipping, all read
         {0x0000, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 3, 12}, // M8: CYCLE 0 is a plain write, all read
-        {0x0200, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 3, 12}, // M8: CL 0 reads every vector
+        {0x0200, VR::cmd::UNPACK + VR::cmd::UNPACK_V4_32, 3, 0},  // C2: CL 0 < WL 2: filling, none read
         {0x0000, VR::cmd::UNPACK + VR::cmd::UNPACK_S_8, 0, 64},   // NUM 0 = 256 bytes
     };
     for (const Case& c : cases) {
@@ -278,7 +278,7 @@ TEST_CASE("VIF: UNPACK consumes the right number of words for each format, CL/WL
     }
 }
 
-TEST_CASE("VIF: DIRECT forwards IMM quadwords to the GIF on PATH2 (padding skipped to the next quadword)") {
+TEST_CASE("VIF: DIRECT forwards IMM quadwords to the GIF on PATH2 (the data starts at the next word)") {
     Fix f;
     u128 gtag{};
     gtag.d[0] = 1u | (1u << 15) | (u64{1} << 60);  // NLOOP 1, EOP, PACKED, NREG 1
@@ -292,13 +292,32 @@ TEST_CASE("VIF: DIRECT forwards IMM quadwords to the GIF on PATH2 (padding skipp
     CHECK(vps(f.r1(VR::STAT)) == 0);
     CHECK(f.gif.idle());
 
-    // DIRECTHL in word 1: words 2-3 are padding (they would be invalid VIFcodes).
+    // C2: DIRECTHL in word 1: its GIFtag is words 2-3 and the next quadword's
+    // words 0-1 (Kingdom Hearts sends DIRECT at word 2), the next VIFcode word 2.
     u128 empty{};
     empty.d[0] = 1u << 15;  // NLOOP 0, EOP
-    s = {qw4(0, vc(VR::cmd::DIRECTHL, 0, 1), vc(0x08), vc(0x08)), empty, qw4(vc(VR::cmd::MARK, 0, 10), 0, 0, 0)};
-    CHECK(f.vif1.push(std::span<const u128>(s.data(), s.size())) == 3);
+    s = {qw4(0, vc(VR::cmd::DIRECTHL, 0, 1), empty.w[0], empty.w[1]),
+         qw4(empty.w[2], empty.w[3], vc(VR::cmd::MARK, 0, 10), 0)};
+    CHECK(f.vif1.push(std::span<const u128>(s.data(), s.size())) == 2);
     CHECK(f.r1(VR::MARK) == 10u);
     CHECK((f.r1(VR::STAT) & VR::stat::ER1) == 0);
+    CHECK(f.gif.idle());
+    CHECK(g_counters.total(Cat::unmapped) == 0);
+
+    // The same split across two pushes, with the GIF refusing the assembled
+    // quadword at first (PSE): the VIF waits and sends it once the GIF takes it.
+    f.gif.write32(ps2::ee::gif::CTRL, ps2::ee::gif::ctrl::PSE);
+    s = {qw4(0, 0, vc(VR::cmd::DIRECT, 0, 1), empty.w[0])};
+    CHECK(f.vif1.push(std::span<const u128>(s.data(), 1)) == 1);
+    s = {qw4(empty.w[1], empty.w[2], empty.w[3], vc(VR::cmd::MARK, 0, 11))};
+    CHECK(f.vif1.push(std::span<const u128>(s.data(), 1)) == 1);  // queued in the FIFO
+    CHECK((f.r1(VR::STAT) & VR::stat::VGW) != 0);
+    CHECK(f.r1(VR::MARK) == 10u);
+    f.gif.write32(ps2::ee::gif::CTRL, 0);
+    f.vif1.gif_path_free();
+    CHECK(f.r1(VR::MARK) == 11u);
+    CHECK(vps(f.r1(VR::STAT)) == 0);
+    CHECK(f.gif.idle());
     CHECK(g_counters.total(Cat::unmapped) == 0);
 }
 
@@ -898,13 +917,14 @@ TEST_CASE("VIF: CYCLE 0 UNPACK is a plain write that reads its data (Midnight Cl
         CHECK(rd32(vu_data(f, n), 5 * 4 + 3) == 4u);
         CHECK(rd32(vu_data(f, n), 6 * 4) == 0x3f000000u);
         CHECK(rd32(vu_data(f, n), 6 * 4 + 3) == 8u);
-        // CL 0 with WL 2: every vector reads data, contiguous, mask row by cycle index.
-        f.feed(v, {vc(VR::cmd::STCYCL, 0, 0x0200), vc(up(VR::cmd::UNPACK_S_32), 3, 20), 11, 12, 13,
-                   vc(VR::cmd::MARK, 0, 0x66)});
+        // C2: CL 0 with WL 2 is a filling write that reads no data (Tales of
+        // Legendia): the next VIFcode follows at once; the filled lanes write ROW.
+        f.feed(v, {vc(VR::cmd::STROW), 41, 42, 43, 44, vc(VR::cmd::STCYCL, 0, 0x0200),
+                   vc(up(VR::cmd::UNPACK_S_32), 3, 20), vc(VR::cmd::MARK, 0, 0x66)});
         CHECK(Fix::r(v, n, VR::MARK) == 0x66u);
-        CHECK(rd32(vu_data(f, n), 20 * 4) == 11u);
-        CHECK(rd32(vu_data(f, n), 21 * 4) == 12u);
-        CHECK(rd32(vu_data(f, n), 22 * 4) == 13u);
+        CHECK((Fix::r(v, n, VR::STAT) & VR::stat::ER1) == 0);
+        CHECK(rd32(vu_data(f, n), 20 * 4) == 41u);
+        CHECK(rd32(vu_data(f, n), 22 * 4 + 3) == 44u);
     }
 }
 
@@ -1249,7 +1269,7 @@ std::vector<u32> random_unpacks(URng& r) {
                 // back to back, rounded up to words).
                 const u32 vecs = num ? num : 256u;
                 const u32 w = wl ? wl : 256u;
-                const u32 n_in = (cl != 0 && cl < w) ? cl * (vecs / w) + std::min(vecs % w, cl) : vecs;
+                const u32 n_in = ((cl | wl) != 0 && cl < w) ? cl * (vecs / w) + std::min(vecs % w, cl) : vecs;
                 const u32 vb = fmt == 0xF ? 2u : ((fmt >> 2) + 1u) * (4u >> (fmt & 3u));
                 const u32 words = (n_in * vb + 3u) / 4u;
                 for (u32 i = 0; i < words; ++i) s.push_back(r.next());

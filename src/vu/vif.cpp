@@ -68,12 +68,16 @@
 // skipped after each block, every write reads an input vector. CL < WL is
 // a filling write: contiguous quadwords, in each block of WL the first CL
 // read input and the other WL - CL are filled without data. M8 (lane X):
-// CL 0 is neither: every write reads an input vector, in contiguous blocks of
-// WL (0 = 256) with nothing skipped, i.e. CYCLE 0 is a plain write
+// CYCLE 0 (CL 0, WL 0) is neither: every write reads an input vector, in
+// contiguous blocks of 256 with nothing skipped, i.e. a plain write
 // (TODO(verify)). stcycl.expected's CL 0 rows equal its CL = WL rows, which
 // fixes the layout but not the input; Midnight Club 3 unpacks NUM 0x40
 // V4-32 on VIF0 with CYCLE never set (0) and 0x40 quadwords of data behind
-// it, which a filling write would decode as VIFcodes (ER1). The cycle
+// it, which a filling write would decode as VIFcodes (ER1) (TODO(verify):
+// on a console the BIOS may leave CYCLE non-zero). C2: CL 0 with WL != 0
+// is a filling write that reads no input at all: Tales of Legendia sends
+// STCYCL(0, 6), STMASK, UNPACK S-32 NUM 13 (masked: ROW and write
+// protect) and its next VIFcode right behind, with no data. The cycle
 // counter restarts at every UNPACK (TODO(verify)). Mask row = min(cycle
 // index, 3). Input vectors are packed back to back in the stream (V4-5 =
 // 16 bits), the total rounded up to whole words. Output lanes: S x,x,x,x;
@@ -89,10 +93,16 @@
 // (TODO(verify)). NUM reads the vectors still to write; VIF1 reports 256
 // for NUM 0 and VIF0 0 (unpack.expected).
 //
+// DIRECT/DIRECTHL data starts at the word after the VIFcode (C2), whatever
+// its position: ps2stuff's CloseDirect counts the quadwords from the
+// VIFcode's address + 4, and Kingdom Hearts sends FLUSH, DIRECT 5 at word
+// 2 and the GIFtag at word 3 (its New Game load). Software normally puts
+// the VIFcode at word 3, so the data is quadword aligned; when it is not,
+// the PATH2 quadwords are assembled from the word stream.
+//
 // Choices (TODO(verify)):
-//   * DIRECT/DIRECTHL data starts at the next quadword boundary: the rest
-//     of the VIFcode's quadword is skipped as padding. MPG data starts at
-//     the next 64-bit boundary (one padding word skipped when needed).
+//   * MPG data starts at the next 64-bit boundary (one padding word
+//     skipped when needed).
 //   * ERR.MII masks both the I-bit interrupt and its stall.
 //   * The I-bit stall applies to the next VIFcode that is not MARK; a MARK
 //     executes and the stall stays pending. An I bit on MARK itself raises
@@ -195,10 +205,9 @@ u32 cycle_wl(u32 cycle) {
     return wl ? wl : 256u;
 }
 
-/// A filling write (0 < CL < WL); CL 0 is a plain write (file comment).
+/// A filling write (CL < WL); CYCLE 0 is a plain write (file comment).
 bool cycle_filling(u32 cycle) {
-    const u32 cl = cycle_cl(cycle);
-    return cl != 0 && cl < cycle_wl(cycle);
+    return (cycle & 0xFFFFu) != 0 && cycle_cl(cycle) < cycle_wl(cycle);
 }
 
 /// Bytes of one input vector for UNPACK command byte `c`.
@@ -605,12 +614,6 @@ size_t Vif::decode(std::span<const u128> qw) {
         set_wpos(w);
         return false;
     };
-    auto skip_to_qw = [&]() {
-        if (wpos() != 0) {
-            set_wpos(0);
-            ++i;
-        }
-    };
 
     // A command finished (its VIFcode and all of its data): I bit, STOP.
     auto complete = [&]() {
@@ -641,8 +644,29 @@ size_t Vif::decode(std::span<const u128> qw) {
 
         if (cmd_ & kActive) {
             const u32 c = cmd_ & 0x7Fu;
+            if ((c == C::DIRECT || c == C::DIRECTHL) && (wpos() != 0 || up_nbytes_ != 0)) {
+                // C2: the data follows a VIFcode that was not at word 3, so
+                // each PATH2 quadword is assembled from the word stream in
+                // up_buf_ (free during a DIRECT) and handed over whole.
+                if (up_nbytes_ < 16u) {
+                    std::memcpy(up_buf_ + up_nbytes_, &q.w[wpos()], 4);
+                    up_nbytes_ += 4u;
+                    next_word();
+                    if (up_nbytes_ < 16u) continue;
+                }
+                u128 t;
+                std::memcpy(&t, up_buf_, 16);
+                if (gif_ && gif_->push(2, std::span<const u128>(&t, 1)) == 0) {
+                    stat_ |= V::stat::VGW;  // the GIF refused: retry later (the quadword stays in up_buf_)
+                    break;
+                }
+                stat_ &= ~V::stat::VGW;
+                up_nbytes_ = 0;
+                if (--words_left_ == 0) complete();
+                continue;
+            }
             if (c == C::DIRECT || c == C::DIRECTHL) {
-                // Whole quadwords to PATH2 (wpos is 0: the VIFcode skipped its padding).
+                // Whole quadwords to PATH2 (the data starts on a quadword boundary).
                 const size_t n = std::min<size_t>(words_left_, qw.size() - i);
                 const size_t acc = gif_ ? std::min(gif_->push(2, qw.subspan(i, n)), n) : n;
                 i += acc;
@@ -782,8 +806,8 @@ size_t Vif::decode(std::span<const u128> qw) {
                 break;
             case C::DIRECT:
             case C::DIRECTHL:
-                data = imm ? imm : 65536u;
-                skip_to_qw();  // quadword alignment padding (TODO(verify))
+                data = imm ? imm : 65536u;  // starting at the next word (file comment)
+                up_nbytes_ = 0;
                 break;
             default:  // UNPACK
                 unpack_begin(code);

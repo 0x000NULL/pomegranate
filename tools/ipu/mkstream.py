@@ -13,7 +13,8 @@ B.13, B.14 and the B.16 escape). The host-float maths is fine here: this is
 an offline generator, not emulation.
 
 Stream 1 (IDEC): 16 macroblocks of a 64x64 picture in raster order, each
-    macroblock_address_increment "1", macroblock_type "1" (Intra, B.2), six
+    macroblock_address_increment "1" (none before the first: the IPU
+    expects the host to have read it, C2), macroblock_type "1" (Intra, B.2), six
     blocks, no quantiser change (the IDEC option carries QSC), then zero
     padding to a byte and the sequence_end_code 000001B7 - the 23 zero bits
     end IDEC with SCD. One slice: the DC predictors run across all
@@ -251,7 +252,8 @@ def main():
     idec = Bits()
     pred = [128, 128, 128]
     for blocks in mbs:
-        idec.put("1")  # macroblock_address_increment 1 (B.1)
+        if blocks is not mbs[0]:
+            idec.put("1")  # macroblock_address_increment 1 (B.1); none before the first (C2)
         idec.put("1")  # macroblock_type Intra (B.2)
         for b, qf in enumerate(blocks):
             put_block(idec, qf, 0 if b < 4 else b - 3, pred)

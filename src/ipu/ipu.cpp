@@ -64,13 +64,17 @@
 //   * PACK: RGB32 -> RGB16 (DTE dither, A bit = alpha != 0) or INDX4 via the
 //     SETVQ CLUT (16 little-endian RGB16 entries), pixel 2i in the low
 //     nibble of byte i.
-//   * IDEC: after FB, repeats { macroblock_address_increment (escapes
-//     looped), macroblock_type (I table: quant flag), 5-bit
+//   * IDEC: after FB, repeats { macroblock_type (I table: quant flag), 5-bit
 //     quantiser_scale_code if quant, 1-bit dct_type if option DTD, 6 intra
-//     blocks, output RGB32 64 qw / RGB16 32 qw (OFM) } until the next 23
-//     bits are zero (a start code): SCD, command ends. The host is assumed to
-//     have consumed the slice header. The bit pointer is left where the
-//     macroblock data ended (no byte alignment).
+//     blocks, output RGB32 64 qw / RGB16 32 qw (OFM); then, unless the next
+//     23 bits are zero (a start code: SCD, the command ends),
+//     macroblock_address_increment (escapes looped) }. The host is assumed
+//     to have consumed the slice header and the first macroblock's address
+//     increment (C2): Kingdom Hearts' still images (header, CTRL word, then
+//     the IPU stream; FDEC, then IDEC with FB 0 and QSC 1) start with
+//     macroblock_type 01, quantiser_scale_code 00001 and the first block,
+//     and the following macroblocks each start with increment 1. The bit
+//     pointer is left where the macroblock data ended (no byte alignment).
 //   * SETIQ: after FB, 64 bytes (8 bits each) into the intra (IQM 0) or
 //     non-intra (IQM 1) matrix. SETVQ: 32 bytes (16 RGB16 entries, stored as
 //     memory bytes). CSC: per macroblock 24 input quadwords (RAW8 384 bytes)
@@ -819,7 +823,7 @@ Ipu::Step Ipu::step() {
                 qsc_ = (opt_ >> 16) & 0x1Fu;
                 const s32 r = dec::dc_reset_value((ctrl_ & c::MP1) ? 0u : (ctrl_ & c::IDP_MASK) >> c::IDP_SHIFT);
                 dc_pred_.fill(r);  // start of a slice
-                phase_ = kMbAddr;
+                phase_ = kMbType;  // C2: the first macroblock has no address increment (file comment)
                 break;
             }
             default: phase_ = kMain; break;

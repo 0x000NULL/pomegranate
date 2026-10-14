@@ -3,7 +3,12 @@
   "mc1": "fresh",
   "checkpoints": [
     { "frame": 2300, "crc": "497d3afd", "note": "opening movie: TALES OF LEGENDIA logo over the lake (not a menu)" },
-    { "frame": 3100, "crc": "f1c7751c", "tier": "T1", "note": "title screen after Start skips the movie at 2800: TALES OF LEGENDIA crystal logo on pale blue, PRESS START BUTTON, (c) NAMCO line" },
-    { "frame": 3600, "crc": "c6ab2a59", "tier": "T1", "note": "main menu after Start at 3300: New Game (cursor) / Continue / Options on the parchment background, NEW GAME: Start a new game help line" }
+    { "frame": 3100, "crc": "0054cb55", "tier": "T1", "note": "title screen after Start skips the movie at 2800: TALES OF LEGENDIA crystal logo over a blue underwater background with light rays (re-recorded in C2; before it a pale blue with a large white swirl), PRESS START BUTTON, (c) NAMCO line" },
+    { "frame": 3600, "crc": "c6ab2a59", "tier": "T1", "note": "main menu after Start at 3300: New Game (cursor) / Continue / Options on the parchment background, NEW GAME: Start a new game help line" },
+    { "frame": 4700, "crc": "bddb5eb4", "note": "after Cross on New Game at 3700: black screen, a parchment dialogue box: Senel - Take...this!" },
+    { "frame": 4900, "crc": "f412fa7e", "note": "the ship deck at night in a storm, Senel standing mid-deck right of the lit stern cabin, red carpet below" },
+    { "frame": 9000, "crc": "bc9f29b2", "note": "dialogue portraits: Senel (white hair) and Shirley (blonde, flower crown), Senel - I dont have a choice" },
+    { "frame": 11800, "crc": "1820d0df", "tier": "T2", "note": "first battle on the deck: Senel facing a purple sea monster with a yellow lock-on mark, CLIMAX bar, HP 219 TP 67" },
+    { "frame": 12000, "crc": "2f4315bc", "tier": "T2", "note": "after the Cross at 11850: Senel attacks, a large orange fire burst covers the monster, HP 218 TP 67" }
   ]
 }

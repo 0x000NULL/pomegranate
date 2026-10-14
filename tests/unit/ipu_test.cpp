@@ -383,7 +383,7 @@ TEST_CASE("IPU: BDEC waits for input mid-block and resumes at the same bit") {
 TEST_CASE("IPU: IDEC decodes a slice until the start code (SCD) and emits RGB16 per macroblock") {
     Fix f;
     Bits b;
-    b.put("1 1");  // MBAI 1, intra
+    b.put("1");  // intra (C2: no address increment before the first macroblock)
     intra_mb_b14(b);
     b.put("1 01 00101");  // MBAI 1, intra + quant, qscale 5
     intra_mb_b14(b);
@@ -615,7 +615,7 @@ TEST_CASE("IPU: IDEC of a flat-colour macroblock gives the expected RGB32 / RGB1
     for (const Case& k : cases) {
         Fix f;
         Bits b;
-        b.put("1 1");  // MBAI 1, intra
+        b.put("1");  // intra (no address increment before the first macroblock)
         red_mb_blocks(b);
         start_code(b);
         f.feed(b.qws());
