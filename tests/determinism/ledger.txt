@@ -4,30 +4,30 @@
 # Every speed change must reproduce every row; change a row only with a
 # DECISIONS entry saying why.
 # rom | input | frames | state_hash
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 600 | 43667b5e97e7dda8
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 1680 | 77dd50d39991e9aa
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 2400 | ad504fc016be8043
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 5550 | 1ef87fdcbc0c32fc
-Fantavision (USA).iso | - | 600 | fdc8bc8691051094
-Fantavision (USA).iso | - | 1200 | 9f886d8973833395
-God of War II .chd | - | 1800 | 89e7d0c76d7e6584
-Kingdom Hearts II.chd | - | 1200 | f4a8a4b92f309d37
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 600 | 67b50ea45aa5db11
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 1680 | 208c45197fa87677
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 2400 | 3823e07be726bac2
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 5550 | f065a3894b8d23c7
+Fantavision (USA).iso | - | 600 | 7a3719f7292c2434
+Fantavision (USA).iso | - | 1200 | ac8a238eefb8d6a4
+God of War II .chd | - | 1800 | 9e6f75670d5ac397
+Kingdom Hearts II.chd | - | 1200 | ff77712ba9bfc3b6
 # M8 T2 games (DECISIONS #83): the second T2 checkpoint of each regress dir,
 # with its input script; fifth column mc1=fresh as the regress dir's "mc1".
-Kingdom Hearts II.chd | tests/regress/SLUS-21005/input.txt | 8800 | c11222cbd98c8014 | mc1=fresh
-We Love Katamari.chd | tests/regress/SLUS-21230/input.txt | 8480 | 285e1dbe9dc68565 | mc1=fresh
-Shin Megami Tensei - Persona 4.chd | tests/regress/SLUS-21782/input.txt | 7700 | 0173d27938fdfa94
-Shin Megami Tensei - Persona 3 FES.chd | tests/regress/SLUS-21621/input.txt | 9960 | 632439b2b2bab76d
-Final Fantasy X .chd | tests/regress/SLUS-20312/input.txt | 14900 | 1eaf93e818636182 | mc1=fresh
-God of War.chd | tests/regress/SCUS-97399/input.txt | 5490 | 97d70d37dd60073c | mc1=fresh
-Star Wars - Battlefront.chd | tests/regress/SLUS-20898/input.txt | 7050 | d0cc0b9b7bccd222 | mc1=fresh
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666-T3/input.txt | 10480 | 9c439fe45902c1d0 | mc1=fresh
-Grand Theft Auto III .chd | tests/regress/SLUS-20062/input.txt | 4260 | 6e0a1604eae24758 | mc1=fresh
+Kingdom Hearts II.chd | tests/regress/SLUS-21005/input.txt | 8800 | 895496943b66d6ec | mc1=fresh
+We Love Katamari.chd | tests/regress/SLUS-21230/input.txt | 8480 | f8edbca65f08a384 | mc1=fresh
+Shin Megami Tensei - Persona 4.chd | tests/regress/SLUS-21782/input.txt | 7700 | 10f479fb7f58a656
+Shin Megami Tensei - Persona 3 FES.chd | tests/regress/SLUS-21621/input.txt | 9960 | 4afdd2c1e20f0764
+Final Fantasy X .chd | tests/regress/SLUS-20312/input.txt | 14900 | 6cdfffae94289ed8 | mc1=fresh
+God of War.chd | tests/regress/SCUS-97399/input.txt | 5490 | b5378d48b0e586a5 | mc1=fresh
+Star Wars - Battlefront.chd | tests/regress/SLUS-20898/input.txt | 7050 | c35a2174eb2c8941 | mc1=fresh
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666-T3/input.txt | 10480 | 873dfa8cd85fc31c | mc1=fresh
+Grand Theft Auto III .chd | tests/regress/SLUS-20062/input.txt | 4260 | 37f012e13fd63b11 | mc1=fresh
 # T2 scripts of 2026-10-02 (DECISIONS #98): the second T2 checkpoint of each
 # newly-T2 regress dir, with its input script and card as in checkpoints.json.
-Tales of the Abyss.chd | tests/regress/SLUS-21386/input.txt | 13050 | 410a39c9f799bd7e | mc1=fresh
-Final Fantasy X-2 .chd | tests/regress/SLUS-20672/input.txt | 24325 | 66d7e0b54e89eb1e | mc1=fresh
-Kingdom Hearts - Re-Chain of Memories.chd | tests/regress/SLUS-21799/input.txt | 34600 | 827812982a8e3417 | mc1=fresh
-Viewtiful Joe.chd | tests/regress/SLUS-20951/input.txt | 34540 | 4b07eadce82abec5
-Midnight Club 3 - DUB Edition Remix .chd | tests/regress/SLUS-21355/input.txt | 7560 | 777d3c95f95b9681 | mc1=fresh
-Beyond Good & Evil.chd | tests/regress/SLUS-20763/input.txt | 11200 | d6c301911cc9fb2b | mc1=fresh
+Tales of the Abyss.chd | tests/regress/SLUS-21386/input.txt | 13050 | 347224c30e1529a2 | mc1=fresh
+Final Fantasy X-2 .chd | tests/regress/SLUS-20672/input.txt | 24325 | 910ef4b0cb91f929 | mc1=fresh
+Kingdom Hearts - Re-Chain of Memories.chd | tests/regress/SLUS-21799/input.txt | 34600 | fd35ed35682c5f3e | mc1=fresh
+Viewtiful Joe.chd | tests/regress/SLUS-20951/input.txt | 34540 | 848e6d60cbbda5ac
+Midnight Club 3 - DUB Edition Remix .chd | tests/regress/SLUS-21355/input.txt | 7560 | 3a9372466192a81d | mc1=fresh
+Beyond Good & Evil.chd | tests/regress/SLUS-20763/input.txt | 11200 | 7869d953e60b3f28 | mc1=fresh

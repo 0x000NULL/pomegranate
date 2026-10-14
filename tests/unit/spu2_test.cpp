@@ -214,6 +214,31 @@ TEST_CASE("SPU2: KON -> output of a known block at pitch 0x1000") {
     CHECK(f.spu2.samples() == 6u);
 }
 
+TEST_CASE("SPU2: core output is captured into its SPU RAM ring two samples at a time") {
+    Fix f;
+    // The KON test's voice on core 1: before the master volume, the n-th
+    // tick (counted from 1) outputs 0, 3583, 8190, 12286, 16382 for n = 1..5
+    // and lands at ring index n & 1FFh; an even tick is held and written
+    // together with the odd one after it.
+    const u8 data[14] = {0x21, 0x43};
+    f.block(1, 0x2800, 0x00, 7, data);
+    setup_voice(f, 1, 0, 0x2800);
+    f.wc(1, spu2::core::KON_HI, 1);
+    const u8* ram = f.spu2.ram();
+    auto cap = [&](u32 hw) { return static_cast<s16>(ram[2 * hw] | (ram[2 * hw + 1] << 8)); };
+    const u32 l = spu2::capture::CORE_STRIDE + spu2::capture::OUT_L;
+    const u32 r = spu2::capture::CORE_STRIDE + spu2::capture::OUT_R;
+    f.run(4);
+    CHECK(cap(l + 2) == 3583);
+    CHECK(cap(l + 3) == 8190);
+    CHECK(cap(r + 3) == 8190);
+    CHECK(cap(l + 4) == 0);  // tick 4 is held until tick 5
+    f.run(1);
+    CHECK(cap(l + 4) == 12286);
+    CHECK(cap(l + 5) == 16382);
+    CHECK(cap(spu2::capture::OUT_L + 3) == 0);  // core 0 plays nothing
+}
+
 TEST_CASE("SPU2: loop flags - NAX walks blocks, END without REPEAT sets ENDX and silences") {
     Fix f;
     const u8 d[14] = {0x11};  // non-zero first samples

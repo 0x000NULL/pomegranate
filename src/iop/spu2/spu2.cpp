@@ -26,7 +26,8 @@
 //    clears it, so it cannot be a plain output mute.
 //  - Core 1's external input is core 0's output (freesd comment on AVOL),
 //    after core 0's master volume, regardless of ATTR bit 0.
-//  - Voice "output" and core output capture areas in SPU RAM are not written.
+//  - Core output L/R is captured into SPU RAM rings (iop_regs.h
+//    spu2::capture); the voice capture areas are not written.
 #include "iop/spu2/spu2.h"
 
 #include <algorithm>
@@ -376,6 +377,23 @@ void Spu2::sample_tick() {
         ol += mul15(k.rev.out_l, static_cast<s16>(volreg(c, spu2::vol::EVOLL)));
         orr += mul15(k.rev.out_r, static_cast<s16>(volreg(c, spu2::vol::EVOLR)));
 
+        // Output capture rings (iop_regs.h spu2::capture), before the master
+        // volume (TODO(verify): psx-spx's CD capture is before volume). An
+        // even sample is held and lands with the odd one as one 32-bit pair.
+        const u32 pos = static_cast<u32>(samples_) & (spu2::capture::RING - 1u);
+        if (!(pos & 1u)) {
+            k.cap_hold[0] = static_cast<s16>(sat16(ol));
+            k.cap_hold[1] = static_cast<s16>(sat16(orr));
+        } else {
+            const u32 cap = c * spu2::capture::CORE_STRIDE + pos - 1u;
+            wram16(cap + spu2::capture::OUT_L, static_cast<u16>(k.cap_hold[0]));
+            wram16(cap + spu2::capture::OUT_L + 1u, static_cast<u16>(sat16(ol)));
+            wram16(cap + spu2::capture::OUT_R, static_cast<u16>(k.cap_hold[1]));
+            wram16(cap + spu2::capture::OUT_R + 1u, static_cast<u16>(sat16(orr)));
+            check_irq(cap + spu2::capture::OUT_L, 2);
+            check_irq(cap + spu2::capture::OUT_R, 2);
+        }
+
         const s32 fin_l = sat16(mul15(sat16(ol), master_volume(c, 0)));
         const s32 fin_r = sat16(mul15(sat16(orr), master_volume(c, 1)));
         ext_l = fin_l;
@@ -438,7 +456,7 @@ void ser_env(Stream& s, s32& level, u32& counter) {
 }  // namespace
 
 void Spu2::serialize(Stream& s) {
-    if (!s.section_begin("SPU2", 3)) return;
+    if (!s.section_begin("SPU2", 4)) return;
     s.array(regs_);
     s.bytes(ram_, kRamBytes);
     s.array(tsa_);
@@ -483,6 +501,7 @@ void Spu2::serialize(Stream& s) {
         s.value(k.adma.pos);
         s.value(k.adma.blocks);
         s.value(k.adma.underruns);
+        s.array(k.cap_hold);
     }
     s.value(last_);
     s.value(samples_);

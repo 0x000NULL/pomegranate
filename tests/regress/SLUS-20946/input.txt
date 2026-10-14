@@ -1,0 +1,18 @@
+# Grand Theft Auto: San Andreas (SLUS-20946), C2 lane L1: fresh memory card.
+# Start and Cross skip the intro credits into a new game (no menu frame is
+# left on screen), the load screen and the opening airport cutscene play
+# until Cross skips the rest at 7100, and the game begins in the Jefferson
+# alley at ~7300; the left stick held up 7700-7820 walks Carl forward.
+# Grammar: common/input.h.
+1900 0 start
+1920 0 none
+2200 0 cross
+2220 0 none
+2500 0 start
+2520 0 none
+2800 0 cross
+2820 0 none
+7100 0 cross
+7120 0 none
+7700 0 ly=0
+7820 0 none

@@ -1481,10 +1481,16 @@ bool rint::call_io_impl(IopHle& h, Lib lib, u16 ord, Site) {
                 return true;
             }
             case ord::cdvdman::sceCdSync: h.ret(0); return true;
-            case ord::cdvdman::sceCdSearchFile: {
+            case ord::cdvdman::sceCdSearchFile:
+            case ord::cdvdman::sceCdLayerSearchFile: {
+                // ps2sdk: SearchFile is LayerSearchFile(fp, name, 0). The
+                // images are single-layer (sceCdReadDvdDualInfo above), so a
+                // layer-1 search finds nothing.
+                const bool layer1 = ord == ord::cdvdman::sceCdLayerSearchFile && h.arg(2) != 0;
                 const std::string path = buf_string(h, h.arg(1), 256);
-                const bool ok = cd_fill_file(h, path, h.arg(0));
-                LOG(cdvd, "cdvdman sceCdSearchFile \"%s\" -> %d", path.c_str(), ok ? 1 : 0);
+                const bool ok = !layer1 && cd_fill_file(h, path, h.arg(0));
+                if (layer1) zero_ram(h, h.arg(0), 32);
+                LOG(cdvd, "cdvdman sceCdSearchFile \"%s\" layer %u -> %d", path.c_str(), layer1 ? 1u : 0u, ok ? 1 : 0);
                 h.ret(ok ? 1 : 0);
                 return true;
             }

@@ -59,7 +59,7 @@ public:
     u32 read(u32 addr, unsigned bytes) override;
     void write(u32 addr, unsigned bytes, u32 value) override;
     const char* name() const override { return "iop.spu2"; }
-    void serialize(Stream& s);  ///< "SPU2" v3
+    void serialize(Stream& s);  ///< "SPU2" v4 (v3 + the capture pair hold)
 
     /// Produce every sample up to EE-clock time `t`.
     void run_to(Cycles t);
@@ -143,6 +143,7 @@ private:
         s32 noise_timer = 0;
         Reverb rev;
         Adma adma;
+        s16 cap_hold[2]{};    ///< output capture: the even sample (L, R) waiting for its pair
     };
 
     static unsigned core_of(u32 addr);

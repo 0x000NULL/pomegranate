@@ -1,0 +1,16 @@
+# Bully (SLUS-21269), C2 lane L1: fresh memory card.
+# Start and Cross at the title skip the intro into a new game, the Jimmy
+# loading screen and the opening cutscenes play (the car ride, the arrival
+# at the gate), and the game begins in front of the school at ~7000; the
+# left stick held up 7100-7220 walks Jimmy forward.
+# Grammar: common/input.h.
+1900 0 start
+1920 0 none
+2200 0 cross
+2220 0 none
+2500 0 start
+2520 0 none
+2800 0 cross
+2820 0 none
+7100 0 ly=0
+7220 0 none

@@ -1,0 +1,16 @@
+# Grand Theft Auto: Vice City (SLUS-20552), C2 lane L1: fresh memory card.
+# Start and Cross skip the intro credits into a new game (no menu frame is
+# left on screen), the load screen and the opening cutscene play until Cross
+# skips it at 6100, the Vice Beach cutscene plays, and the game begins outside
+# Ken's office at ~7400; the left stick held up 8100-8220 walks Tommy forward.
+# Grammar: common/input.h.
+3700 0 start
+3706 0 none
+4000 0 cross
+4020 0 none
+4300 0 start
+4320 0 none
+6100 0 cross
+6120 0 none
+8100 0 ly=0
+8220 0 none

@@ -994,6 +994,25 @@ inline constexpr u32 BLOCK_BYTES = 1024;
 constexpr u32 memin(unsigned core) { return core == 0 ? MEMIN_CORE0 : MEMIN_CORE1; }
 }  // namespace adma
 
+/// Output capture areas below MEMIN (halfword addresses 0000h-1FFFh are
+/// reserved; the PS1 SPU's are four 200h-sample rings at 0000h-07FFh,
+/// psx-spx "SPU Memory layout"). Each core gets eight 200h-halfword areas
+/// (core 0 at 0000h, core 1 at 1000h); the mixer writes its output L/R into
+/// areas 4 and 5 at (sample counter & 1FFh), two samples at a time (the even
+/// one is held and written with the odd one).
+/// TODO(verify) all three guesses: which area holds which signal, the area
+/// size and the pair write. GTA Vice City's SAMPMAN2 (getsyncoffset) polls
+/// core 1 area 4 (byte 3000h) for a noise voice panned left, and detects the
+/// ring wrap by a change of its first 32-bit word; with one-halfword writes
+/// that word changes twice per wrap whenever the IOP polls faster than a
+/// sample, and the calibration never passes.
+namespace capture {
+inline constexpr u32 CORE_STRIDE = 0x1000;
+inline constexpr u32 OUT_L = 0x800;
+inline constexpr u32 OUT_R = 0xA00;
+inline constexpr u32 RING = 0x200;  ///< samples per area
+}  // namespace capture
+
 /// MMIX (core + 0x198) bits. Which pair of bits feeds which source is from
 /// the drivers: libspu2 AutoDMA sets 0xC0 when it starts sound-data input and
 /// clears 0xF0 on stop; freesd sets core 1 = 0xFFC (external input = core

@@ -2,6 +2,10 @@
   "image": "Bully (USA).chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 1800, "crc": "c87df159", "note": "intro title card: gold BULLY logo over the Bullworth crest (not a menu; after skipping the intro the Jimmy loading screen never finishes, lane K2 report)" }
+    { "frame": 1800, "crc": "c87df159", "note": "intro title card: gold BULLY logo over the Bullworth crest (not a menu; Start and Cross skip the intro into a new game)" },
+    { "frame": 2100, "crc": "615d4e19", "note": "opening cutscene: Jimmy's mother in the leopard-print coat in the car" },
+    { "frame": 4900, "crc": "6c2848ce", "note": "cutscene at the school gate: Jimmy and the woman in black under the stone arch" },
+    { "frame": 7040, "crc": "acacdbf0", "tier": "T2", "note": "in game: Jimmy in front of the school, radar crest, move-Jimmy help text" },
+    { "frame": 7300, "crc": "ba2d9524", "tier": "T2", "note": "after the left stick held up 7100-7220: Jimmy walked toward the fence, the analog-speed help text" }
   ]
 }
