@@ -1,36 +1,35 @@
-# Midnight Club 3 DUB Edition Remix (SLUS-21355), fresh card: legal/logo ->
-# street fly-through -> PRESS START BUTTON title (~850) -> profile list ->
-# Continue Without Saving -> main menu (~1850). Grammar: common/input.h.
-1200 0 start
-1210 0 none
-# Profile list: five Create Profile slots, then Continue Without Saving.
-1400 0 down
-1406 0 none
-1430 0 down
-1436 0 none
-1460 0 down
-1466 0 none
-1490 0 down
-1496 0 none
-1520 0 down
-1526 0 none
-1600 0 cross
-1610 0 none
-# Main menu: down twice to Arcade, Cross. Arcade page 1 (San Diego, Cruise,
-# Players 1, P1 Stock Eclipse): Cross. Page 2 (time of day, weather,
-# pedestrians, traffic all default): Cross. Start: Cross. Free roam loads.
-1920 0 down
-1926 0 none
-1950 0 down
-1956 0 none
-1990 0 cross
-1996 0 none
-2320 0 cross
-2326 0 none
-3820 0 cross
-3826 0 none
-5320 0 cross
-5326 0 none
-# Free roam: Cross (accelerate) held for 240 frames, the Eclipse drives off (T2).
-7330 0 cross
-7570 0 none
+# Midnight Club 3 DUB Edition Remix (SLUS-21355), fresh card: Rockstar logo
+# movies and the intro FMV (Start at 1100 skips it; they play since the
+# layer-1 volume is found) -> legal/logo -> street fly-through -> PRESS START
+# BUTTON title (~1800) -> profile list -> Continue Without Saving -> main menu
+# (~2800). Grammar: common/input.h.
+1100 0 start
+1110 0 none
+2150 0 start
+2160 0 none
+2350 0 down
+2356 0 none
+2380 0 down
+2386 0 none
+2410 0 down
+2416 0 none
+2440 0 down
+2446 0 none
+2470 0 down
+2476 0 none
+2550 0 cross
+2560 0 none
+2870 0 down
+2876 0 none
+2900 0 down
+2906 0 none
+2940 0 cross
+2946 0 none
+3270 0 cross
+3276 0 none
+4770 0 cross
+4776 0 none
+6270 0 cross
+6276 0 none
+8280 0 cross
+8520 0 none

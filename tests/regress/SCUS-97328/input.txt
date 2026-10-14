@@ -1,0 +1,77 @@
+# Gran Turismo 4 (SCUS-97328), fresh memory card. The launcher ExecPS2s the
+# game (DECISIONS #100); it needs the dual-layer answer to find GT4.VOL. OK on
+# the no-game-data prompt (1800), name entry: left to L, Cross types it,
+# right to Enter, OK (2600), then the autosave/introduction notices; Cross
+# (8500) picks Start on the last one, Start skips the opening movie (9300/9900)
+# to the title menu; Cross on Arcade Mode (10500) opens the Mode Selection.
+1800 0 cross
+1810 0 none
+2150 0 left
+2160 0 none
+2200 0 cross
+2210 0 none
+2250 0 right
+2260 0 none
+2300 0 cross
+2310 0 none
+2600 0 cross
+2610 0 none
+2900 0 cross
+2910 0 none
+3200 0 start
+3210 0 none
+3500 0 cross
+3510 0 none
+4000 0 cross
+4010 0 none
+4600 0 start
+4610 0 none
+5200 0 start
+5210 0 none
+5800 0 cross
+5810 0 none
+6400 0 cross
+6410 0 none
+6700 0 cross
+6710 0 none
+7000 0 cross
+7010 0 none
+7300 0 cross
+7310 0 none
+7600 0 start
+7610 0 none
+7900 0 cross
+7910 0 none
+8200 0 cross
+8210 0 none
+8500 0 cross
+8510 0 none
+9300 0 start
+9310 0 none
+9900 0 start
+9910 0 none
+10500 0 cross
+10510 0 none
+# Single Race: Cross through the track and car selection and the driving
+# options (11200-13300) into the pre-race screen, Cross on the wheel (14200)
+# starts the rolling start; Cross held 15400-16400 drives the Ford Ka.
+11200 0 cross
+11210 0 none
+11500 0 cross
+11510 0 none
+11800 0 cross
+11810 0 none
+12100 0 cross
+12110 0 none
+12400 0 cross
+12410 0 none
+12700 0 cross
+12710 0 none
+13000 0 cross
+13010 0 none
+13300 0 cross
+13310 0 none
+14200 0 cross
+14210 0 none
+15400 0 cross
+16400 0 none

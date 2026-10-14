@@ -1,0 +1,30 @@
+# Need for Speed: Most Wanted (SLUS-21351), fresh memory card. Through the
+# intro and the profile/alias prompts to the main menu (~2700); right twice
+# to Quick Race, Quick Play, then cross through the race setup into a race
+# (~5300); cross held 5500-5900 accelerates.
+1500 0 start
+1510 0 none
+1800 0 cross
+1810 0 none
+2100 0 start
+2110 0 none
+2400 0 cross
+2410 0 none
+3100 0 right
+3110 0 none
+3200 0 right
+3210 0 none
+3300 0 cross
+3310 0 none
+3600 0 cross
+3610 0 none
+3900 0 cross
+3910 0 none
+4200 0 cross
+4210 0 none
+4500 0 cross
+4510 0 none
+4800 0 cross
+4810 0 none
+5500 0 cross
+5900 0 none

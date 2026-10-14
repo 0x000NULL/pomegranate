@@ -46,3 +46,5 @@ files), then cite them at the marker.
 | 36 | DMA-read SPU2 RAM bytes 0000h-3FFFh while core 1 plays a ramp or noise voice: which capture area holds which signal, the ring size, and whether ring writes land one sample or two at a time. | SPU2 output capture (DECISIONS #149) |
 | 37 | Put a DIRECT VIFcode at word 1 or 2 of a quadword with its GIF data right behind it (not quadword aligned) and record what PATH2 receives. | VIF DIRECT data alignment (DECISIONS #150) |
 | 38 | Run UNPACK under CYCLE 0 and under STCYCL(0, n) for n > 0 with more data than needed and count the words VIF1 consumes; also read VIF0/VIF1 CYCLE right after a game boots. | VIF CL 0 writes and the BIOS CYCLE (DECISIONS #150) |
+| 39 | Call FILEIO getstat on a `cdrom0:` file and a directory from the EE, and record the returned value and every byte of the 64-byte io_stat. | FILEIO getstat on cdrom (DECISIONS #151) |
+| 40 | On a dual-layer DVD (e.g. Gran Turismo 4), call sceCdReadDvdDualInfo and record on_dual and layer1_start, plus the LSN of layer 1's volume descriptor. | DVD9 layer1_start (DECISIONS #151) |

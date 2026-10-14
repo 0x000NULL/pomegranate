@@ -2,14 +2,14 @@
   "image": "Midnight Club 3 - DUB Edition Remix .chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 300, "crc": "4c448c2b", "note": "Midnight Club 3 DUB Edition Remix logo over the legal text" },
-    { "frame": 1100, "crc": "e3d0a0cb", "tier": "T1", "note": "title screen: Midnight Club 3 DUB edition REMIX logo on the lit office tower at night, PRESS START BUTTON (reached since DECISIONS #80)" },
-    { "frame": 1500, "crc": "f972d3b0", "note": "after Start: profile list, five Create Profile slots and Continue Without Saving, cursor moving down (fresh card)" },
-    { "frame": 1880, "crc": "66280a31", "tier": "T1", "note": "main menu after Continue Without Saving: Career, Tokyo Challenge, Arcade, Race Editor, Options, Quit Game over the tower" },
-    { "frame": 2300, "crc": "dc1e48fa", "note": "Arcade setup page: San Diego, Cruise, Players 1, P1 Stock Eclipse on the tower facade" },
-    { "frame": 3800, "crc": "2846b098", "note": "Arcade second page: Time Of Day, Weather default, Pedestrians On, Traffic On" },
-    { "frame": 5300, "crc": "e479a3b2", "note": "Arcade Start page, OK and Back prompts" },
-    { "frame": 7320, "crc": "03a945f5", "tier": "T2", "note": "San Diego cruise, player control: red Eclipse parked facing the six-one-nine customs garage, minimap and speedometer HUD, traffic passing; no input held" },
-    { "frame": 7560, "crc": "5aebe5ac", "tier": "T2", "note": "after 230 frames of Cross held: the Eclipse has driven across the road to the garage entrance (since DECISIONS #125 a pickup crosses in front of it where the gear-3 HUD and a pedestrian were before)" }
+    { "frame": 1250, "crc": "b75b6c9f", "note": "Midnight Club 3 DUB Edition Remix logo over the legal text" },
+    { "frame": 2050, "crc": "f8aae074", "tier": "T1", "note": "title screen: Midnight Club 3 DUB edition REMIX logo on the lit office tower at night, PRESS START BUTTON (reached since DECISIONS #80; after the intro FMV since the layer-1 volume is found)" },
+    { "frame": 2450, "crc": "647c028a", "note": "after Start: profile list, five Create Profile slots and Continue Without Saving, cursor moving down (fresh card)" },
+    { "frame": 2830, "crc": "7344fb7f", "tier": "T1", "note": "main menu after Continue Without Saving: Career, Tokyo Challenge, Arcade, Race Editor, Options, Quit Game over the tower" },
+    { "frame": 3250, "crc": "00c63f99", "note": "Arcade setup page: San Diego, Cruise, Players 1, P1 Stock Eclipse on the tower facade" },
+    { "frame": 4750, "crc": "1196352f", "note": "Arcade second page: Time Of Day, Weather default, Pedestrians On, Traffic On" },
+    { "frame": 6250, "crc": "4c84146d", "note": "Arcade Start page, OK and Back prompts" },
+    { "frame": 8270, "crc": "9cef8401", "tier": "T2", "note": "San Diego cruise, player control: red Eclipse parked facing the six-one-nine customs garage, minimap and speedometer HUD, traffic passing; no input held" },
+    { "frame": 8510, "crc": "38b3ad98", "tier": "T2", "note": "after 230 frames of Cross held: the Eclipse has driven across the road to the garage entrance (since DECISIONS #125 a pickup crosses in front of it where the gear-3 HUD and a pedestrian were before)" }
   ]
 }

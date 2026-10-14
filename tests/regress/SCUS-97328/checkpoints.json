@@ -1,0 +1,13 @@
+{
+  "image": "Gran Turismo 4 .chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 900, "crc": "1445d143", "note": "Info box on the grey checker background: No GT4 game data found on memory card ... Do you wish to create game data? Cancel / OK" },
+    { "frame": 2100, "crc": "6950934a", "note": "Welcome to Gran Turismo 4: NAME ENTRY keyboard, empty name field" },
+    { "frame": 10000, "crc": "79bdaf79", "tier": "T1", "note": "title menu: GT logo and GRAN TURISMO 4 over the grey car background, Arcade Mode / Gran Turismo Mode" },
+    { "frame": 11000, "crc": "a9ecb1dd", "note": "Arcade Mode Selection: Single Race, Time Trial, 2 Player Battle, Multi-LAN Race" },
+    { "frame": 14000, "crc": "a8c927de", "note": "pre-race screen: Nurburgring Nordschleife Single Race grid, six cars, Ford Ka 01 sixth, the wheel icon selected" },
+    { "frame": 15000, "crc": "f517bef6", "note": "rolling start: the purple Ford Ka from behind, FULL THROTTLE, position 6 lap 1/2, 37 mph" },
+    { "frame": 16300, "crc": "43083cb6", "tier": "T2", "note": "racing after 900 frames of Cross: 47 mph in 3rd, 0 10.683 on the clock, the Achtung Ring-Besucher sign ahead, mirror at the top" }
+  ]
+}

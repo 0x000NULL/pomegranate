@@ -150,6 +150,26 @@ bool disc_read(const IopHle& h, u32 lsn, u32 offset, u32 n, u8* out) {
     return true;
 }
 
+/// sceCdReadDvdDualInfo's layer1_start for a flat image, 0 = single layer.
+/// The drive reads it from the disc's physical format (ps2sdk cdvdman
+/// DvdDual_infochk: the TOC). A flat image has no TOC, but layer 1 of a
+/// dual-layer PS2 DVD carries its own ISO9660 volume whose descriptor sits
+/// at layer1_start + 16: Gran Turismo 4 reads its GT4L1.VOL volume from
+/// there (0x548e20), and its image has that descriptor right at the end of
+/// the first volume (volume space 0x1418c0), i.e. layer1_start = 0x1418b0.
+/// With it Midnight Club 3 finds its layer-1 movies (ROCKSTAR.PSS, DECISIONS
+/// #71) and God of War II its title movie. TODO(verify): a layer 0 longer
+/// than its first volume.
+u32 dvd_layer1_start(const IopHle& h) {
+    if (disc_type(h) != kDiskPs2Dvd) return 0;
+    const disc::Iso9660* iso = h.disc();
+    const u32 v0 = iso->volume_sectors();
+    if (v0 <= 16 || v0 >= iso->device()->sector_count()) return 0;
+    u8 pvd[6];
+    if (!disc_read(h, v0, 0, sizeof pvd, pvd) || std::memcmp(pvd, "\1CD001", 6) != 0) return 0;
+    return v0 - 16;
+}
+
 // --- descriptors ---------------------------------------------------------------------------------
 
 std::string upper(std::string s) {
@@ -388,6 +408,28 @@ void fio_result(IopHle& h, u32 sema, u32 fno, u32 res_dest, u32 res_size, s32 re
     rint::send_cmd(h, kFioResultCmd, pkt, 16, 0, 0, 0, true);
 }
 
+/// getstat over the HLE devices: fills the 64-byte io_stat at IOP `out`
+/// {mode, attr, size, ctime[8], atime[8], mtime[8], hisize, private[6]} the
+/// way cdvdman's cdrom driver does (ps2sdk iop/cdvd/cdvdman cdrom_getstat:
+/// mode IFREG or IFDIR|IX*, plus IR*). It returns 0, not that driver's 1:
+/// Shadow of the Colossus (0x1013f8) treats any non-zero getstat result as
+/// a failure. TODO(verify): the result Sony's FILEIO passes back, and the
+/// times, left 0 (cdvdman copies the directory record's date; DirEntry has
+/// none).
+s32 fio_getstat(IopHle& h, const std::string& name, u32 out) {
+    std::string dev, path;
+    split_device(name, dev, path);
+    if (!is_cdrom(dev)) return -kENODEV;
+    const disc::Iso9660* iso = h.disc();
+    if (!iso) return -kENODEV;
+    const disc::DirEntry* e = iso->find(path.empty() ? std::string("\\") : path);
+    if (!e) return -kENOENT;
+    constexpr u32 kIfReg = 0x2000, kIfDir = 0x1000, kIxAll = 0x49, kIrAll = 0x124;
+    h.wr32(out, (e->is_dir ? kIfDir | kIxAll : kIfReg) | kIrAll);
+    h.wr32(out + 8, e->size);
+    return 0;
+}
+
 void fio_read_start(IopHle& h, const RCall& c, bool sony, Site site);
 
 void fileio_call(IopHle& h, const RCall& c, Site site) {
@@ -457,6 +499,17 @@ void fileio_call(IopHle& h, const RCall& c, Site site) {
                                    h.rd32(in + 20));
             reply_words(h, c, {1});
             fio_result(h, sema, 4, res_dest, res_size, r, 0);
+            return;
+        }
+        case 12: {  // getstat {stat_ptr@12, name@16}
+            // Block +20 = stat_ptr, +24 = the 64-byte io_stat the EE handler
+            // copies there (Shadow of the Colossus's client, 0x10a5d4).
+            const u32 slot = h.r.fio_next;
+            const u32 blk = rlay::kFioBlock + slot * 0x440u;
+            zero_ram(h, blk, 0x440);
+            h.wr32(blk + 20, h.rd32(in + 12));
+            reply_words(h, c, {1});
+            fio_result(h, sema, 12, res_dest, res_size, fio_getstat(h, buf_string(h, in + 16, 1024), blk + 24), 72);
             return;
         }
         default:
@@ -1016,7 +1069,13 @@ void cd_scmd(IopHle& h, const RCall& c) {
         case 34: h.wr32(out, 1); break;                                 // Mmode
         case 35: h.wr32(out, 1); break;                                 // ChangeThreadPriority
         case 37: h.wr32(out, 1); break;                                 // SetTimeout
-        case 39: h.wr32(out, 1); h.wr32(out + 4, 0); h.wr32(out + 8, 0); break;  // ReadDvdDualInfo: single layer
+        case 39: {  // ReadDvdDualInfo {result, on_dual, layer1_start}
+            const u32 l1 = dvd_layer1_start(h);
+            h.wr32(out, 1);
+            h.wr32(out + 4, l1 ? 1u : 0u);
+            h.wr32(out + 8, l1);
+            break;
+        }
         default:
             LOG(sif, "cdvdfsv S-cmd %u not implemented", c.fno);
             STUB("iop.cdvdfsv", "S-command not implemented (retres 0)");
@@ -1470,13 +1529,12 @@ bool rint::call_io_impl(IopHle& h, Lib lib, u16 ord, Site) {
                 return true;
             }
             case ord::cdvdman::sceCdReadDvdDualInfo: {
-                // M6: (int *on_dual, u32 *layer1_start). The images are flat
-                // LSN spaces with no layer information: answer single-layer
-                // (on_dual 0, layer1_start 0; ps2sdk returns 1 for a CD
-                // without looking). TODO(verify): DVD9 images (God of War)
-                // would say dual on hardware.
-                if (h.arg(0)) h.wr32(h.arg(0), 0);
-                if (h.arg(1)) h.wr32(h.arg(1), 0);
+                // M6: (int *on_dual, u32 *layer1_start); ps2sdk returns 1 for
+                // a CD without looking. Dual-layer from the image's second
+                // volume (dvd_layer1_start).
+                const u32 l1 = dvd_layer1_start(h);
+                if (h.arg(0)) h.wr32(h.arg(0), l1 ? 1u : 0u);
+                if (h.arg(1)) h.wr32(h.arg(1), l1);
                 h.ret(h.disc() ? 1 : 0);
                 return true;
             }

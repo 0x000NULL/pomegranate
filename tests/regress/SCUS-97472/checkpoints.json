@@ -1,0 +1,8 @@
+{
+  "image": "Shadow of the Colossus.chd",
+  "mc1": "fresh",
+  "checkpoints": [
+    { "frame": 1800, "crc": "2d14cbc2", "tier": "T1", "note": "title menu: SHADOW OF THE COLOSSUS over the bridge, New Game / Load Game / Options" },
+    { "frame": 6600, "crc": "ee987cf3", "tier": "T2", "note": "in play at the shrine: Wander walked up to the altar with Mono on it (up held from 6300)" }
+  ]
+}

@@ -1,0 +1,15 @@
+# Shadow of the Colossus (SCUS-97472), fresh memory card. Start skips the
+# attract intro to the title (New Game at 2000); Start at 4100 skips the
+# opening cutscene and play starts at the shrine altar (~4350).
+1500 0 start
+1510 0 none
+2000 0 cross
+2010 0 none
+4100 0 start
+4110 0 none
+4300 0 start
+4310 0 none
+4500 0 cross
+4510 0 none
+6300 0 ly=0
+6500 0 none
