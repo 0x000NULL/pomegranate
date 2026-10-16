@@ -21,3 +21,7 @@
 5610 0 none
 5900 0 start
 5910 0 none
+# C2 lane L2: the opening now hands over to play on the space station deck (~6300); the left
+# stick forward from 9100 runs Ratchet along the deck.
+9100 0 ly=0
+9220 0 none

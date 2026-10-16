@@ -1,0 +1,13 @@
+{
+  "image": "Ratchet & Clank - Up Your Arsenal.chd",
+  "checkpoints": [
+    { "frame": 600, "crc": "77668857", "note": "no memory card notice: 'Ratchet & Clank: Up Your Arsenal requires 600 KB of free space ... Press any button to continue'" },
+    { "frame": 1350, "crc": "952fddd7", "note": "Insomniac Games logo over a starfield" },
+    { "frame": 2100, "crc": "509ae193", "tier": "T1", "note": "title: Ratchet and Clank in front of the ship on a city rooftop, Press START" },
+    { "frame": 4400, "crc": "91a9d0f2", "note": "main menu: Load Game, New Game, Multiplayer, Multiplayer Tutorial, Options" },
+    { "frame": 4900, "crc": "a257ef1d", "note": "No Memory Card (PS2) inserted ... Continue anyway? box, X Yes, triangle No" },
+    { "frame": 6450, "crc": "cbc5214f", "note": "in-engine opening: Ratchet on the couch in the apartment, Clank by the table" },
+    { "frame": 9540, "crc": "4ea58844", "note": "in play on Veldin: Ratchet standing in the desert, the battle ahead" },
+    { "frame": 9720, "crc": "48d08fe0", "tier": "T2", "note": "after the left stick forward from 9600: Ratchet has run up to the battle, Welcome back to the Solana Galaxy message" }
+  ]
+}

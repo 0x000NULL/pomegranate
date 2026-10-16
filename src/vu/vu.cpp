@@ -39,8 +39,9 @@
 //     ops read them (ps2tek: integer latency 1 through the bypass), except
 //     that a conditional branch (IBEQ/IBNE/IBLTZ/IBGTZ/IBLEZ/IBGEZ) issued
 //     on the cycle right after an integer calculation op (IADD, ISUB,
-//     IADDI, IADDIU, ISUBIU, IAND, IOR) that wrote one of its operands
-//     reads that register's value from BEFORE the write (branch_vi).
+//     IADDI, IADDIU, ISUBIU, IAND, IOR) or an MTIR that wrote one of its
+//     operands reads that register's value from BEFORE the write
+//     (branch_vi).
 //     Evidence: Kingdom Hearts II's VU1 microcode (SLUS-21005) decrements a
 //     vertex counter and branches on it in the next pair in two unrolled
 //     loops (`iaddi vi2, vi2, -1` / `ibeq vi2, vi0, exit` with a
@@ -51,10 +52,18 @@
 //     bone count of 1 decrements through 0 and spins for 65536 iterations,
 //     writing past the output buffer. ps2autotests branch.expected pins
 //     JALR to the NEW value (IADDI vi1, 6 then JALR vi1 jumps to 6), so
-//     JR/JALR read vi directly. TODO(verify): whether other VI writers
-//     (ILW/ILWR, LQI/LQD/SQI/SQD increments, MTIR, FS*/FM*/FC*, BAL/JALR
-//     links) behave the same, and whether a stall between the two pairs
-//     makes the branch see the new value (modelled: it does).
+//     JR/JALR read vi directly. MTIR (C2): Ratchet & Clank: Going
+//     Commando's level microprogram (SCUS-97268) moves each vertex's
+//     end-of-strip marker into a VI and tests it with IBLTZ in the next
+//     pair in a software-pipelined loop whose first marker is moved in the
+//     delay slot of the branch into the loop; only with the old-value read
+//     does the test see that marker, and with the new value a 5-vertex
+//     strip runs on through the rest of VU1 memory and the GIF chain it
+//     kicks never ends (the game hangs black after the opening).
+//     TODO(verify): whether other VI writers (ILW/ILWR, LQI/LQD/SQI/SQD
+//     increments, FS*/FM*/FC*, BAL/JALR links) behave the same, and
+//     whether a stall between the two pairs makes the branch see the new
+//     value (modelled: it does).
 //   - E bit: the next pair (delay slot) executes, then the program ends;
 //     TPC = the pair that would run next (the branch target when a branch
 //     is pending). An E/D/T bit inside the E delay slot is ignored.
@@ -65,11 +74,14 @@
 //     DSTOP/TSTOP, INTC VU0/VU1 raised at the end; with the enable clear
 //     the bit is ignored.
 //   - XGKICK starts a PATH1 transfer that proceeds concurrently: the first
-//     quadword moves on the cycle after the XGKICK pair, then one every
-//     kPath1CyclesPerQw cycles (TODO(verify) rate), each read from VU1
-//     memory when it moves, so a later store to a quadword the GIF has not
-//     reached yet is transferred (Ratchet & Clank writes the chain's EOP tag
-//     in the E-bit delay slot after XGKICK). Due quadwords move at every
+//     quadword moves after the pair that follows the XGKICK pair (XGKICK
+//     goes down the FMAC pipeline, ps2tek "XGKICK Pipeline"; TODO(verify)
+//     the exact cycle), then one every kPath1CyclesPerQw cycles
+//     (TODO(verify) rate), each read from VU1 memory when it moves, so a
+//     later store to a quadword the GIF has not reached yet is transferred
+//     (Ratchet & Clank writes the chain's EOP tag in the E-bit delay slot
+//     after XGKICK; Going Commando's sprite program writes it into the
+//     kicked GIFtag itself there, C2). Due quadwords move at every
 //     pair, at run_to (also after the program ended) and on gif_path_free;
 //     a refused push resumes from its retry time. A second XGKICK while one is
 //     pending executes its pair and then stalls the unit until the first
@@ -392,6 +404,7 @@ void Vu::write_fbrst(u32 bits) {
 
 void Vu::run_to(Cycles t) {
     const phase::Scope ph(phase::Vu);
+    const RunScope rs(in_run_);
     while (running_ && clock_ < t) {
         bool resolved = false;
         if (kick_stall_) {
@@ -423,6 +436,7 @@ bool Vu::resolve_kick_stall(Cycles limit) {
 
 bool Vu::run_to_idle(u64 max_pairs) {
     const phase::Scope ph(phase::Vu);
+    const RunScope rs(in_run_);
     u64 n = 0;
     while (running_) {
         if (n >= max_pairs) {
@@ -441,6 +455,7 @@ bool Vu::run_to_idle(u64 max_pairs) {
 
 bool Vu::run_to_mbit(u64 max_pairs) {
     const phase::Scope ph(phase::Vu);
+    const RunScope rs(in_run_);
     u64 n = 0;
     while (running_) {
         if (n >= max_pairs) {
@@ -657,7 +672,10 @@ void Vu::step_body(const Decoded& d) {
                 set_vf(d.ft, q);
                 break;
             }
-            case FastOp::MTIR: set_vi(d.it, vf_bits(d.fs).w[d.imm & 3u]); break;
+            case FastOp::MTIR:  // the next pair's branch reads the old value (branch_vi)
+                set_vi(d.it, vf_bits(d.fs).w[d.imm & 3u]);
+                f_alu = f_vi;
+                break;
             default: {  // MFIR
                 const u32 v = static_cast<u32>(static_cast<s32>(static_cast<s16>(vi[d.is])));
                 u128 q;
@@ -820,7 +838,10 @@ void Vu::step_body(const Decoded& d) {
                     kick_stall_ = true;
                     kick_stall_qaddr_ = lo.xgkick_qaddr;
                 } else {
-                    xgkick_start(lo.xgkick_qaddr, clock_);  // clock_: the cycle after the XGKICK pair
+                    // The transfer starts after the next pair, whose stores it
+                    // sees (XGKICK runs down the FMAC pipeline, ps2tek "XGKICK
+                    // Pipeline"); step() / run_to() move it from then.
+                    xgkick_start(lo.xgkick_qaddr, clock_ + 1);
                 }
             }
         }
@@ -900,7 +921,6 @@ void Vu::xgkick_start(u32 qaddr, Cycles at) {
     kick_.qaddr = qaddr & (data_size() / 16u - 1u);
     kick_.at = at;
     ++xgkicks_;
-    xgkick_continue(at);
 }
 
 Cycles Vu::xgkick_continue(Cycles now) {
@@ -964,6 +984,7 @@ Cycles Vu::xgkick_continue(Cycles now) {
     if (done && kick_stall_) {
         kick_stall_ = false;
         xgkick_start(kick_stall_qaddr_, end);
+        xgkick_continue(end);
     } else if (done && !running_ && end_fn_) {
         // The program ended before its transfer: a VIF1 MSCALF/FLUSH/FLUSHA
         // waiting on PATH1 may go on now.

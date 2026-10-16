@@ -102,6 +102,14 @@ public:
     /// The DMAC, to kick channel n when a stall clears. VIF1 also attaches
     /// itself as channel 1's device -> memory source (M8).
     void set_dmac(ee::EeDmac* dmac);
+    /// C2: called before an UNPACK writes the `qw`-th quadword of the data
+    /// at hand while the VU runs, so the VU is first brought up to the time
+    /// that quadword reaches the VIF (now + qw bus cycles; Machine). Null:
+    /// UNPACK writes at once (unit tests).
+    void set_catch_up(void* self, void (*fn)(void*, u32 qw)) {
+        cu_self_ = self;
+        cu_fn_ = fn;
+    }
     /// The VU's program ended (Machine routes Vu's end hook here): clear VEW,
     /// resume a waiting MSCAL/MPG/FLUSH*, kick the DMAC.
     void vu_ended();
@@ -147,6 +155,9 @@ private:
     // M5 wiring.
     Vu* vu_ = nullptr;
     ee::EeDmac* dmac_ = nullptr;
+    void* cu_self_ = nullptr;
+    void (*cu_fn_)(void*, u32) = nullptr;
+    bool catching_up() const;  ///< an UNPACK must call cu_fn_ quadword by quadword
 
     // M5 (lane F): the UNPACK in progress (vif.cpp "UNPACK").
     u32 up_addr_ = 0;    ///< next write, quadword index (wrapped when used)

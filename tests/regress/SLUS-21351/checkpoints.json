@@ -2,7 +2,7 @@
   "image": "Need for Speed - Most Wanted - Black Edition (USA).chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 3000, "crc": "005624c4", "tier": "T1", "note": "main menu: the silver and blue BMW M3 in the garage, Career selected" },
-    { "frame": 5900, "crc": "a503fe10", "tier": "T2", "note": "Quick Play race under way: the Golf accelerating past the yellow chevron barrier, 4 of 4, 2 percent complete" }
+    { "frame": 3000, "crc": "e3b21969", "tier": "T1", "note": "main menu: the silver and blue BMW M3 in the garage, Career selected" },
+    { "frame": 5900, "crc": "abe45153", "tier": "T2", "note": "Quick Play race under way: the Golf accelerating past the yellow chevron barrier, 4 of 4, 2 percent complete" }
   ]
 }

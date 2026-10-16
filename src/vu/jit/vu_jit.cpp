@@ -690,8 +690,17 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
             switch (d.op) {
                 case F::MOVE:
                 case F::MR32: write_vf(d.ft, d.dest, tmp); break;
-                case F::MTIR:
+                case F::MTIR:  // the next pair's branch reads the old value (branch_vi)
                     a_.load32(RAX, tmp);
+                    if ((d.it & 15u) != 0) {
+                        alu = true;
+                        a_.store8_imm(mem(RBX, o_.ialu_valid), 1);
+                        a_.store8_imm(mem(RBX, o_.ialu_vi), static_cast<u8>(d.it & 15u));
+                        a_.movzx16(RCX, vi(d.it));
+                        a_.store16(mem(RBX, o_.ialu_old), RCX);
+                        a_.lea(RCX, mem(R12, 1));
+                        a_.store64(mem(RBX, o_.ialu_next), RCX);
+                    }
                     set_vi(d.it, RAX);
                     break;
                 default:  // MFIR: vi[is] sign-extended to every lane of dest
@@ -765,7 +774,7 @@ void Compiler::pair(u32 pc, const Decoded& d, bool delay_slot, bool last, X64::L
     }
     if (!alu && !helper) {
         // M12 S5: skipped when an earlier pair of this block already stored
-        // it and nothing since could set it (only IAlu and the helper do).
+        // it and nothing since could set it (only IAlu, MTIR and the helper do).
         if (!ialu_zero_) a_.store8_imm(mem(RBX, o_.ialu_valid), 0);
         ialu_zero_ = true;
     } else {

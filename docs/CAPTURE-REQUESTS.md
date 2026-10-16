@@ -48,3 +48,7 @@ files), then cite them at the marker.
 | 38 | Run UNPACK under CYCLE 0 and under STCYCL(0, n) for n > 0 with more data than needed and count the words VIF1 consumes; also read VIF0/VIF1 CYCLE right after a game boots. | VIF CL 0 writes and the BIOS CYCLE (DECISIONS #150) |
 | 39 | Call FILEIO getstat on a `cdrom0:` file and a directory from the EE, and record the returned value and every byte of the 64-byte io_stat. | FILEIO getstat on cdrom (DECISIONS #151) |
 | 40 | On a dual-layer DVD (e.g. Gran Turismo 4), call sceCdReadDvdDualInfo and record on_dual and layer1_start, plus the LSN of layer 1's volume descriptor. | DVD9 layer1_start (DECISIONS #151) |
+| 41 | In a VU1 program, store to the GIFtag an XGKICK points at from the pair right after the XGKICK pair and from the pair after that, and record which store's value reaches the GS. | XGKICK read cycle (DECISIONS #152) |
+| 42 | Execute MTIR vi1 then IBLTZ/IBEQ on vi1 in the next pair, and record whether the branch sees the old or the new value. | MTIR branch hazard (DECISIONS #152) |
+| 43 | Load an IRX that dumps its own stack below the entry frame and argv's bytes past each string, from a disc boot. | IOP module entry stack and argv (DECISIONS #152) |
+| 44 | While VU1 runs a program that reads data memory in a loop, UNPACK over that memory and record the cycle each quadword lands. | VIF1 UNPACK pace (DECISIONS #152) |

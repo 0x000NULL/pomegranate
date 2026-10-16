@@ -67,8 +67,8 @@
 // chain in VU1 data memory. The transfer runs concurrently with the unit
 // (ps2tek "XGKICK Pipeline") and PATH1 has no buffer (ps2tek "GIF PATH3
 // Masking"), so the GIF reads each quadword from VU1 memory when it moves:
-// one quadword every kPath1CyclesPerQw cycles from the cycle after the
-// XGKICK pair, walking tags until EOP and pushing to Gif::push(1, ...). A
+// one quadword every kPath1CyclesPerQw cycles from the end of the pair after
+// the XGKICK pair (whose stores it sees), walking tags until EOP and pushing to Gif::push(1, ...). A
 // store the program makes before the transfer reaches an address is seen
 // (M8 lane L4: Ratchet & Clank's VU1 writes the list's last GIFtag, EOP,
 // in the delay slot of `XGKICK` + E bit). A refused or partial push leaves
@@ -209,6 +209,9 @@ public:
     /// FBRST FB: stop now (VPU_STAT running clears, end hook fires).
     void force_break();
     bool busy() const { return running_; }
+    /// Inside run_to / run_to_idle / run_to_mbit or an XGKICK transfer step
+    /// (C2: a VIF1 catch-up must not run the unit from its own hooks).
+    bool in_run() const { return in_run_ || in_kick_; }
 
     /// Execute until this unit's clock reaches `t` (EE cycles) or it stops.
     void run_to(Cycles t);
@@ -437,6 +440,13 @@ public:
     /// Derived (host-side), never saved: a load and a reset bump it.
     u64 micro_epoch_ = 1;  ///< 64-bit: never comes round again (H1)
     bool in_kick_ = false;     ///< re-entrancy guard for xgkick_continue (transient: false between calls, not saved)
+    bool in_run_ = false;      ///< in_run() (transient, not saved)
+    struct RunScope {
+        bool& f;
+        bool was;
+        explicit RunScope(bool& flag) : f(flag), was(flag) { f = true; }
+        ~RunScope() { f = was; }
+    };
 
     u64 pairs_ = 0;
     u64 xgkicks_ = 0;

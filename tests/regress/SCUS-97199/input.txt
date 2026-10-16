@@ -53,3 +53,7 @@
 9810 0 none
 10400 0 start
 10410 0 none
+# C2 lane L2: Veldin now draws (the level, Ratchet and the HUD); the left stick forward from
+# 10600 runs Ratchet away from his ship.
+10600 0 ly=0
+10720 0 none

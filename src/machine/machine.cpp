@@ -143,6 +143,7 @@ Machine::Machine(const MachineConfig& cfg)
     vif1_.set_vu(&vu1_);
     vif0_.set_dmac(&dmac_);
     vif1_.set_dmac(&dmac_);
+    vif1_.set_catch_up(this, &Machine::vif1_catch_up);
     gif_.set_path_free_hook(this, &Machine::gif_free_hook);
     gif_.set_state_hook(this, [](void* self) { static_cast<Machine*>(self)->vif1_.gif_path_free(); });
     // M5 (lane I): IPU.
@@ -237,6 +238,16 @@ void Machine::vu_catch_up(Cycles t) {
     sched_.set_clock(vu1_.clock_ptr());
     vu1_.run_to(t);
     sched_.set_clock(nullptr);
+}
+
+void Machine::vif1_catch_up(void* self, u32 qw) {
+    Machine* m = static_cast<Machine*>(self);
+    if (!m->vu1_.busy() || m->vu1_.in_run()) return;
+    const Cycles t = m->sched_.now() + static_cast<Cycles>(qw) * ee::EeDmac::kEeCyclesPerQw;
+    if (m->vu1_.clock() >= t) return;
+    const Cycles* prev = m->sched_.clock_source();
+    m->vu1_ahead(t);
+    m->sched_.set_clock(prev);
 }
 
 void Machine::gif_free_hook(void* self, unsigned path) {

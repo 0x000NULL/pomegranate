@@ -8,6 +8,9 @@
     { "frame": 4800, "crc": "9122ae9c", "note": "in-engine opening: the hangar arch" },
     { "frame": 4980, "crc": "ef75db5b", "note": "in-engine opening: Ratchet and Clank in two armchairs" },
     { "frame": 5520, "crc": "2ce533ec", "note": "after Start skips: a planet in the starfield" },
-    { "frame": 5880, "crc": "053cc307", "note": "in-engine opening: close-up of the orange ship cockpit with Ratchet inside, snowy mountains behind" }
+    { "frame": 5880, "crc": "053cc307", "note": "in-engine opening: close-up of the orange ship cockpit with Ratchet inside, snowy mountains behind" },
+    { "frame": 6600, "crc": "b918b0f5", "note": "in play: Ratchet standing on the space station deck under the arch, HUD 200/200" },
+    { "frame": 9060, "crc": "c7f9db08", "note": "in play: Ratchet still standing on the deck before any stick input" },
+    { "frame": 9180, "crc": "39c60c0f", "tier": "T2", "note": "after the left stick forward from 9100: Ratchet has run along the deck to the window rail, mountains below" }
   ]
 }

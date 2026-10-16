@@ -11,6 +11,9 @@
     { "frame": 6060, "crc": "bbaeeb97", "note": "in-engine opening: Dallas the host in a suit in front of a fallen exterminator on the battlefield" },
     { "frame": 7700, "crc": "7f0d19d6", "note": "in-engine opening, Eleven hours ago aboard the Starship Phoenix: Ratchet and another character in chairs on the bridge" },
     { "frame": 8340, "crc": "740c74c5", "note": "in-engine opening: a woman on the bridge viewscreen, Ratchet at the right edge" },
-    { "frame": 8520, "crc": "3cc02a13", "note": "after Start skips the opening: the level loading screen, a small ship over a starfield" }
+    { "frame": 8520, "crc": "7783002d", "note": "after Start skips the opening: the level loading screen, a small ship over a starfield (C2: re-recorded, the load now proceeds and the ship sits elsewhere in its flight)" },
+    { "frame": 9600, "crc": "1be9f764", "note": "in-engine cutscene after the loading screen: a hand holding a gold DreadZone video screen" },
+    { "frame": 11800, "crc": "638671e3", "note": "in play in the DreadZone arena: HUD 200/200, Dual Vipers, tutorial text Use Right stick to look Left, an orange left arrow on the platform ring" },
+    { "frame": 12100, "crc": "b18f33d3", "tier": "T2", "note": "after the right stick held left from 11900: the view has turned left and the tutorial says Right stick to look Right, R1 to fire" }
   ]
 }

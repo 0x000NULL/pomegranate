@@ -459,6 +459,31 @@ TEST_CASE("VU core: a conditional branch right after an integer op reads the old
     }
 }
 
+TEST_CASE("VU core: a conditional branch right after MTIR reads the old VI value") {
+    // C2 (Going Commando's strip loop): MTIR moves a negative end marker
+    // into vi1 and IBLTZ tests vi1 in the very next pair: it still sees the
+    // old, positive value; with one pair in between it sees the marker.
+    constexpr u32 MTIR = t4(0x3FC, FX, 1, 0, 1);  // vi1 = vf1.x
+    constexpr u32 IBLTZ = t7(0x2C, 0, 1, 0, 2);   // -> the E pair
+    for (const bool gap : {false, true}) {
+        Fix f;
+        u32 pc = 0;
+        f.r0.vf[1].w[0] = 0xFFFF8010u;
+        f.r0.vi[1] = 5;
+        f.p0(pc++, NOPU, MTIR);
+        if (gap) f.p0(pc++, NOPU);
+        f.p0(pc++, NOPU, IBLTZ);
+        f.p0(pc++, NOPU | IB, 0x11);  // delay slot
+        f.p0(pc++, NOPU | IB, 0x22);  // skipped when taken
+        f.p0(pc++, NOPU | EB);
+        f.p0(pc++, NOPU);
+        f.vu0.start(0);
+        CHECK(f.vu0.run_to_idle());
+        CHECK(f.r0.vi[1] == 0x8010);
+        CHECK(f.r0.i == (gap ? 0x11u : 0x22u));
+    }
+}
+
 TEST_CASE("VU core: KH2-shaped unrolled count loop runs exactly N times") {
     // The shape of Kingdom Hearts II's VU1 transform loop: the counter is
     // decremented and tested in the next pair, the work (vi2++) sits in the
@@ -647,7 +672,7 @@ TEST_CASE("VU core: clip flags visible to FCGET 4 cycles later (clip.expected)")
 TEST_CASE("VU core: XGKICK to GIF PATH1, refused kick resumed, second kick stalls") {
     // Packet at VU1 qword 0x10: PACKED NLOOP 1 NREG 2 (PRIM, XYZ2) EOP: a point.
     // PATH1 moves one quadword every kPath1CyclesPerQw (2) cycles from the
-    // cycle after the XGKICK pair, reading VU1 memory as it goes.
+    // end of the pair after the XGKICK pair (C2), reading VU1 memory as it goes.
     static_assert(kPath1CyclesPerQw == 2, "the timelines below assume 2 cycles per quadword");
     auto setup = [](Fix& f) {
         f.q1(0x10, 1u | (1u << 15) | (u64{2} << 60), 0x50);
@@ -663,19 +688,19 @@ TEST_CASE("VU core: XGKICK to GIF PATH1, refused kick resumed, second kick stall
         Fix f;
         setup(f);
         f.vu1.start(0);
-        // Pair 0 @100 kicks: quadwords move @101, 103, 105 (done @107). Pair 1
-        // @101 kicks again and the unit stalls until 107, when the second
-        // transfer starts (107, 109, 111); pairs 2 and 3 run @107, 108.
+        // Pair 0 @100 kicks: quadwords move @102, 104, 106 (done @108). Pair 1
+        // @101 kicks again and the unit stalls until 108, when the second
+        // transfer starts (108, 110, 112); pairs 2 and 3 run @108, 109.
         CHECK(f.vu1.run_to_idle());
         CHECK(f.vu1.xgkicks() == 2);
-        CHECK(f.vu1.clock() == 109);
+        CHECK(f.vu1.clock() == 110);
         CHECK(f.ends[1] == 1);
         CHECK(f.vu1.xgkick_pending());  // one quadword moved, two to go
         CHECK(f.gif.prims_by_path(1) == 1);
-        f.vu1.run_to(110);
-        CHECK(f.vu1.xgkick_pending());  // the one @111 is not due yet
-        CHECK(f.gif.prims_by_path(1) == 1);
         f.vu1.run_to(111);
+        CHECK(f.vu1.xgkick_pending());  // the one @112 is not due yet
+        CHECK(f.gif.prims_by_path(1) == 1);
+        f.vu1.run_to(112);
         CHECK_FALSE(f.vu1.xgkick_pending());
         CHECK(f.gif.prims_by_path(1) == 2);
         CHECK(f.gif.idle());
@@ -701,6 +726,25 @@ TEST_CASE("VU core: XGKICK to GIF PATH1, refused kick resumed, second kick stall
         CHECK_FALSE(f.vu1.xgkick_pending());
         CHECK(f.gif.prims_by_path(1) == 2);
         CHECK(f.gif.idle());  // the walk ended at the second tag, not in the zeros after it
+        CHECK_FALSE(f.gif.path_busy(1));
+    }
+    SUBCASE("EOP stored into the kicked GIFtag itself in the E-bit delay slot is seen (C2)") {
+        // Going Commando's / Deadlocked's sprite program: one packet whose
+        // tag gets its EOP from `ISW.x` in the pair after `XGKICK` + E.
+        Fix f;
+        f.q1(0x10, 1u | (u64{2} << 60), 0x50);
+        f.q1(0x11, 0, 0);
+        f.q1(0x12, 0x100 | (u64{0x100} << 32), 0);
+        f.r1.vi[1] = 0x10;
+        f.r1.vi[2] = 0x8001;  // NLOOP 1 | EOP
+        f.p1(0, NOPU | EB, XGKICK(1));
+        f.p1(1, NOPU, t7(0x05, 8, 0, 2, 0x10));  // ISW.x vi2, 0x10(vi0)
+        f.vu1.start(0);
+        CHECK(f.vu1.run_to_idle());
+        f.vu1.run_to(200);
+        CHECK_FALSE(f.vu1.xgkick_pending());
+        CHECK(f.gif.prims_by_path(1) == 1);
+        CHECK(f.gif.idle());
         CHECK_FALSE(f.gif.path_busy(1));
     }
     SUBCASE("PATH3 owns the GIF") {

@@ -21,8 +21,8 @@
 //     The core masks the target to the micro memory size.
 //   - Conditional branches (IBEQ/IBNE/IBLTZ/IBGTZ/IBLEZ/IBGEZ) read their
 //     VI operands through vu.branch_vi(): a register written by an integer
-//     calculation op (IADD/ISUB/IADDI/IADDIU/ISUBIU/IAND/IOR) in the pair
-//     issued just before still reads its old value. JR/JALR read vi
+//     calculation op (IADD/ISUB/IADDI/IADDIU/ISUBIU/IAND/IOR) or MTIR in
+//     the pair issued just before still reads its old value. JR/JALR read vi
 //     directly (branch.expected "JALR diff regs": IADDI vi1, 6 then JALR vi1
 //     jumps to 6). Rule and scope in vu.cpp's header.
 //   - Flag readers see vu.flags_visible(): FSAND/FSOR vi = status op imm12,
@@ -419,7 +419,7 @@ void exec_special(Vu& vu, u32 w, LowerOut& out) {
         case lo::RSQRT: exec_fdiv(vu, w, out, op); return;
         case lo::WAITQ: out.wait_q = true; return;
         case lo::WAITP: out.wait_p = true; return;
-        case lo::MTIR: set_vi(out, it, read_vf(r, fsn).c[dec::fsf(w)].bits); return;
+        case lo::MTIR: set_vi_alu(out, it, read_vf(r, fsn).c[dec::fsf(w)].bits); return;
         case lo::MFIR: {
             const u32 v = static_cast<u32>(static_cast<s32>(static_cast<s16>(r.vi[is])));
             set_vf(out, ftn, to_u128(splat(v)), dest);

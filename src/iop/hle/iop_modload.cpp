@@ -117,29 +117,29 @@ std::string upper(std::string s) {
     return s;
 }
 
-/// argc/argv in IOP RAM: pointers (argc + 1, NULL-terminated), then strings.
+/// argc/argv in IOP RAM: pointers (argc + 1, NULL-terminated), then the
+/// strings as modload's start_module lays them out (ps2sdk modload.c): the
+/// path and its NUL, then the caller's args block copied byte for byte, one
+/// argv entry per NUL-terminated string in it (empty ones too). C2: Ratchet
+/// & Clank: Up Your Arsenal's IOP_stas reads a word from argv[1] + 1, past
+/// the string's NUL, out of that raw block.
 u32 build_argv(IopHle& h, const std::string& path, const std::string& args, u32& argc) {
-    std::vector<std::string> v;
-    v.push_back(path);
-    size_t pos = 0;
-    while (pos < args.size()) {
-        size_t end = args.find('\0', pos);
-        if (end == std::string::npos) end = args.size();
-        if (end > pos) v.push_back(args.substr(pos, end - pos));
-        pos = end + 1;
+    const std::string blob = path + std::string(1, '\0') + args;
+    std::vector<u32> offs;
+    for (size_t pos = 0; pos < blob.size();) {
+        offs.push_back(static_cast<u32>(pos));
+        const size_t end = blob.find('\0', pos);
+        pos = end == std::string::npos ? blob.size() : end + 1;
     }
-    argc = static_cast<u32>(v.size());
-    u32 total = (argc + 1) * 4;
-    for (const auto& s : v) total += static_cast<u32>(s.size()) + 1;
+    argc = static_cast<u32>(offs.size());
+    const u32 total = (argc + 1) * 4 + static_cast<u32>(blob.size()) + 1;
     const u32 blk = h.mem_alloc(total, 0, 0);
     if (!blk) return 0;
-    u32 str = blk + (argc + 1) * 4;
-    for (u32 i = 0; i < argc; ++i) {
-        h.wr32(blk + 4 * i, str);
-        for (char c : v[i]) h.wr8(str++, static_cast<u8>(c));
-        h.wr8(str++, 0);
-    }
+    const u32 str = blk + (argc + 1) * 4;
+    for (u32 i = 0; i < argc; ++i) h.wr32(blk + 4 * i, str + offs[i]);
     h.wr32(blk + 4 * argc, 0);
+    for (size_t i = 0; i < blob.size(); ++i) h.wr8(str + static_cast<u32>(i), static_cast<u8>(blob[i]));
+    h.wr8(str + static_cast<u32>(blob.size()), 0);  // an unterminated last string ends here
     return blk;
 }
 

@@ -22,3 +22,9 @@
 3966 0 none
 8400 0 start
 8410 0 none
+# C2 lane L2: the loading screen now finishes; Start skips the arena cutscene, then the right
+# stick held left turns the view as the tutorial asks.
+11500 0 start
+11510 0 none
+11900 0 rx=0
+12200 0 none

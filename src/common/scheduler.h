@@ -139,6 +139,7 @@ public:
     /// The running unit's clock for now() (nullptr: none). Machine sets it
     /// around each unit's run; never set during advance_to().
     void set_clock(const Cycles* clk) { clk_ = clk; }
+    const Cycles* clock_source() const { return clk_; }
     /// While the EE runs a slice up to `horizon`: an event scheduled before
     /// it calls `fn(self)` (the EE stops after its current instruction, so
     /// the slice ends at the event). kNoHorizon turns it off.

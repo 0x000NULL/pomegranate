@@ -472,6 +472,40 @@ s32 sw(u32 v) { return static_cast<s32>(v); }
 
 }  // namespace
 
+TEST_CASE("IOP modload: the start argv is the path then the args block byte for byte (C2)") {
+    // ps2sdk modload start_module: one argv entry per NUL-terminated string
+    // of the args block, empty ones too, the block copied verbatim after the
+    // path's NUL (Up Your Arsenal's IOP_stas reads argv[1] + 1 past a NUL).
+    constexpr u32 t2 = 10, t3 = 11;
+    Fix f;
+    Code c;
+    c.li(t0, kData);
+    c.op(A::sw(a0, t0, 0x40));  // argc
+    c.op(A::lw(t1, a1, 4));     // argv[1]
+    c.op(A::lw(t2, a1, 0));     // argv[0]
+    c.op(A::nop());
+    c.op(A::subu(t3, t1, t2));
+    c.op(A::sw(t3, t0, 0x44));  // argv[1] - argv[0]
+    for (u32 k = 1; k <= 4; ++k) {
+        c.op(A::lbu(t3, t1, static_cast<s32>(k)));
+        c.op(A::nop());
+        c.op(A::sw(t3, t0, static_cast<s32>(0x44 + 4 * k)));
+    }
+    c.op(A::jr(ra));
+    c.op(A::or_(v0, zero, zero));  // RESIDENT_END
+    std::string err;
+    const std::string args("\0\0\xfc\x12\x80\0", 6);
+    const s32 id = f.h.module_load_start(irx("argv", c.w), "LBbyEE", args, 0, Site::BetweenInstructions, &err);
+    REQUIRE_MESSAGE(id > 0, err);
+    f.run();
+    CHECK(f.rd(kData + 0x40) == 4);  // "LBbyEE", "", "", "\xfc\x12\x80"
+    CHECK(f.rd(kData + 0x44) == 7);
+    CHECK(f.rd(kData + 0x48) == 0x00);
+    CHECK(f.rd(kData + 0x4C) == 0xFC);
+    CHECK(f.rd(kData + 0x50) == 0x12);
+    CHECK(f.rd(kData + 0x54) == 0x80);
+}
+
 TEST_CASE("IOP loadfile RPC: MOD_LOAD, MOD_STOP, MOD_UNLOAD, ELF_LOAD (all / one section / missing)") {
     // DRV.IRX starts REMOVABLE_END and agrees to stop (NO_RESIDENT_END).
     Code c;

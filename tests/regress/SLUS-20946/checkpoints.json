@@ -5,8 +5,8 @@
     { "frame": 1600, "crc": "fb896bed", "note": "intro title card: grand theft auto San Andreas logo on black (not a menu; Start and Cross skip the intro into a new game)" },
     { "frame": 3000, "crc": "68afcd8f", "note": "load screen art: the man in the cap, sunglasses and gold chain, progress bar" },
     { "frame": 5500, "crc": "0198a459", "note": "opening cutscene: Los Santos International Airport caption, the departures board" },
-    { "frame": 7400, "crc": "11c925c4", "note": "in game: Carl in the Jefferson alley at dusk, HUD with clock, money, health, radar, move-Carl help text and the Jefferson area name" },
-    { "frame": 7680, "crc": "f2888eff", "tier": "T2", "note": "in game, before the stick input: Carl standing in the alley, move-Carl help text, the bike ahead on the right" },
-    { "frame": 7900, "crc": "79f97b2b", "tier": "T2", "note": "after the left stick held up 7700-7820: Carl walked up the alley to the bike, jump-on-the-bike help text and the get-on-the-bike subtitle" }
+    { "frame": 7400, "crc": "2b29b25e", "note": "in game: Carl in the Jefferson alley at dusk, HUD with clock, money, health, radar, move-Carl help text and the Jefferson area name" },
+    { "frame": 7680, "crc": "0d42fac8", "tier": "T2", "note": "in game, before the stick input: Carl standing in the alley, move-Carl help text, the bike ahead on the right" },
+    { "frame": 7900, "crc": "af0d41db", "tier": "T2", "note": "after the left stick held up 7700-7820: Carl walked up the alley to the bike, jump-on-the-bike help text and the get-on-the-bike subtitle" }
   ]
 }

@@ -835,6 +835,14 @@ s32 IopHle::spawn_guest_call(u32 fn, u32 a0, u32 a1, u32 gp, s32 prio, u8 cont_k
     const u32 slot = static_cast<u32>(thread_slot(*this, static_cast<u32>(id)));
     Tcb& t = k.threads[slot];
     t.hle_owned = 1;
+    // C2: a module entry stands in for modload's own loader thread, whose
+    // stack below modload's frames holds threadman's CreateThread fill
+    // (ps2sdk thbase.c: 0xFF, minus 0x30 bytes), not zeros (M6 keeps zeros
+    // for guest threads). Ratchet & Clank: Up Your Arsenal's IOP_stas
+    // compares an uninitialized local with 0 / "Deci" / "cdvd" to decode
+    // its buffer address. TODO(verify): the hardware's stale contents.
+    if (cont_kind == cont::ModuleEntry)
+        if (auto sp = ram_span(t.stack, t.stack_size - 0x30u); !sp.empty()) std::memset(sp.data(), 0xFF, sp.size());
     init_ctx(*this, slot, t.stack + t.stack_size, a0, a1);
     // The chain's outer context is the thread-exit trampoline: when the
     // continuation is done the thread exits (and, being HLE-owned, is deleted).

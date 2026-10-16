@@ -368,6 +368,11 @@ private:
     /// Both VUs up to `t` after the EE (VU0 lags the EE; VU1 is normally
     /// there already), each stamping with its own clock.
     void vu_catch_up(Cycles t);
+    /// C2: Vif::set_catch_up for VIF1. VU1 up to the time the `qw`-th
+    /// quadword of the VIF1 data at hand arrives (now + qw bus cycles)
+    /// before an UNPACK writes it, so a program VIF1 just started reads its
+    /// data memory before the UNPACK behind its MSCAL overwrites it.
+    static void vif1_catch_up(void* self, u32 qw);
     void install_maps();
     /// M7 (lane T): with a GS thread, wait until it has done every command
     /// and collect its captures; a no-op without one. Called before anything

@@ -55,8 +55,14 @@
 // in exactly that state (TODO(verify): why the hardware reports 0 there).
 // Decoding itself is modelled as instantaneous (TODO(verify): per-VIFcode
 // and UNPACK cycle costs), so the FIFO holds data only while the VIF waits
-// or stalls. A FIFO write (write128) with the FIFO full is dropped and
-// counted.
+// or stalls. C2: but while the VU runs, an UNPACK first brings it up to
+// the time each quadword reaches the VIF at bus pace (set_catch_up), so a
+// program started by an MSCAL reads its data before the UNPACK behind the
+// MSCAL overwrites it (Ratchet: Deadlocked's and Going Commando's sprite
+// program loads its constants at its start while the next batch unpacks
+// over them; TODO(verify): the VIF's real UNPACK pace, here one quadword
+// per DMA quadword time). A FIFO write (write128) with the FIFO full is
+// dropped and counted.
 //
 // UNPACK. IMM bits 9..0 are the quadword address, bit 14 USN (zero- instead
 // of sign-extension of 8/16-bit components), bit 15 FLG (VIF1: + TOPS);
@@ -683,13 +689,16 @@ size_t Vif::decode(std::span<const u128> qw) {
                 stat_ &= ~V::stat::VGW;
                 continue;
             }
+            const bool cu = is_unpack(c) && catching_up();
+            if (cu) cu_fn_(cu_self_, static_cast<u32>(i));
             if (is_unpack(c) && up_nbytes_ == 0 && words_left_ != 0 && g_unpack_runs) {
                 // M9: nothing buffered: the vectors straight from the input
                 // words at hand, only the bytes of a vector they cut off (or
                 // the end padding) buffered, exactly what the word-by-word
-                // path below leaves there.
+                // path below leaves there. C2: one quadword at a time while
+                // the VU runs (catching_up).
                 const u32 wp = wpos();
-                const u64 avail = (qw.size() - i) * 4u - wp;
+                const u64 avail = cu ? 4u - wp : (qw.size() - i) * 4u - wp;
                 const u32 nw = static_cast<u32>(std::min<u64>(words_left_, avail));
                 const u8* src = reinterpret_cast<const u8*>(&qw[i].w[wp]);
                 const u32 used = unpack_vectors(src, nw * 4u);
@@ -828,6 +837,8 @@ size_t Vif::decode(std::span<const u128> qw) {
     }
     return i;
 }
+
+bool Vif::catching_up() const { return cu_fn_ && vu_ && vu_->busy(); }
 
 bool Vif::blocked() const {
     if (is_stalled(stat_, err_) || (cmd_ & kWait)) return true;

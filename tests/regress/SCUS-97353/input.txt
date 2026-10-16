@@ -1,0 +1,22 @@
+# Ratchet & Clank: Up Your Arsenal (SCUS-97353), C2 lane L2: no memory card. Cross past the
+# no-card notice, Start at the title, Down + Cross for New Game, Cross for Yes on the no-card
+# Continue anyway? box, Start skips the opening cutscenes, then the left stick forward from 9600
+# runs Ratchet across Veldin. Grammar: common/input.h.
+700 0 cross
+706 0 none
+4100 0 start
+4106 0 none
+4750 0 down
+4756 0 none
+4800 0 cross
+4806 0 none
+6100 0 cross
+6106 0 none
+8600 0 start
+8610 0 none
+8900 0 start
+8910 0 none
+9200 0 start
+9210 0 none
+9600 0 ly=0
+9720 0 none
