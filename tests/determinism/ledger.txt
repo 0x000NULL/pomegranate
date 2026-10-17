@@ -31,3 +31,15 @@ Kingdom Hearts - Re-Chain of Memories.chd | tests/regress/SLUS-21799/input.txt |
 Viewtiful Joe.chd | tests/regress/SLUS-20951/input.txt | 34540 | 219817ec358bb864
 Midnight Club 3 - DUB Edition Remix .chd | tests/regress/SLUS-21355/input.txt | 8510 | 44b2c417058bd1f5 | mc1=fresh
 Beyond Good & Evil.chd | tests/regress/SLUS-20763/input.txt | 11200 | 82898eaa6502fd0b | mc1=fresh
+Grand Theft Auto - Vice City.chd | tests/regress/SLUS-20552/input.txt | 8300 | ecdc1861efcbf522 | mc1=fresh
+Grand Theft Auto - San Andreas.chd | tests/regress/SLUS-20946/input.txt | 7900 | 3740b9517d7fa2d7 | mc1=fresh
+Bully (USA).chd | tests/regress/SLUS-21269/input.txt | 7300 | 5156573dfe27c612 | mc1=fresh
+Kingdom Hearts.chd | tests/regress/SLUS-20370/input.txt | 20300 | d429d5b97e6d6c8f | mc1=fresh
+Tales of Legendia.chd | tests/regress/SLUS-21201/input.txt | 12000 | a2b6db340d5f86bb | mc1=fresh
+Shadow of the Colossus.chd | tests/regress/SCUS-97472/input.txt | 6600 | 198d5ad940af23bb | mc1=fresh
+Need for Speed - Most Wanted - Black Edition (USA).chd | tests/regress/SLUS-21351/input.txt | 5900 | 4cc0c6998d3f9227 | mc1=fresh
+Gran Turismo 4 .chd | tests/regress/SCUS-97328/input.txt | 16300 | 437902282b0feb09 | mc1=fresh
+Ratchet & Clank - Going Commando.chd | tests/regress/SCUS-97268/input.txt | 9180 | e0e76834abb5dbbd
+Ratchet - Deadlocked.chd | tests/regress/SCUS-97465/input.txt | 12100 | 6dd9d2fbe919d344
+Ratchet & Clank - Up Your Arsenal.chd | tests/regress/SCUS-97353/input.txt | 9720 | d2527bb84878bff4
+Ratchet & Clank.chd | tests/regress/SCUS-97199/input.txt | 10740 | e15e290889d7e5bb
