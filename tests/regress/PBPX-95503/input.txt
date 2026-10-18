@@ -4,3 +4,26 @@
 # Grammar: common/input.h.
 2000 0 start
 2010 0 none
+# C3: Arcade Mode -> Single Race -> Easy -> Super Speedway -> Class C ->
+# Altezza RS200 -> Automatic -> Racing tyres -> race (start ~5600, lap timer
+# running by 6200) -> Cross accelerates, a short left steer.
+2410 0 cross
+2416 0 none
+2710 0 cross
+2716 0 none
+3010 0 cross
+3016 0 none
+3310 0 cross
+3316 0 none
+3610 0 cross
+3616 0 none
+3910 0 cross
+3916 0 none
+4310 0 cross
+4316 0 none
+5210 0 cross
+5216 0 none
+6210 0 cross
+6400 0 cross+lx=90
+6430 0 cross
+6520 0 none

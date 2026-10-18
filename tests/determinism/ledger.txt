@@ -43,3 +43,7 @@ Ratchet & Clank - Going Commando.chd | tests/regress/SCUS-97268/input.txt | 9180
 Ratchet - Deadlocked.chd | tests/regress/SCUS-97465/input.txt | 12100 | 5e5ce7551cf1076d
 Ratchet & Clank - Up Your Arsenal.chd | tests/regress/SCUS-97353/input.txt | 9720 | b348898cd30b0440
 Ratchet & Clank.chd | tests/regress/SCUS-97199/input.txt | 10740 | 2d16b04d63fc075d
+God of War II .chd | tests/regress/SCUS-97481/input.txt | 10100 | 0619c49365d0c473 | mc1=fresh
+Fantavision (USA).iso | tests/regress/SCUS-97105/input.txt | 4160 | 10cf5bf0de952210
+Star Wars - Battlefront II.chd | tests/regress/SLUS-21240/input.txt | 6900 | 3a9a11dcac978b29 | mc1=fresh
+Gran Turismo 3 - A-spec.chd | tests/regress/PBPX-95503/input.txt | 6510 | a457e8ee376e980f | mc1=fresh

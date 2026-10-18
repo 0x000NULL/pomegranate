@@ -2,6 +2,8 @@
   "image": "Star Wars - Battlefront II.chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 1800, "crc": "b5ca7bf9", "tier": "T1", "note": "title screen: STAR WARS BATTLEFRONT II logo over the Rebel and Imperial halves, Press START Button To Begin (after the LoadExecPS2 re-exec, DECISIONS #100)" }
+    { "frame": 1800, "crc": "b5ca7bf9", "tier": "T1", "note": "title screen: STAR WARS BATTLEFRONT II logo over the Rebel and Imperial halves, Press START Button To Begin (after the LoadExecPS2 re-exec, DECISIONS #100)" },
+    { "frame": 6840, "crc": "265438d6", "tier": "T2", "note": "in battle on Coruscant (Clone Wars, Conquest): the player's clone trooper runs forward down a dark Jedi Temple corridor under the left stick, reticle centred, 150/149 reinforcement counts, minimap at top right, 200 rounds and 4 grenades, THIS CP IS NOW CONTROLLED BY YOUR TEAM" },
+    { "frame": 6900, "crc": "e9b1752c", "tier": "T2", "note": "after the right stick turned him right: the trooper faces a green-lit wall, the minimap rotated to match, same HUD" }
   ]
 }

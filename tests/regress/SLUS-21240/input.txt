@@ -1,0 +1,56 @@
+# Star Wars Battlefront II (SLUS-21240), fresh memory card. Title (1800) ->
+# Start -> Pick a Profile: Create -> Player 1, Accept -> Normal -> save prompt:
+# Continue Without Saving -> Main Menu: Singleplayer -> Instant Action (the
+# save prompt again: Continue Without Saving) -> Coruscant, Conquest, Clone
+# Wars -> Launch -> Republic -> command post -> Clone Trooper -> in battle
+# (~6700): run forward, turn right (C3). Grammar: common/input.h.
+1900 0 start
+1910 0 none
+2300 0 cross
+2306 0 none
+2500 0 cross
+2506 0 none
+2800 0 cross
+2806 0 none
+3200 0 up
+3206 0 none
+3220 0 cross
+3226 0 none
+3600 0 cross
+3606 0 none
+3800 0 down
+3806 0 none
+3815 0 down
+3821 0 none
+3830 0 down
+3836 0 none
+3845 0 down
+3851 0 none
+3870 0 cross
+3876 0 none
+4100 0 up
+4106 0 none
+4120 0 cross
+4126 0 none
+4400 0 cross
+4406 0 none
+4550 0 cross
+4556 0 none
+4650 0 cross
+4656 0 none
+4750 0 cross
+4756 0 none
+4850 0 cross
+4856 0 none
+6050 0 down
+6056 0 none
+6070 0 cross
+6076 0 none
+6250 0 cross
+6256 0 none
+6450 0 cross
+6456 0 none
+6750 0 ly=0
+6850 0 rx=255
+6880 0 r1
+6920 0 none

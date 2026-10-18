@@ -7,6 +7,8 @@
     { "frame": 700, "crc": "59415d6a", "note": "after Cross on New Game: Choose Difficulty menu, Mortal / Spartan (normal, highlighted) / God / Titan" },
     { "frame": 4000, "crc": "2770e1e7", "note": "opening cutscene after Spartan: Kratos and a woman in gold armour talking in the rain" },
     { "frame": 9000, "crc": "dce9c13e", "note": "opening cutscene: a giant glowing Kratos descending in a stone hall, soldiers at the bottom" },
-    { "frame": 9120, "crc": "23f3b991", "note": "last lit frame of the cutscene: Kratos standing in the shaft of light in the hall, soldiers in the foreground; the screen goes black at ~9135 and stays black" }
+    { "frame": 9120, "crc": "23f3b991", "note": "last lit frame of the cutscene: Kratos standing in the shaft of light in the hall, soldiers in the foreground; the movie ends at ~9126 and the first level fades in at ~9165" },
+    { "frame": 9800, "crc": "f11fddaf", "tier": "T2", "note": "first level, the combat tutorial: Kratos (player-controlled) hits a soldier with a Blades combo after three Square presses, HUD health/magic bars, 3 Hits counter, blood on the floor" },
+    { "frame": 10100, "crc": "fdc47de9", "tier": "T2", "note": "Kratos runs left across the hall under the left stick (held since 9900), arched windows and lamps behind him" }
   ]
 }

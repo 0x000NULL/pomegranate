@@ -10,3 +10,9 @@
 3610 0 none
 3900 0 cross
 3910 0 none
+# Stage 1 (C3): the ring is a lock-on pointer. The stick aims a line from the
+# ring; the flare nearest that line becomes the target, and Cross sends the
+# ring to it and catches it. Aim down-left at the leftmost flare, then Cross.
+4101 0 lx=40+ly=200
+4110 0 lx=40+ly=200+cross
+4116 0 none

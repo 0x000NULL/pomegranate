@@ -5,5 +5,7 @@
     { "frame": 2900, "crc": "ac7722be", "tier": "T1", "note": "title screen after the whole intro movie: rainbow FANTAVISION logo over bursting fireworks, PRESS START BUTTON, (c) 2000 Sony Computer Entertainment line" },
     { "frame": 3200, "crc": "e50f89d3", "tier": "T1", "note": "MAIN MENU after Start: Game Start (cursor), Replay, Tutorial, Option, Save/Load settings, Exit on the teal panel" },
     { "frame": 3500, "crc": "44414bf8", "note": "GAME MENU after Cross: 1P Normal and Hard Game Start, 2P Versus Start, 1P/2P win table, Handicap, Gameset, Reset, Exit" },
-    { "frame": 4100, "crc": "917475b3", "note": "in game, Stage 1 Night of the South Island: city skyline at night, rising flares, the ring pointer at the centre, score bars (the stick only draws a line from the ring to the screen edge and the ring never moves, so no T2 yet)" }
+    { "frame": 4100, "crc": "917475b3", "note": "in game, Stage 1 Night of the South Island: city skyline at night, rising flares, the ring pointer at the centre, score bars (the stick only draws a line from the ring to the screen edge and the ring never moves, so no T2 yet)" },
+    { "frame": 4130, "crc": "df40ac39", "tier": "T2", "note": "player in control: the stick aimed the ring's line at the leftmost flare and Cross sent the ring to it; the ring sits on the caught flare inside its orange box, the catch counter at top left shows one flare" },
+    { "frame": 4160, "crc": "032a589c", "tier": "T2", "note": "the ring stays locked on the caught flare as it rises over the left building, catch counter still one; the other two flares rise to its right" }
   ] }

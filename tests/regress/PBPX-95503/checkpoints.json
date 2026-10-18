@@ -2,6 +2,8 @@
   "image": "Gran Turismo 3 - A-spec.chd",
   "mc1": "fresh",
   "checkpoints": [
-    { "frame": 2400, "crc": "95536b63", "tier": "T1", "note": "main menu: GRAN TURISMO 3 A-spec logo over red motion-blurred race footage, Arcade Mode highlighted above Simulation Mode, Polyphony Digital and copyright lines" }
+    { "frame": 2400, "crc": "95536b63", "tier": "T1", "note": "main menu: GRAN TURISMO 3 A-spec logo over red motion-blurred race footage, Arcade Mode highlighted above Simulation Mode, Polyphony Digital and copyright lines" },
+    { "frame": 6360, "crc": "51ee5ac4", "tier": "T2", "note": "racing at Super Speedway (Arcade, Easy, Class C, Altezza RS200, automatic): in-car view under the START/FINISH gantry, 6th place, lap 1/2 at 0'07.766, Cross held: 26 mph in 1st, tach rising" },
+    { "frame": 6510, "crc": "0c387522", "tier": "T2", "note": "still accelerating after a short left steer: 42 mph in 2nd, lap time 0'10.266, rear-view mirror and track map, the field ahead down the straight" }
   ]
 }

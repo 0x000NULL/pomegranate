@@ -2,8 +2,21 @@
 # Grammar: common/input.h.
 # Cross on New Game, Cross on the difficulty menu (Spartan, normal). The opening
 # cutscene plays (Kratos on the throne of Sparta, Athena, the Colossus of Rhodes);
-# at ~9135 it cuts to a black screen that never clears (inputs ignored), so no T2 yet.
+# The movie ends at ~9126; the first level (the Colossus of Rhodes attack) fades in
+# at ~9165 with the combat tutorial. C3: three Square attacks and a Triangle on the
+# soldiers, then run left, then right.
 600 0 cross
 606 0 none
 720 0 cross
 726 0 none
+9700 0 square
+9706 0 none
+9730 0 square
+9736 0 none
+9760 0 square
+9766 0 none
+9800 0 triangle
+9806 0 none
+9900 0 lx=0
+10100 0 lx=255
+10300 0 none
