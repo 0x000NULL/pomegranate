@@ -1006,8 +1006,15 @@ constexpr u32 memin(unsigned core) { return core == 0 ? MEMIN_CORE0 : MEMIN_CORE
 /// ring wrap by a change of its first 32-bit word; with one-halfword writes
 /// that word changes twice per wrap whenever the IOP polls faster than a
 /// sample, and the calibration never passes.
+/// Areas 2 and 3 hold voice 1 and voice 3, one halfword a sample, as on
+/// the PS1 (psx-spx: CD L/R, voice 1, voice 3; a write there is an IRQA
+/// access). TODO(verify) on a PS2: Max Payne 2's RenderWare audio driver
+/// (RWA.IRX) sets core 0 IRQA to byte 800h, then A00h, alternately, and
+/// wakes its transfer threads from that "clock access IRQ".
 namespace capture {
 inline constexpr u32 CORE_STRIDE = 0x1000;
+inline constexpr u32 VOICE1 = 0x400;
+inline constexpr u32 VOICE3 = 0x600;
 inline constexpr u32 OUT_L = 0x800;
 inline constexpr u32 OUT_R = 0xA00;
 inline constexpr u32 RING = 0x200;  ///< samples per area

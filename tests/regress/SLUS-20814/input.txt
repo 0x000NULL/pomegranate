@@ -1,0 +1,15 @@
+# Max Payne 2 (SLUS-20814), C3 lane L2: fresh memory card. The legal
+# screen gives way to the loading screen and the no-savegame prompt (~2450);
+# Cross takes its default (No) into the main menu, Down Down Cross picks New
+# Game, Cross picks Detective and Part I: The Darkness Inside loads.
+# Grammar: common/input.h.
+2600 0 cross
+2606 0 none
+2800 0 down
+2806 0 none
+2830 0 down
+2836 0 none
+2900 0 cross
+2906 0 none
+3100 0 cross
+3106 0 none

@@ -3,6 +3,11 @@
   "mc1": "fresh",
   "checkpoints": [
     { "frame": 1200, "crc": "d7865a46", "note": "intro title card: MAX PAYNE 2 THE FALL OF MAX PAYNE on black (not a menu)" },
-    { "frame": 1800, "crc": "1a35420c", "note": "legal/trademark screen with Rockstar/Remedy logos; stays on this frame (same CRC at 9000, presses ignored) - lane K2 report" }
+    { "frame": 1800, "crc": "1a35420c", "note": "legal/trademark screen with Rockstar/Remedy logos" },
+    { "frame": 2200, "crc": "21bd3ada", "note": "loading screen: MAX PAYNE 2 logo over the rainy skyline, Loading Please Wait bar (RenderWare audio's clock IRQ now fires, C3 lane L2)" },
+    { "frame": 2500, "crc": "ca41d9b8", "note": "no-savegame prompt on the fresh card: create a Max Payne 2 savegame folder? Yes / No" },
+    { "frame": 2700, "crc": "6deff8bf", "tier": "T1", "note": "main menu after Cross took No: How to Play highlighted, Resume Game, New Game, Load, Save (grey), Previously, Options, Credits" },
+    { "frame": 3000, "crc": "cb7ad147", "tier": "T1", "note": "after Down Down Cross on New Game: SELECT GAME MODE with Detective highlighted" },
+    { "frame": 3300, "crc": "7429f397", "note": "after Cross on Detective: PART I The Darkness Inside, PROLOGUE loading screen (an EE address error at 0x28f1b0 follows near frame 3710, BLOCKERS B3)" }
   ]
 }

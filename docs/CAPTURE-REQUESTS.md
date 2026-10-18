@@ -52,3 +52,4 @@ files), then cite them at the marker.
 | 42 | Execute MTIR vi1 then IBLTZ/IBEQ on vi1 in the next pair, and record whether the branch sees the old or the new value. | MTIR branch hazard (DECISIONS #152) |
 | 43 | Load an IRX that dumps its own stack below the entry frame and argv's bytes past each string, from a disc boot. | IOP module entry stack and argv (DECISIONS #152) |
 | 44 | While VU1 runs a program that reads data memory in a loop, UNPACK over that memory and record the cycle each quadword lands. | VIF1 UNPACK pace (DECISIONS #152) |
+| 45 | Set core 0 IRQA to byte 800h with ATTR bit 6 and no voices keyed on, and record whether and how often the SPU2 IRQ fires and which signal (voice 1? sound data input?) appears in bytes 0000h-0FFFh of SPU RAM. | SPU2 voice capture areas (DECISIONS #154) |

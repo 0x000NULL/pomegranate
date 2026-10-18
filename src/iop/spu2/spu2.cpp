@@ -26,8 +26,9 @@
 //    clears it, so it cannot be a plain output mute.
 //  - Core 1's external input is core 0's output (freesd comment on AVOL),
 //    after core 0's master volume, regardless of ATTR bit 0.
-//  - Core output L/R is captured into SPU RAM rings (iop_regs.h
-//    spu2::capture); the voice capture areas are not written.
+//  - Core output L/R and voices 1 and 3 are captured into SPU RAM rings
+//    (iop_regs.h spu2::capture); the sound data input areas are not
+//    written.
 #include "iop/spu2/spu2.h"
 
 #include <algorithm>
@@ -314,6 +315,7 @@ void Spu2::sample_tick() {
         const u32 vmixel = mask24(c, spu2::core::VMIXEL_HI), vmixer = mask24(c, spu2::core::VMIXER_HI);
         s32 dry_l = 0, dry_r = 0, wet_l = 0, wet_r = 0;
         s32 prev = 0;
+        s32 cap_v1 = 0, cap_v3 = 0;  // voice 1 and 3 after the envelope, 0 when off
         for (unsigned v = 0; v < kVoices; ++v) {
             if (!k.v[v].running) {
                 prev = 0;
@@ -321,6 +323,8 @@ void Spu2::sample_tick() {
             }
             const s32 s = voice_tick(c, v, prev, noise);
             prev = s;
+            if (v == 1) cap_v1 = s;
+            if (v == 3) cap_v3 = s;
             const s32 l = mul15(s, volume(c, v, 0));
             const s32 r = mul15(s, volume(c, v, 1));
             const u32 bit = 1u << v;
@@ -329,6 +333,16 @@ void Spu2::sample_tick() {
             if (vmixel & bit) wet_l += l;
             if (vmixer & bit) wet_r += r;
         }
+
+        // Voice 1 and 3 capture rings (iop_regs.h spu2::capture), one
+        // halfword a sample, written whether or not the voice plays.
+        // TODO(verify): taken after the envelope and before the volume, and
+        // a sample at a time, not a pair like OUT_L/R.
+        const u32 vcap = c * spu2::capture::CORE_STRIDE + (static_cast<u32>(samples_) & (spu2::capture::RING - 1u));
+        wram16(vcap + spu2::capture::VOICE1, static_cast<u16>(sat16(cap_v1)));
+        wram16(vcap + spu2::capture::VOICE3, static_cast<u16>(sat16(cap_v3)));
+        check_irq(vcap + spu2::capture::VOICE1, 1);
+        check_irq(vcap + spu2::capture::VOICE3, 1);
 
         // Sound data input (MEMIN, fed by AutoDMA).
         s32 in_l = 0, in_r = 0;
