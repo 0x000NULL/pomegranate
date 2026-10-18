@@ -16,8 +16,8 @@
 //
 // Conventions match src/ee/ee_regs.h: physical addresses (KSEG1 mirror is
 // 0xBFxxxxxx), inclusive "bits hi..lo" ranges, FIELD_SHIFT + FIELD_MASK for
-// multi-bit fields, pre-shifted masks for single bits, `TODO(verify)` on
-// anything the sources do not pin down.
+// multi-bit fields, pre-shifted masks for single bits, the project's
+// unverified-guess marker on anything the sources do not pin down.
 #pragma once
 
 #include "common/types.h"
@@ -74,7 +74,7 @@ inline constexpr u32 IO_BASE = 0x1F800000;             ///< 64 KB I/O registers
 inline constexpr u32 IO_SIZE = 0x10000;
 inline constexpr u32 SIO2_BASE = 0x1F808000;           ///< SIO2 block (registers at +0x200..)
 inline constexpr u32 SPU2_BASE = 0x1F900000;           ///< SPU2 registers (2 cores x 0x400 + misc)
-inline constexpr u32 SPU2_SIZE = 0x800;                ///< ps2tek says "1 KB"; the map runs to 0x1F9007FF. TODO(verify)
+inline constexpr u32 SPU2_SIZE = 0x800;                ///< ps2tek's SPU2 map repeats core 0 at 1F900400h and lists 1F900760h..76Ah; ps2sdk spu2regs.h SD_C_SPDIF_OUT..MEDIA are at 0xBF9007C0..C8
 inline constexpr u32 BIOS_BASE = 0x1FC00000;           ///< 4 MB rom0, shared with the EE
 inline constexpr u32 BIOS_SIZE = 4u * 1024u * 1024u;
 inline constexpr u32 CACHE_CONTROL = 0xFFFE0000;       ///< KSEG2 cache control
@@ -86,7 +86,7 @@ inline constexpr u32 SPU2_PSX_BASE = 0x1F801C00;       ///< PS1DRV remaps SPU2 h
 namespace vec {
 inline constexpr u32 RESET = 0xBFC00000;
 inline constexpr u32 GENERAL = 0x80000080;
-inline constexpr u32 GENERAL_BEV = 0xBFC00180;   ///< TODO(verify): standard R3000 BEV=1 vector, not stated by ps2tek
+inline constexpr u32 GENERAL_BEV = 0xBFC00180;   ///< R3000A BEV=1 "General" vector (psx-spx "Exception Vectors"; ps2tek does not state it)
 }  // namespace vec
 
 // ---------------------------------------------------------------------------
@@ -552,10 +552,10 @@ inline constexpr u8 SEEK = 0x05;        ///< params: bytes 3..0 sector
 inline constexpr u8 READ_CD = 0x06;     ///< params: 3..0 sector, 7..4 count, 10 block size (1 = 2328, 2 = 2340, else 2048)
 inline constexpr u8 READ_DVD = 0x08;    ///< params: 3..0 sector, 7..4 count; 2064-byte blocks
 inline constexpr u8 GET_TOC = 0x09;     ///< 2064-byte block
-inline constexpr u8 READ_KEY = 0x0B;    ///< TODO(verify): ps2sdk cdvdman "ncmd_sender_0B" (sceCdReadKey path)
-inline constexpr u8 UNIQUE_KEY = 0x0C;  ///< TODO(verify): ps2sdk sceCdDoesUniqueKeyExist / Deobfuscate
-inline constexpr u8 DISK_READY = 0x0E;  ///< TODO(verify): ps2sdk sends 0x0E for the DiskReady-flag variant of 0x07
-inline constexpr u8 SPINDLE_CTRL = 0x0F;///< TODO(verify): ps2sdk sceCdChgSpdlCtrl
+inline constexpr u8 READ_KEY = 0x0B;    ///< TODO(verify): ps2sdk cdvdman.c sends 0Bh only from cdvdman_ncmd_sender_0B, which nothing calls; its purpose (and this name) is unsourced
+inline constexpr u8 UNIQUE_KEY = 0x0C;  ///< ps2sdk cdvdman.c sends 0Ch from sceCdDoesUniqueKeyExist, sceCdDeobfuscateUsingUniqueKey and sceCdReadKey (cdvdman_ncmd_sender_0C)
+inline constexpr u8 DISK_READY = 0x0E;  ///< ps2sdk cdvdman.c cdvdman_readfull sends 0Eh instead of 07h when its flag is set (sceCdReadFull, mechacon >= 2.08); the name is historical
+inline constexpr u8 SPINDLE_CTRL = 0x0F;///< ps2sdk cdvdman.c sceCdChgSpdlCtrl sends 0Fh
 /// READ_CD block size parameter values (param byte 10).
 inline constexpr u8 READ_CD_BLOCK_2328 = 1;
 inline constexpr u8 READ_CD_BLOCK_2340 = 2;
@@ -571,7 +571,15 @@ inline constexpr u32 READ_DVD_SECTOR_BIAS = 0x30000;
 /// S commands (written to 0x1F402016). [tek] documents 03h:00h, 05h, 08h,
 /// 09h, 15h, 40h, 41h, 43h. The remaining names are from [wiki] CDVD_Commands
 /// (MechaCon S-command table); parameter/result layouts for those are not
-/// documented there. TODO(verify) every entry not marked [tek].
+/// documented there. Every [wiki] number is also the one ps2sdk cdvdman.c
+/// sends (set_prev_command) from the function named after it: 06h
+/// sceCdTrayReq, 0Ah/0Bh sceCdReadNVM/WriteNVM, 0Ch sceCdSetHDMode, 0Fh
+/// sceCdPowerOff, 12h/13h sceCdRI/WI, 14h sceCdCtrlADout, 16h
+/// sceCdAutoAdjustCtrl, 17h/18h sceCdRM/WM, 19h sceCdForbidRead, 1Ah
+/// sceCdBootCertify, 1Bh sceCdCancelPOffRdy, 1Ch sceCdBlueLEDCtl, 24h
+/// sceCdRcBypassCtl, 36h sceCdReadRegionParams, 42h write_config_process;
+/// 03h subcommands 44h/45h sceCdWriteConsoleID/ReadConsoleID, FDh
+/// cdvdman_get_renewal_date. DSP_VERSION alone has no ps2sdk sender.
 namespace scmd {
 inline constexpr u8 SUBCOMMAND = 0x03;        ///< [tek] prefix byte; param 0 selects the subcommand
 inline constexpr u8 UPDATE_STICKY_FLAGS = 0x05;  ///< [tek] copies DRIVE_STATUS into STICKY_STATUS; result 0 = ok, 1 = busy ([wiki]: cdvdman_mediactl)
@@ -602,7 +610,7 @@ inline constexpr u8 CLOSE_CONFIG = 0x43;      ///< [tek]
 /// 03h subcommands (S command 03h, param byte 0).
 namespace sub {
 inline constexpr u8 MECHACON_VERSION = 0x00;  ///< [tek] result bytes 3..0 = version (meaning unknown)
-inline constexpr u8 DSP_VERSION = 0x01;       ///< [wiki]
+inline constexpr u8 DSP_VERSION = 0x01;       ///< [wiki] TODO(verify): no ps2sdk sender
 inline constexpr u8 WRITE_CONSOLE_ID = 0x44;  ///< [wiki]
 inline constexpr u8 READ_CONSOLE_ID = 0x45;   ///< [wiki]
 inline constexpr u8 GET_RENEWAL_DATE = 0xFD;  ///< [wiki]
@@ -786,8 +794,9 @@ inline constexpr u8 MODEL_DUALSHOCK2 = 0x03;
 /// pressed), then RX, RY, LX, LY (00 up/left, 80 centre, FF down/right), then
 /// 12 pressure bytes in the order: right, left, up, down, triangle, circle,
 /// cross, square, L1, R1, L2, R2.
-/// ps2tek's own listing labels the fourth axis "right x" again; it is the
-/// left stick x by elimination. TODO(verify).
+/// Axis order per psx-spx "Controllers - Analog" (halfword 2 RightJoyX,
+/// RightJoyY; halfword 3 LeftJoyX, LeftJoyY). ps2tek's own listing differs
+/// (right y, right x, left y, "right x" again).
 inline constexpr u32 REPLY_LEN_DIGITAL = 5;    ///< header 3 + 2 button bytes
 inline constexpr u32 REPLY_LEN_ANALOG = 9;
 inline constexpr u32 REPLY_LEN_DS2 = 21;
@@ -822,8 +831,10 @@ inline constexpr u16 SQUARE = 1u << 15;
 /// 16-bit. 32-bit quantities (addresses, voice bitmasks) are HI/LO halfword
 /// pairs, HI at the lower address. ps2tek's map gives the block layout;
 /// per-register offsets are from ps2sdk spu2_mmio_hwport.h / spu2regs.h.
-/// Bit layouts of CORE_ATTR, ADSR1/2, STATX, VOLL/VOLR are not documented
-/// by any of the allowed sources. TODO(verify).
+/// CORE_ATTR's bits are ps2sdk libsd-common.h "SD_CORE_ATTR Macros" (bit 0
+/// EX_INPUT is marked "Not sure" there) and STATX bit 10 its
+/// SD_IO_IN_PROCESS; the ADSR1/2 and VOLL/VOLR layouts are in no allowed PS2
+/// source (psx-spx gives the PS1 SPU's). TODO(verify).
 namespace spu2 {
 inline constexpr u32 BASE = 0x1F900000;
 inline constexpr u32 CORE0_BASE = 0x1F900000;

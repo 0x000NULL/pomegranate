@@ -251,7 +251,7 @@ private:
     };
     Channel ch_[kChannels]{};
     u32 ctrl_ = 0, stat_ = 0, pcr_ = 0, sqwc_ = 0, rbsr_ = 0, rbor_ = 0, stadr_ = 0;
-    u32 enable_ = 0x1201u;  ///< D_ENABLER reset value (TODO(verify))
+    u32 enable_ = 0x1201u;  ///< D_ENABLER at boot (ps2tek "D_ENABLER": "SCPH-39001 (and other BIOSes?) seems to expect D_ENABLER to be set to 1201h upon boot")
     bool level_ = false;
     bool step_pending_ = false;
     EventId step_ev_{};

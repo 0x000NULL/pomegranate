@@ -2,9 +2,9 @@
 //
 // I_STAT (0x1000F000): read = pending lines; write 1 = acknowledge (W1C).
 // I_MASK (0x1000F010): read = enabled lines; write 1 = TOGGLE the bit
-// (ps2tek: "write 1 to reverse"; consistent with ps2sdk _EnableIntc, which
-// writes the bit only when it is currently clear). TODO(verify) against the
-// intc.c guest test once the core runs it.
+// (ps2tek "EE Interrupt Controller": "Mask: Write INTC_MASK (0=No effect,
+// 1=Reverse)"; consistent with ps2sdk _EnableIntc, which writes the bit only
+// when it is currently clear).
 // INT0 level = (stat & mask) != 0, pushed to the IrqLine only on change.
 // Sources: ps2tek "INTC"; ps2sdk ee/kernel/include/kernel.h (line numbers).
 #pragma once

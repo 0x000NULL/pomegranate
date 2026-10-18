@@ -93,8 +93,9 @@ bool Ds2Pad::exchange(std::span<const u8> in, std::span<u8> out) {
         case pad::CMD_VIBRATION_TOGGLE:
         case pad::CMD_SET_BUTTON_INFO:
             if (!config_) {
-                // TODO(verify): outside config mode a DS2 ignores these;
-                // answered as a poll so the reply stays well formed.
+                // Outside config mode only 42h and 43h work (ps2tek "SIO2
+                // Controller Commands", 43h); answered as a poll so the
+                // reply stays well formed.
                 STUB("ds2pad", "config command outside config mode (answered as a poll)");
                 len = poll_payload(hdr_mode, payload);
                 break;

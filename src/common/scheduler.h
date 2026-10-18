@@ -2,6 +2,53 @@
 // Every timer, blank interval, DMA step and sample clock is an event on
 // this queue, expressed in EE cycles (294.912 MHz) - nothing ever reads the
 // host clock (PS2EMU_PROMPT.md rule 6, determinism).
+//
+// The timing model (M8, formalised at M10). Every number below is in EE
+// cycles; "model" means a deliberate simplification, and "unverified" marks a
+// guess only a console can settle (the cited DECISIONS entry says why).
+//
+//   clock                      value                source / where
+//   EE core                    294.912 MHz          ps2tek; kEeHz
+//   EE instruction             1 cycle, delay       model (no pipeline, no
+//                              slots included       cache, MULT/DIV 0 extra);
+//                                                   ee_state.h kCyclesPerInstr
+//   bus / GS                   EE / 2               ps2tek; bus_cycles()
+//   IOP instruction            8 cycles (EE / 8)    ps2tek (36.864 MHz);
+//                                                   iop_state.h
+//   SPU2 sample                6144 (48 kHz)        294912000 / 48000;
+//                                                   kSpu2SamplePeriod
+//   NTSC field / line          295206912/60,        59.94 Hz, 262.5 lines a
+//                              295206912/15750      field; kNtscField/Line
+//   PAL field / line           5898240, 11796480/625  50 Hz, 625 lines
+//   EE DMAC                    2 cycles per qw      ps2tek "one quadword at
+//                                                   bus speed" (#74 (a));
+//                                                   ee_dmac.h kEeCyclesPerQw
+//   DMAC step                  <= 64 qw / 64 tags   model, unverified (#74);
+//                                                   dma.h kDmaChunkQw
+//   DMAC stalled-step retry    128                  model; kDmaStallPoll
+//   DMAC start latency         0 (first step at     model, unverified (#80
+//                              the CHCR.STR write)  (a)); completion after the
+//                                                   last step, flushed by the
+//                                                   next CHCR write (#80 (b))
+//   GIF PATH3 FIFO             16 qw; GS never      #74 (c); GS speed is
+//                              slower than DMA      unverified
+//   VIF0 / VIF1 FIFO           8 / 16 qw            ps2tek; #74 (d)
+//   PATH1 (XGKICK)             first qw the cycle   model, unverified (#82
+//                              after the pair, then (b), #152); vu.h
+//                              2 per qw             kPath1CyclesPerQw
+//   INT0 recognition           32 cycles after the  model, unverified (#71
+//                              kernel sees the line (a)); kIntcLatencyCycles
+//   SIF DMA                    1 cycle per byte     model, unverified;
+//                                                   sif.h kEeCyclesPerByte
+//   IOP DMA                    per block, each step psx-spx slice/chain modes
+//                              timed from its own   (#74 (e))
+//                              due time
+//
+// Order inside one slice (Machine::run, DECISIONS #125): VU1 runs ahead to
+// the next deadline, then the EE, then the IOP and VU0 to the same time,
+// then the scheduler dispatches each event at its own `at`. Effects are
+// stamped with the running unit's clock (Scheduler::now), not the slice
+// start.
 #pragma once
 #include <array>
 #include <vector>

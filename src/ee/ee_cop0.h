@@ -12,14 +12,30 @@
 //             (0x80000000-0xBFFFFFFF) are direct-mapped and never looked up.
 //
 // Model (DECISIONS proposal "EE TLB"): the fixed page map (DECISIONS M0 #7)
-// stays the translation of every address no valid TLB half covers, so no
-// TLB refill exception is ever raised; an entry's valid halves overwrite
-// the page-table entries they cover with the fixed map's entries for the
-// physical target (EeBus::tlb_map), and overwriting/removing the entry puts
-// the fixed entries back. Page tables change only on TLB writes and state
-// loads - never per access. Not modelled, each a counted STUB:
-//   - V = 0 halves keep the fixed-map default (no TLB invalid exception);
-//   - D = 0 halves stay writable (no TLB modified exception);
+// stays the translation of every address no TLB entry covers; an entry's
+// valid halves overwrite the page-table entries they cover with the fixed
+// map's entries for the physical target (EeBus::tlb_map), and
+// overwriting/removing the entry puts the fixed entries back. Page tables
+// change only on TLB writes and state loads - never per access.
+//
+// TLB exceptions (M10; ps2tek "EE TLB": V clear = not mapped, D clear =
+// writes raise; "EE COP0 Registers": BadVAddr is written by TLB Refill,
+// Modified and Invalid; Refill alone uses the 0x80000000 vector):
+//   - a V = 0 half of an entry with a valid half maps its pages as
+//     unmapped (EeBus::tlb_map_invalid): any access raises TLB Invalid
+//     (TLBL/TLBS, ExcCode 2/3, common vector);
+//   - a D = 0 half maps read-only with PF_TLB_RO: a store raises TLB
+//     Modified (ExcCode 1);
+//   - an access in a mapped segment that no entry matches raises TLB
+//     Refill - but only where the fixed map has nothing either (a page the
+//     fixed map backs, such as kuseg below 0x80000 or the 0x1C000000 IOP
+//     RAM window, keeps its fixed translation, so fixed-map-era behaviour
+//     of every game is unchanged there).
+// tlb_fault() classifies; the interpreter calls it before an access on a
+// page that is not plainly host-backed (ee_interp.h mem_fault), so the
+// fast path is untouched. EntryHi/Context are not updated on a TLB
+// exception (no source gives the R5900's behaviour). Not modelled, each a
+// counted STUB:
 //   - G = 0 / ASID: every entry acts as global (TLBP ignores ASID, #31);
 //   - C (cache mode) is ignored (no caches are emulated).
 #pragma once
@@ -41,6 +57,9 @@ u32 tlb_random_index(const EeCore& c);
 /// TLBP's search: the first entry whose VPN2 matches `entry_hi` under its
 /// PageMask (ASID ignored), or -1.
 s32 tlb_probe_index(const EeCore& c, u32 entry_hi);
+/// The TLB exception code (cop0::exc) a guest access to `vaddr` raises,
+/// or 0; `refill` is set for a TLB Refill (no entry matched).
+u32 tlb_fault(const EeCore& c, u32 vaddr, bool store, bool& refill);
 /// Rebuilds the whole bus overlay from the table (state load, reset).
 void tlb_rebuild(EeCore& c);
 /// Writes the kernel's standard 48-entry layout and Wired = 31, the state

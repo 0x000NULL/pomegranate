@@ -1,6 +1,6 @@
 // EE TLB (M6): the COP0 table as an overlay on the fixed page map
 // (ee/ee_cop0.h, EeBus::tlb_*). Mapping and unmapping at several page
-// sizes, even/odd halves, V = 0, the S bit, kseg3, the ungoverned kseg0/1,
+// sizes, even/odd halves, V = 0 / D = 0 / refill faults, the S bit, kseg3, the ungoverned kseg0/1,
 // overwriting an entry, TLBWI/TLBR/TLBP through real instructions, the
 // kernel layout seed, reset, and the rebuild after a state load.
 #define DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS
@@ -60,7 +60,7 @@ TEST_CASE("EE tlb: a 4 KB entry maps its even and odd pages; overwriting it rest
     tlb_write_entry(f.core, 7, TlbEntry{0x00600000u, lo(0x00100000u), 0, kMask4K});
     CHECK(f.bus.read<u32>(0x00400000u) == dflt);
     CHECK(f.bus.read<u32>(0x00600000u) == even);
-    CHECK(f.bus.tlb_overlay_pages() == 1);
+    CHECK(f.bus.tlb_overlay_pages() == 2);  // and the V = 0 odd page 0x00601000, now unmapped
     // An entry pointing a page at itself costs nothing.
     tlb_write_entry(f.core, 7, TlbEntry{0x00400000u, lo(0x00400000u), lo(0x00401000u), kMask4K});
     CHECK(f.bus.tlb_overlay_pages() == 0);
@@ -95,16 +95,34 @@ TEST_CASE("EE tlb: page sizes 16 KB, 64 KB, 1 MB and 16 MB in an unmapped kuseg 
     }
 }
 
-TEST_CASE("EE tlb: a V=0 half keeps the fixed map and is counted; D=0 stays writable") {
+TEST_CASE("EE tlb: a V=0 half raises TLB Invalid, a D=0 half TLB Modified, an uncovered hole TLB Refill") {
     EeFixture f;
-    const u32 dflt = tag(f, 0x00801000u);
+    tag(f, 0x00801000u);
     const u32 even = tag(f, 0x00100000u);
     tlb_write_entry(f.core, 2, TlbEntry{0x00800000u, lo(0x00100000u, kV | kG), lo(0x00300000u, kD | kG), kMask4K});
+    bool refill = true;
+    // Even half: valid, clean - reads map, a store raises TLB Modified.
     CHECK(f.bus.read<u32>(0x00800000u) == even);
-    CHECK(f.bus.read<u32>(0x00801000u) == dflt);
-    CHECK(g_counters.total(Cat::stub) >= 2);  // V=0 half, D=0 half
-    f.bus.write<u32>(0x00800010u, 0xCAFEu);
-    CHECK(f.bus.read<u32>(0xA0100010u) == 0xCAFEu);
+    CHECK(tlb_fault(f.core, 0x00800000u, false, refill) == 0u);
+    CHECK(tlb_fault(f.core, 0x00800010u, true, refill) == cop0::exc::TLB_MODIFIED);
+    CHECK(!refill);
+    CHECK((f.bus.entry(0x00800000u).flags & PF_WRITE) == 0);
+    // Odd half: V = 0 over a fixed RAM page - unmapped, TLB Invalid.
+    CHECK(f.bus.entry(0x00801000u).host == nullptr);
+    CHECK(tlb_fault(f.core, 0x00801000u, false, refill) == cop0::exc::TLB_REFILL_LOAD);
+    CHECK(!refill);
+    CHECK(tlb_fault(f.core, 0x00801004u, true, refill) == cop0::exc::TLB_REFILL_STORE);
+    CHECK(!refill);
+    // No entry and nothing in the fixed map: TLB Refill.
+    CHECK(tlb_fault(f.core, 0x0A000000u, false, refill) == cop0::exc::TLB_REFILL_LOAD);
+    CHECK(refill);
+    // kseg1 is never translated; a plain RAM page never faults.
+    CHECK(tlb_fault(f.core, 0xA0801000u, true, refill) == 0u);
+    CHECK(tlb_fault(f.core, 0x00400000u, true, refill) == 0u);
+    // Overwriting the entry puts the fixed RAM pages back.
+    tlb_write_entry(f.core, 2, TlbEntry{0xE0004000u, 0, 0, kMask4K});
+    CHECK(f.bus.entry(0x00801000u).host != nullptr);
+    CHECK((f.bus.entry(0x00800000u).flags & PF_WRITE) != 0);
 }
 
 TEST_CASE("EE tlb: the S bit maps the 16 KB scratchpad whatever the page mask") {
@@ -177,9 +195,12 @@ TEST_CASE("EE tlb: the kernel layout seed matches the fixed map and adds kseg3; 
     CHECK(f.core.s.cop0.tlb[13].entry_hi == 0x00080000u);
     CHECK(f.core.s.cop0.tlb[39].entry_hi == 0xE004E000u);
     CHECK(f.core.s.cop0.tlb[39].entry_lo0 == 0);
-    // Everything the kernel entries map is already mapped the same way;
-    // only the 16 KB kernel page pair at 0xFFFF8000 is new.
-    CHECK(f.bus.tlb_overlay_pages() == 8);
+    // Everything the kernel entries map is already mapped the same way
+    // but the 16 KB kernel page pair at 0xFFFF8000 (new) and the two clean
+    // (D = 0) register pages 0x10001000 and 0x1000C000 (read-only).
+    CHECK(f.bus.tlb_overlay_pages() == 10);
+    CHECK((f.bus.entry(0x10001000u).flags & PF_TLB_RO) != 0);
+    CHECK((f.bus.entry(0x1000C000u).flags & PF_TLB_RO) != 0);
     CHECK(f.bus.read<u32>(0x00100000u) == ram);
     CHECK(f.bus.read<u32>(0x20100000u) == ram);
     CHECK(f.bus.read<u32>(0x30100000u) == ram);

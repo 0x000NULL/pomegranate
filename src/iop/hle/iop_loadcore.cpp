@@ -10,8 +10,10 @@
 // RegisterLibraryEntries(table) takes the address of an export table's magic
 // word (ps2sdk irx.h: magic, next, u16 version, u16 mode, name[8], function
 // pointers, 0). A name the HLE kernel implements, or one already registered
-// with the same major version, is KE_LIBRARY_FOUND (TODO(verify) the minor
-// version rules of Sony's loadcore). QueryBootMode reports no boot modes (the
+// with the same major version, is KE_LIBRARY_FOUND. TODO(verify): ps2sdk
+// iop/system/loadcore/src/loadcore.c RegisterLibraryEntries returns it only
+// when the new minor version is <= the registered one; a higher minor
+// replaces the old table there, which the HLE does not do. QueryBootMode reports no boot modes (the
 // HLE boot has none); RegisterBootMode is counted as a stub.
 #include <cstring>
 

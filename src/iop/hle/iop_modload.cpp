@@ -163,9 +163,10 @@ s32 load_module(IopHle& h, std::span<const u8> image, const std::string& path, s
         return ke::NO_MEMORY;
     }
     Module& m = h.k.modules[slot];
-    // TODO(verify): with ALLOC_ADDRESS hardware places the module's 0x30-byte
-    // ModuleInfo at addr and the text after it; the HLE keeps text at the
-    // block start as for every other load.
+    // TODO(verify): ps2sdk modload.c (ModuleInfo_t at text_start - 0x30,
+    // AllocSysMemory(MemSize + 0x30)) puts a 0x30-byte ModuleInfo at the
+    // block start and the text after it for every relocatable load,
+    // ALLOC_ADDRESS included; the HLE keeps text at the block start.
     const u32 base = h.mem_alloc(mod.mem_size, mode, addr);
     if (!base) {
         const bool in_use = mode == 2;
@@ -235,8 +236,11 @@ void write_status(IopHle& h, u32 addr, const Module& m) {
     for (u32 i = 0; i < 96; i += 4) h.wr32(addr + i, 0);
     for (u32 i = 0; i < 55 && m.name[i]; ++i) h.wr8(addr + i, static_cast<u8>(m.name[i]));
     h.wr16(addr + 56, m.version);
-    // flags: TODO(verify) Sony's encoding; 1 loaded, 2 starting, 3 running/resident.
-    // M8: 4 stopping, 6 stopped (ps2sdk modload's newflags & 0xF).
+    // flags (ps2sdk iop/system/modload/src/modload.c newflags & 0xF, set in
+    // start_module / stop_module): 1 loaded, 2 starting, 3 running/resident,
+    // 4 stopping, 6 stopped (StopModule). TODO(verify): modload sets 0x13
+    // for a module whose start returned REMOVABLE_RESIDENT_END (2); the HLE
+    // reports 3 for every resident module.
     const u16 flags = m.state == mstate::Loaded     ? 1
                       : m.state == mstate::Starting ? 2
                       : m.state == kStopping        ? 4

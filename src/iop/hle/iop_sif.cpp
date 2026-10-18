@@ -506,7 +506,8 @@ void handle_packet(IopHle& h, const RInPkt& p, Site site) {
                 LOG(sif, "INIT_CMD: EE command buffer %08x", h.r.ee_cmd_buf);
                 if (!h.r.sreg_sent) {
                     // The IOP's sceSifInitRpc: SET_SREG {SIF_SREG_RPCINIT, 1}
-                    // (TODO(verify) the 24-byte layout {hdr, index, value}).
+                    // (24 bytes {hdr, index, value}: ps2sdk common/include/
+                    // sifcmd-common.h SifCmdSRegData_t, a 16-byte SifCmdHeader_t).
                     const u32 pkt = rint::ring_slot(h);
                     h.wr32(pkt + 16, 0);
                     h.wr32(pkt + 20, 1);

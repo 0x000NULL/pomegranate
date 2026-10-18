@@ -95,7 +95,7 @@ inline constexpr u32 kEntryBytes = 512;                   // one directory entry
 /// 0x02 / 0x20 are unnamed.
 inline constexpr u8 kCardFlags = 0x2B;
 inline constexpr u8 kReplyId = 0x2B;
-inline constexpr u8 kTermDefault = 0x55;  ///< TODO(verify): power-on terminator
+inline constexpr u8 kTermDefault = 0x55;  ///< ps2tek "SIO2 PS2 Memcards", 11h: "The terminator defaults to 55h on reset"
 inline constexpr u8 kTermFailed = 0x66;   ///< mcman / secrman "failed"
 
 /// FAT entry values (ps2sdk mcman_format2): bit 31 = in use, the low 31 bits

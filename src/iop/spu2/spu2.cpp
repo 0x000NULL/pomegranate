@@ -336,8 +336,10 @@ void Spu2::sample_tick() {
 
         // Voice 1 and 3 capture rings (iop_regs.h spu2::capture), one
         // halfword a sample, written whether or not the voice plays.
-        // TODO(verify): taken after the envelope and before the volume, and
-        // a sample at a time, not a pair like OUT_L/R.
+        // After the envelope and before the volume, a 16-bit sample at a
+        // time: PS1 lineage, psx-spx "SPU Memory layout" ("Voice 1 and 3
+        // after ADSR processing", 1 KB = 200h samples each); the PS2 area
+        // placement is iop_regs.h spu2::capture's open question.
         const u32 vcap = c * spu2::capture::CORE_STRIDE + (static_cast<u32>(samples_) & (spu2::capture::RING - 1u));
         wram16(vcap + spu2::capture::VOICE1, static_cast<u16>(sat16(cap_v1)));
         wram16(vcap + spu2::capture::VOICE3, static_cast<u16>(sat16(cap_v3)));

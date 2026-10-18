@@ -53,12 +53,17 @@ public:
     void step();
 
     /// Enter an exception: EPC/BD (unless EXL), ExcCode, CE, BadVAddr for
-    /// address/TLB codes, Status.EXL, next_pc = vector. Codes other than
-    /// INTERRUPT/SYSCALL are bugs or missing features at this milestone
-    /// (PS2EMU_PROMPT.md 4.3 lists break among them) and fall through to
-    /// fatal() after the registers are set, so the dump shows the true
-    /// exception state.
-    void raise(u32 exccode, u32 badvaddr = 0, u32 coproc = 0);
+    /// address/TLB codes, Status.EXL, next_pc = vector (0x000 for a TLB
+    /// Refill taken with EXL clear, `refill`; 0x200 for an interrupt; else
+    /// 0x180; ps2tek "EE COP0 Registers"). Codes other than
+    /// INTERRUPT/SYSCALL then go to KernelHook::on_exception (M10), which
+    /// may vector to a handler the guest installed; when it declines, the
+    /// core stops with fatal() after the registers are set, so the dump
+    /// shows the true exception state.
+    void raise(u32 exccode, u32 badvaddr = 0, u32 coproc = 0, bool refill = false);
+    /// Raises the TLB exception an access to `vaddr` takes (tlb_fault), if
+    /// any; returns whether it raised.
+    bool tlb_exception(u32 vaddr, bool store);
     /// Dump the last 64 PCs and every register, count Cat::progress
     /// "ee fatal", stop with StopReason::Fatal and halt.
     void fatal(const char* why);

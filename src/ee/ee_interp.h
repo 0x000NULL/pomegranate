@@ -112,6 +112,16 @@ inline void set_gpr64(EeCore& c, u32 n, u64 v) { c.s.gpr[n].d[0] = v; }
 inline void set_gpr32(EeCore& c, u32 n, u32 v) { c.s.gpr[n].d[0] = sx32(v); }
 inline void set_gpr128(EeCore& c, u32 n, const u128& v) { c.s.gpr[n] = v; }
 
+/// Raises the TLB exception (ee_cop0.h tlb_fault) a guest access to
+/// `addr` takes, if any, and reports whether the instruction must stop
+/// (touching neither memory nor its destination). A writable host page -
+/// every RAM access - is decided by one page-table lookup.
+inline bool mem_fault(EeCore& c, u32 addr, bool store) {
+    const PageEntry& e = c.bus->entry(addr);
+    if (e.host && (!store || (e.flags & PF_WRITE))) return false;
+    return c.tlb_exception(addr, store);
+}
+
 /// PC-relative branch target: pc + 4 + (simm << 2).
 inline u32 branch_target(const EeCore& c, u32 w) {
     return c.s.pc + 4u + (static_cast<u32>(mips::simm(w)) << 2);

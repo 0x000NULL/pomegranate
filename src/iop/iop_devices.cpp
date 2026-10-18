@@ -144,7 +144,7 @@ void IopTimers::handle_event(unsigned n, u32 kind) {
         t.mode |= OVFF;
         anchor(n, k, 0);
         LOG(timer, "IOP T%u overflow at tick %lld", n, static_cast<long long>(k));
-        fire(OVFE);  // TODO(verify): overflow gated by IRQEN like compare - ps2tek only states the compare rule explicitly
+        fire(OVFE);  // gated by IRQEN like compare: ps2tek "IOP Timers" mode bit 10 "Interrupts enabled" covers both, psx-spx "Timers" bit 10 is the one IRQ line of bits 4/5
     }
     if (cmp) {
         t.mode |= CMPF;

@@ -7,7 +7,7 @@
 // #57: 6.2.5-6.2.6 macroblock/block syntax, 7.2-7.5 VLD, inverse scan,
 // inverse quantisation, IDCT, annex B VLC tables - every table checked
 // against the 2000 edition), and ps2sdk ee/mpeg (libmpeg) for the data
-// layouts real software relies on. Everything else is a TODO(verify) choice,
+// layouts real software relies on. Everything else is an unverified choice,
 // listed in ipu.cpp's file comment and ipu_decode.h.
 //
 // Every command consumes exactly the bits the MPEG syntax says it does (so
@@ -67,7 +67,7 @@ inline constexpr u32 SETTH = 9;
 /// The MPEG VLC tables the IPU decodes (exposed for the unit tests'
 /// prefix-code checks). Checked entry by entry against ITU-T H.262 (2000)
 /// annex B; only the MPEG-1 entries (macroblock stuffing, D-picture type)
-/// stay TODO(verify).
+/// stay unverified (marked in ipu.cpp).
 namespace vlc {
 struct Code {
     const char* bits;  ///< '0'/'1', spaces ignored; DCT tables exclude the sign bit

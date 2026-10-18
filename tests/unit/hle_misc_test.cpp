@@ -232,14 +232,16 @@ TEST_CASE("HLE misc: recorded-but-inert registrations return honestly and count 
     CHECK(f.k().sbus_handler(3) == 0);
     CHECK(f.sys(0x0B, 40) == -1);
     CHECK(f.sys(0x0C, 5) == 0);  // Interrupt2Iop
-    // SetV*Handler(num, fn) -> the previous handler.
-    CHECK(f.sys(0x0D, 0, 0x00100400u) == 0);
-    CHECK(static_cast<u32>(f.sys(0x0D, 0, 0x00100404u)) == 0x00100400u);
-    CHECK(f.k().vector_handler(0) == 0x00100404u);
-    CHECK(f.sys(0x0E, 0, 0x00100500u) == 0);
-    CHECK(f.k().vector_handler(1) == 0x00100500u);
-    CHECK(f.sys(0x0F, 0, 0x00100600u) == 0);
-    CHECK(f.k().vector_handler(2) == 0x00100600u);
+    // SetV*Handler(num, fn) -> the previous handler; one table by ExcCode.
+    CHECK(f.sys(0x0D, 2, 0x00100400u) == 0);
+    CHECK(static_cast<u32>(f.sys(0x0D, 2, 0x00100404u)) == 0x00100400u);
+    CHECK(f.k().exception_handler(2) == 0x00100404u);
+    CHECK(f.sys(0x0E, 4, 0x00100500u) == 0);
+    CHECK(f.k().exception_handler(4) == 0x00100500u);
+    CHECK(f.sys(0x0E, 0, 0x00100510u) == 0);  // outside 1..15: not stored
+    CHECK(f.k().exception_handler(0) == 0);
+    CHECK(f.sys(0x0F, 3, 0x00100600u) == 0);
+    CHECK(f.k().interrupt_vector_handler(3) == 0x00100600u);
     CHECK(f.sys(0x6C, 0x00100700u) == 0);  // SetCPUTimerHandler
     CHECK(f.k().cpu_timer_handler() == 0x00100700u);
     CHECK(f.sys(0x6D, 0x1000) == 0);  // SetCPUTimer
@@ -259,7 +261,8 @@ TEST_CASE("HLE misc: recorded-but-inert registrations return honestly and count 
     f.k().reset();
     CHECK(f.k().cpu_timer_handler() == 0);
     CHECK(f.k().pgif_handler() == 0);
-    CHECK(f.k().vector_handler(2) == 0);
+    CHECK(f.k().interrupt_vector_handler(3) == 0);
+    CHECK(f.k().exception_handler(4) == 0);
 }
 
 TEST_CASE("HLE misc: OSD config 2 is a 4-byte Config2Param addressed by size and offset") {
@@ -369,7 +372,7 @@ TEST_CASE("HLE misc: serialize round trip keeps the GS / OSD / handler records")
     f.sys(0x6D, 0x2000);
     f.sys(0x72, 0x00100800u);
     f.sys(0x0A, 7, 0x00100900u);
-    f.sys(0x0E, 0, 0x00100A00u);
+    f.sys(0x0E, 9, 0x00100A00u);
     f.sys(0x79, 0x80000001u, 0x00110000u);  // SifSetReg(SIF_SYSREG_MAINADDR, ...): a kernel software register
     MemoryStream save;
     f.k().serialize(save);
@@ -389,7 +392,7 @@ TEST_CASE("HLE misc: serialize round trip keeps the GS / OSD / handler records")
     CHECK(g.k().cpu_timer_compare() == 0x2000u);
     CHECK(g.k().pgif_handler() == 0x00100800u);
     CHECK(g.k().sbus_handler(7) == 0x00100900u);
-    CHECK(g.k().vector_handler(1) == 0x00100A00u);
+    CHECK(g.k().exception_handler(9) == 0x00100A00u);
     CHECK(g.k().sif_sysreg_mainaddr() == 0x00110000u);
     g_counters.clear();
 }

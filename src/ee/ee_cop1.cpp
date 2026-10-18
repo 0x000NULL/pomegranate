@@ -156,6 +156,7 @@ void exec_lwc1_swc1(EeCore& c, u32 w, bool store) {
         c.raise(store ? cop0::exc::ADDRESS_ERROR_STORE : cop0::exc::ADDRESS_ERROR_LOAD, addr);
         return;
     }
+    if (mem_fault(c, addr, store)) return;
     if (store)
         c.bus->write<u32>(addr, c.s.cop1.fpr[ft]);
     else

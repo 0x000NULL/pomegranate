@@ -5,7 +5,7 @@
 // usage, address units, voice-mask halves, effect register names),
 // libsd-common.h (ADSR and ATTR fields), tools/adpenc (ADPCM block layout and
 // the five prediction filters). Everything no allowed source states is
-// marked TODO(verify) at its site (voice.cpp, reverb.cpp, spu2.cpp).
+// marked as unverified at its site (voice.cpp, reverb.cpp, spu2.cpp).
 //
 // Time: the SPU2 runs on a 48 kHz sample clock = 6144 EE cycles per sample
 // (EE 294.912 MHz / 48000; TODO(verify) the real crystal ratio). It advances

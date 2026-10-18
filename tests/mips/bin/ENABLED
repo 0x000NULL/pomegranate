@@ -39,3 +39,5 @@ ee_vbon_poll.elf
 ee_vu0_handshake.elf
 # DECISIONS #100: _ExecPS2 restarts the program with new argv; the kernel forgets threads, semaphores and handlers
 ee_execps2.elf
+# M10 lane L4: level 1 exceptions (address error load/store/fetch, delay slot, break, TLB refill/invalid/modified) delivered through SetVCommonHandler / SetVTLBRefillHandler
+ee_exceptions.elf

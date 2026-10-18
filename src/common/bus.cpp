@@ -120,7 +120,7 @@ void EeBus::overlay_set(u32 vaddr, const PageEntry& e) {
     cur = e;
 }
 
-void EeBus::tlb_map(u32 vbase, u32 size, u32 pbase) {
+void EeBus::tlb_map(u32 vbase, u32 size, u32 pbase, bool dirty) {
     const u32 pages = size / kPage;
     u32 region = 0;  // allocated lazily: only remapped host pages need one
     for (u32 i = 0; i < pages; ++i) {
@@ -145,8 +145,13 @@ void EeBus::tlb_map(u32 vbase, u32 size, u32 pbase) {
                 e.aux = region;
             }
         }
+        if (!dirty) e.flags = static_cast<u8>((e.flags & ~PF_WRITE) | PF_TLB_RO);
         overlay_set(va, e);
     }
+}
+
+void EeBus::tlb_map_invalid(u32 vbase, u32 size) {
+    for (u32 off = 0; off < size; off += kPage) overlay_set(vbase + off, PageEntry{});
 }
 
 void EeBus::tlb_map_spr(u32 vbase) {

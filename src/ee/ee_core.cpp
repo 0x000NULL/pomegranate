@@ -111,10 +111,11 @@ void EeCore::request_stop(StopReason reason, u32 code) {
     if (reason == StopReason::ExitPort || reason == StopReason::Fatal) s.halted = true;
 }
 
-void EeCore::raise(u32 exccode, u32 badvaddr, u32 coproc) {
+void EeCore::raise(u32 exccode, u32 badvaddr, u32 coproc, bool refill) {
     u32* r = s.cop0.r;
     using namespace cop0;
-    if (!(r[STATUS] & status::EXL)) {
+    const bool was_exl = (r[STATUS] & status::EXL) != 0;
+    if (!was_exl) {
         r[EPC] = s.in_delay_slot ? s.pc - 4u : s.pc;
         r[CAUSE] = (r[CAUSE] & ~cause::BD) | (s.in_delay_slot ? cause::BD : 0u);
     }
@@ -136,14 +137,24 @@ void EeCore::raise(u32 exccode, u32 badvaddr, u32 coproc) {
     u32 offset = 0x180;
     if (exccode == exc::INTERRUPT)
         offset = 0x200;
-    else if (exccode == exc::TLB_REFILL_LOAD || exccode == exc::TLB_REFILL_STORE)
+    else if (refill && !was_exl)
         offset = 0x000;
     s.next_pc = base + offset;
     s.branch_pending = false;
     s.irq_recheck = true;
     LOG(ee_exc, "exception %s (code %u) at pc %08x epc %08x badvaddr %08x -> %08x", exc_name(exccode), exccode, s.pc,
         r[EPC], badvaddr, s.next_pc);
-    if (exccode != exc::INTERRUPT && exccode != exc::SYSCALL) fatal(exc_name(exccode));
+    if (exccode == exc::INTERRUPT || exccode == exc::SYSCALL) return;
+    if (hook && hook->on_exception(*this, exccode)) return;
+    fatal(exc_name(exccode));
+}
+
+bool EeCore::tlb_exception(u32 vaddr, bool store) {
+    bool refill = false;
+    const u32 code = tlb_fault(*this, vaddr, store, refill);
+    if (code == 0u) return false;
+    raise(code, vaddr, 0, refill);
+    return true;
 }
 
 void EeCore::fatal(const char* why) {
@@ -221,8 +232,10 @@ void EeCore::step() {
     } else {
         const PageEntry& e = bus->entry(pc);
         if (!e.host) {
-            LOG(ee_exc, "fetch from non-host-backed address %08x", pc);
-            fatal("PC left mapped memory");
+            if (!tlb_exception(pc, false)) {
+                LOG(ee_exc, "fetch from non-host-backed address %08x", pc);
+                fatal("PC left mapped memory");
+            }
         } else {
             u32 w;
             std::memcpy(&w, e.host + (pc & 0xFFFu), sizeof w);

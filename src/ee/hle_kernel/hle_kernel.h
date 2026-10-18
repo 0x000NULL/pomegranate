@@ -251,6 +251,10 @@ public:
     // --- KernelHook -----------------------------------------------------------
     bool on_syscall(EeCore& core) override;
     bool on_break(EeCore& core, u32 code) override;
+    /// Vectors to the handler SetVTLBRefillHandler / SetVCommonHandler put
+    /// in the exception table for `exccode` (M10); declines (fatal) when
+    /// there is none. hle_misc.cpp.
+    bool on_exception(EeCore& core, u32 exccode) override;
     bool on_interrupt(EeCore& core) override;
     bool on_trampoline(EeCore& core, u32 slot) override;
     void on_pc_hit(EeCore& core) override;
@@ -349,8 +353,11 @@ public:
     u32 cpu_timer_compare() const { return cpu_timer_compare_; }
     u32 pgif_handler() const { return pgif_handler_; }
     u32 sbus_handler(unsigned cause) const { return sbus_handlers_[cause & 31]; }
-    /// 0 = VTLBRefill, 1 = VCommon, 2 = VInterrupt (SetV*Handler).
-    u32 vector_handler(unsigned kind) const { return vector_handlers_[kind % 3]; }
+    /// The exception table entry for Cause.ExcCode `code` (1..15), set by
+    /// SetVTLBRefillHandler / SetVCommonHandler.
+    u32 exception_handler(unsigned code) const { return exc_handlers_[code & 15]; }
+    /// SetVInterruptHandler's entry `n` (0..7).
+    u32 interrupt_vector_handler(unsigned n) const { return intr_vector_handlers_[n & 7]; }
     /// Forget the lane-P misc records (called from reset()).
     void reset_misc();
     // --- end lane P ---
@@ -475,7 +482,8 @@ private:
     u32 pgif_handler_ = 0;        // SetPgifHandler
     u32 reset_ee_mask_ = 0;       // ResetEE
     u32 sbus_handlers_[32]{};     // AddSbusIntcHandler(cause, fn) by cause
-    u32 vector_handlers_[3]{};    // SetVTLBRefillHandler / SetVCommonHandler / SetVInterruptHandler
+    u32 exc_handlers_[16]{};          // by ExcCode: SetVTLBRefillHandler / SetVCommonHandler (HLEK v8)
+    u32 intr_vector_handlers_[8]{};   // SetVInterruptHandler (HLEK v8)
     // --- end lane P ---
 
     // boot

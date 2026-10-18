@@ -17,7 +17,8 @@
 //   - "bits hi..lo" in comments are inclusive bit ranges, bit 0 = LSB.
 //   - Multi-bit fields come as FIELD_SHIFT + FIELD_MASK (mask already
 //     shifted into place); single bits come as a pre-shifted mask.
-//   - Anything the sources do not pin down is flagged `TODO(verify)`.
+//   - Anything the sources do not pin down carries the project's
+//     unverified-guess marker.
 #pragma once
 
 #include "common/types.h"
@@ -540,9 +541,10 @@ inline constexpr u32 VIF1_R0 = 0x10003D00;
 inline constexpr u32 VIF1_C0 = 0x10003D40;
 
 /// FIFOs. ps2tek's memory map does not list the VIF FIFO addresses; the
-/// values below are the conventional ones (the I/O map has a 0x1000 slot
-/// per FIFO: VIF0 0x10004000, VIF1 0x10005000, GIF 0x10006000, IPU 0x10007000).
-/// TODO(verify): VIF0_FIFO / VIF1_FIFO addresses are not on ps2tek or psdevwiki.
+/// VIF addresses are ps2sdk's: common/include/vif_registers.h (VIF0_FIFO
+/// 0x10004000, VIF1_FIFO 0x10005000) and common/include/ee_regs.h
+/// (A_EE_VIF0_FIFO / A_EE_VIF1_FIFO); GIF 0x10006000 and IPU 0x10007000 are
+/// on ps2tek's memory map.
 inline constexpr u32 VIF0_FIFO = 0x10004000;   ///< 16 bytes; FQC max 8 quadwords
 inline constexpr u32 VIF1_FIFO = 0x10005000;   ///< 16 bytes; FQC max 16 quadwords
 
@@ -957,7 +959,8 @@ namespace sio {
 inline constexpr u32 BASE = 0x1000F100;
 /// SIO_LCR line control: UMODE (0 = 8-bit, 1 = 7-bit), USBL (0 = 1 stop,
 /// 1 = 2 stop), UPEN (parity enable), UEPS (0 odd, 1 even). Bit positions
-/// within LCR are not given by the source. TODO(verify).
+/// as ps2sdk ee/kernel/src/sio.c sio_init writes them: UMODE bit 0, USBL
+/// bit 2, UPEN bit 3, UEPS bit 4, SCS (baud clock select) bit 5.
 inline constexpr u32 LCR = 0x1000F100;
 /// SIO_LSR line status: bit 0 DR data ready, bit 1 OE overrun, bit 2 PE
 /// parity error, bit 3 FE framing error.
@@ -1119,8 +1122,8 @@ inline constexpr u64 T1248_MASK = u64{3} << T1248_SHIFT;
 inline constexpr u64 SLCK = u64{1} << 12;
 inline constexpr unsigned CMOD_SHIFT = 13;
 inline constexpr u64 CMOD_MASK = u64{3} << CMOD_SHIFT;
-inline constexpr u64 CMOD_NTSC = u64{2} << CMOD_SHIFT;   ///< TODO(verify): CMOD encoding not in [sdk] macro, conventional
-inline constexpr u64 CMOD_PAL = u64{3} << CMOD_SHIFT;    ///< TODO(verify)
+inline constexpr u64 CMOD_NTSC = u64{2} << CMOD_SHIFT;   ///< ps2sdk ee/graph/src/graph_mode.c smode1_values: SetGsCrt mode 0x02 (NTSC) writes CMOD 2
+inline constexpr u64 CMOD_PAL = u64{3} << CMOD_SHIFT;    ///< same table: mode 0x03 (PAL) writes CMOD 3
 inline constexpr u64 EX = u64{1} << 15;
 inline constexpr u64 PRST = u64{1} << 16;
 inline constexpr u64 SINT = u64{1} << 17;

@@ -5,7 +5,8 @@
 // The bus does no alignment checking, so the traps are raised here:
 // LH/LHU/SH need addr & 1 == 0, LW/LWU/SW addr & 3 == 0, LD/SD addr & 7 == 0;
 // a misaligned access raises Address Error (load or store) with BadVAddr =
-// the effective address and touches neither memory nor rt. LQ/SQ ignore the
+// the effective address and touches neither memory nor rt. Every access
+// then checks for a TLB exception the same way (mem_fault, ee_cop0.h). LQ/SQ ignore the
 // low 4 address bits and never trap (the bus masks them).
 //
 // Semantics pinned by hardware-recorded ps2autotests output (lsu.expected,
@@ -34,10 +35,11 @@ namespace {
 constexpr u64 sx8(u8 v) { return sx32(static_cast<u32>(static_cast<s32>(static_cast<s8>(v)))); }
 constexpr u64 sx16(u16 v) { return sx32(static_cast<u32>(static_cast<s32>(static_cast<s16>(v)))); }
 
-/// Raises the address error for a misaligned access and reports whether
-/// the instruction must stop.
+/// Raises the address error for a misaligned access, else the TLB
+/// exception the access takes (mem_fault), and reports whether the
+/// instruction must stop. Address errors are checked first.
 inline bool misaligned(EeCore& c, u32 addr, u32 mask, bool store) {
-    if ((addr & mask) == 0u) return false;
+    if ((addr & mask) == 0u) return mem_fault(c, addr, store);
     c.raise(store ? cop0::exc::ADDRESS_ERROR_STORE : cop0::exc::ADDRESS_ERROR_LOAD, addr);
     return true;
 }
@@ -51,8 +53,14 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
 
     switch (opcode) {
         // --- aligned loads -----------------------------------------------------
-        case opc::LB: set_gpr64(c, rt, sx8(bus.read<u8>(addr))); break;
-        case opc::LBU: set_gpr64(c, rt, static_cast<u64>(bus.read<u8>(addr))); break;
+        case opc::LB:
+            if (mem_fault(c, addr, false)) return;
+            set_gpr64(c, rt, sx8(bus.read<u8>(addr)));
+            break;
+        case opc::LBU:
+            if (mem_fault(c, addr, false)) return;
+            set_gpr64(c, rt, static_cast<u64>(bus.read<u8>(addr)));
+            break;
         case opc::LH:
             if (misaligned(c, addr, 1u, false)) return;
             set_gpr64(c, rt, sx16(bus.read<u16>(addr)));
@@ -76,6 +84,7 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
 
         // --- unaligned 32-bit loads ----------------------------------------
         case opc::LWL: {
+            if (mem_fault(c, addr, false)) return;
             const u32 shift = (addr & 3u) * 8u;
             const u32 word = bus.read<u32>(addr & ~3u);
             const u32 old = gpr32(c, rt);
@@ -84,6 +93,7 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
             break;
         }
         case opc::LWR: {
+            if (mem_fault(c, addr, false)) return;
             const u32 shift = (addr & 3u) * 8u;
             const u32 word = bus.read<u32>(addr & ~3u);
             if (shift == 0u) {
@@ -99,6 +109,7 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
 
         // --- unaligned 64-bit loads ----------------------------------------
         case opc::LDL: {
+            if (mem_fault(c, addr, false)) return;
             const u32 shift = (addr & 7u) * 8u;
             const u64 dword = bus.read<u64>(addr & ~7u);
             const u64 old = gpr64(c, rt);
@@ -108,6 +119,7 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
             break;
         }
         case opc::LDR: {
+            if (mem_fault(c, addr, false)) return;
             const u32 shift = (addr & 7u) * 8u;
             const u64 dword = bus.read<u64>(addr & ~7u);
             const u64 old = gpr64(c, rt);
@@ -118,7 +130,10 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
         }
 
         // --- aligned stores ------------------------------------------------------
-        case opc::SB: bus.write<u8>(addr, static_cast<u8>(gpr32(c, rt))); break;
+        case opc::SB:
+            if (mem_fault(c, addr, true)) return;
+            bus.write<u8>(addr, static_cast<u8>(gpr32(c, rt)));
+            break;
         case opc::SH:
             if (misaligned(c, addr, 1u, true)) return;
             bus.write<u16>(addr, static_cast<u16>(gpr32(c, rt)));
@@ -134,6 +149,7 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
 
         // --- unaligned 32-bit stores ----------------------------------------
         case opc::SWL: {
+            if (mem_fault(c, addr, true)) return;
             const u32 shift = (addr & 3u) * 8u;
             const u32 aligned = addr & ~3u;
             const u32 val = gpr32(c, rt);
@@ -143,6 +159,7 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
             break;
         }
         case opc::SWR: {
+            if (mem_fault(c, addr, true)) return;
             const u32 shift = (addr & 3u) * 8u;
             const u32 aligned = addr & ~3u;
             const u32 val = gpr32(c, rt);
@@ -154,6 +171,7 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
 
         // --- unaligned 64-bit stores ----------------------------------------
         case opc::SDL: {
+            if (mem_fault(c, addr, true)) return;
             const u32 shift = (addr & 7u) * 8u;
             const u32 aligned = addr & ~7u;
             const u64 val = gpr64(c, rt);
@@ -164,6 +182,7 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
             break;
         }
         case opc::SDR: {
+            if (mem_fault(c, addr, true)) return;
             const u32 shift = (addr & 7u) * 8u;
             const u32 aligned = addr & ~7u;
             const u64 val = gpr64(c, rt);
@@ -176,12 +195,16 @@ PS2_EE_OP_INLINE void load_store_impl(EeCore& c, u32 w, u32 opcode) {
 
         // --- quadword ----------------------------------------------------------------
         case opc::LQ: {
+            if (mem_fault(c, addr, false)) return;
             u128 v;
             bus.read128(addr, v);
             set_gpr128(c, rt, v);
             break;
         }
-        case opc::SQ: bus.write128(addr, gpr128(c, rt)); break;
+        case opc::SQ:
+            if (mem_fault(c, addr, true)) return;
+            bus.write128(addr, gpr128(c, rt));
+            break;
 
         default: reserved_instruction(c, w); break;
     }

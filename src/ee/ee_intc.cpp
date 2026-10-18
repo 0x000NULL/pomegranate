@@ -91,7 +91,8 @@ void Intc::write32(u32 addr, u32 v) {
             recompute();
             return;
         case intc::I_MASK:
-            // Write 1 to toggle. TODO(verify): ps2tek "write 1 to reverse".
+            // Write 1 to toggle (ps2tek "EE Interrupt Controller": "Mask: Write
+            // INTC_MASK (0=No effect, 1=Reverse)").
             LOG(intc, "I_MASK write %04x: mask %04x -> %04x", v & intc::VALID_MASK, mask_,
                 mask_ ^ (v & intc::VALID_MASK));
             mask_ ^= (v & intc::VALID_MASK);

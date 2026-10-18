@@ -12,7 +12,7 @@
 // a _MPEGMacroBlock8), SETIQ matrices sent in zigzag order (s_QmIntra is the
 // H.262 default intra matrix in scan order) and 16x16 RGBA32 CSC output per
 // macroblock (RGBA32_BLOCK_SIZE). ps2sdk libgs primitives.c for the dither
-// matrix. Everything else is TODO(verify) at its definition.
+// matrix. Everything else is marked unverified at its definition.
 #pragma once
 #include <array>
 

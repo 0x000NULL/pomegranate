@@ -110,22 +110,25 @@ void apply(EeBus& bus, const Decoded& d, u64 clip_lo, u64 clip_hi, bool note) {
         if (base < clip_hi && clip_lo < static_cast<u64>(base) + kSprBytes) bus.tlb_map_spr(base);
         return;
     }
-    const bool any_valid = ((d.lo[0] | d.lo[1]) & kLoV) != 0;
+    // A fully invalid entry is the normal "unused" state (reset, the
+    // kernel's spare entries): it leaves the fixed map alone, like an
+    // uncovered address (ee_cop0.h).
+    if (((d.lo[0] | d.lo[1]) & kLoV) == 0u) return;
     for (unsigned k = 0; k < 2; ++k) {
         const u32 lo = d.lo[k];
-        if (!(lo & kLoV)) {
-            // A half-valid entry: the invalid half keeps the fixed map.
-            // (Fully invalid entries are the normal "unused" state.)
-            if (note && any_valid) STUB("ee.tlb", "V=0 half keeps the fixed-map default (no TLB invalid exception)");
-            continue;
-        }
-        if (note && !(lo & kLoD)) STUB("ee.tlb", "D=0 half stays writable (no TLB modified exception)");
-        if (note && !(lo & kLoG)) STUB("ee.tlb", "G=0 entry treated as global (ASID ignored)");
         const u64 v0 = std::max<u64>(d.vbase[k], clip_lo);
         const u64 v1 = std::min<u64>(static_cast<u64>(d.vbase[k]) + d.half, clip_hi);
         if (v0 >= v1) continue;
+        if (!(lo & kLoV)) {
+            // ps2tek "EE TLB": V clear = "not mapped"; every access raises
+            // TLB Invalid (tlb_fault).
+            bus.tlb_map_invalid(static_cast<u32>(v0), static_cast<u32>(v1 - v0));
+            continue;
+        }
+        if (note && !(lo & kLoG)) STUB("ee.tlb", "G=0 entry treated as global (ASID ignored)");
         const u32 off = static_cast<u32>(v0 - d.vbase[k]);
-        bus.tlb_map(static_cast<u32>(v0), static_cast<u32>(v1 - v0), d.pbase[k] + off);
+        // ps2tek "EE TLB": D clear = "writes cause an exception" (TLB Modified).
+        bus.tlb_map(static_cast<u32>(v0), static_cast<u32>(v1 - v0), d.pbase[k] + off, (lo & kLoD) != 0);
     }
 }
 
@@ -216,6 +219,27 @@ void tlb_rebuild(EeCore& c) {
     if (!c.bus) return;
     c.bus->tlb_clear();
     for (s32 j = static_cast<s32>(kTlbEntries) - 1; j >= 0; --j) apply(*c.bus, decode(c.s.cop0.tlb[j]), 0, kAddrEnd, false);
+}
+
+u32 tlb_fault(const EeCore& c, u32 vaddr, bool store, bool& refill) {
+    refill = false;
+    const PageEntry& pe = c.bus->entry(vaddr);
+    if (store && (pe.flags & PF_TLB_RO)) return cop0::exc::TLB_MODIFIED;
+    if (pe.host || pe.kind != PageKind::Unmapped) return 0;
+    if (vaddr >= kUnmappedLo && vaddr < kUnmappedHi) return 0;
+    const u32 code = store ? cop0::exc::TLB_REFILL_STORE : cop0::exc::TLB_REFILL_LOAD;
+    for (u32 i = 0; i < kTlbEntries; ++i) {
+        const Decoded d = decode(c.s.cop0.tlb[i]);
+        if (vaddr < d.win_lo || vaddr >= d.win_hi) continue;
+        if (d.spr) return 0;
+        const unsigned k = vaddr >= d.vbase[1] ? 1u : 0u;
+        // A valid half that lands on a hole of the physical map is a bus
+        // error on hardware; not modelled (the access stays a counted
+        // unmapped one).
+        return (d.lo[k] & kLoV) ? 0u : code;  // V = 0: TLB Invalid
+    }
+    refill = true;
+    return code;
 }
 
 void tlb_seed_kernel_layout(EeCore& c) {

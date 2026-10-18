@@ -39,6 +39,10 @@ enum class PageKind : u8 {
 /// Page permission bits (PageEntry::flags).
 constexpr u8 PF_WRITE = 1u << 0;
 constexpr u8 PF_EXEC = 1u << 1;
+/// EE only: the page is mapped through a TLB half with D = 0, so a guest
+/// store raises TLB Modified (ee::tlb_fault). PF_WRITE is clear as well,
+/// which sends every store on a host-backed page to the slow path.
+constexpr u8 PF_TLB_RO = 1u << 2;
 
 /// One page table entry. 16 bytes so the table stays a flat, cache-friendly
 /// array (EE: 2^20 entries = 16 MB; IOP: 2^17 entries = 2 MB).
@@ -428,7 +432,11 @@ public:
     /// target equals its current fixed entry is left alone (identity
     /// mappings cost nothing); a remapped page gets a fresh region id per
     /// call so host_span() never joins it with unrelated neighbours.
-    void tlb_map(u32 vbase, u32 size, u32 pbase);
+    /// `dirty` false (a D = 0 half) maps the pages read-only with PF_TLB_RO.
+    void tlb_map(u32 vbase, u32 size, u32 pbase, bool dirty = true);
+    /// Maps `[vbase, vbase+size)` as unmapped (a V = 0 half), so every
+    /// access takes the slow path and ee::tlb_fault classifies it.
+    void tlb_map_invalid(u32 vbase, u32 size);
     /// Maps the 16 KB at `vbase` onto the scratchpad (the fixed entries of
     /// 0x70000000..0x70003FFF).
     void tlb_map_spr(u32 vbase);

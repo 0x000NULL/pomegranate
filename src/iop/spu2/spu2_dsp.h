@@ -28,8 +28,11 @@ inline constexpr s32 kFilterPos[5] = {0, 60, 115, 98, 122};
 inline constexpr s32 kFilterNeg[5] = {0, 0, -52, -55, -60};
 
 /// Decode one block. `h1`/`h2` are the previous two output samples, updated.
-/// TODO(verify): rounding (+32 before >> 6), shift 13..15 (treated as 9) and
-/// filter 5..7 (treated as 4) are not stated by any allowed source.
+/// PS1 lineage (the SPU-ADPCM block is the PS1's, decoded like XA-ADPCM):
+/// psx-spx "CDROM XA Audio ADPCM Compression" gives the prediction
+/// `(old*f0 + older*f1 + 32) / 64` and "reserved shift values 13..15 will
+/// act same as shift=9". TODO(verify): filter 5..7 (treated as 4) and
+/// whether the /64 floors (>> 6, used here) or truncates toward zero.
 inline void decode_block(const u8* b, s32& h1, s32& h2, s16 out[kBlockSamples]) {
     u32 shift = b[0] & 0xFu;
     u32 filt = (b[0] >> 4) & 7u;
@@ -50,8 +53,13 @@ inline void decode_block(const u8* b, s32& h1, s32& h2, s16 out[kBlockSamples]) 
 // --- envelope unit ---------------------------------------------------------------
 //
 // One unit drives ADSR phases and volume sweeps. Field layout is ps2sdk
-// libsd-common.h (SD_SET_ADSR1/2); the rate law is TODO(verify) (no allowed
-// source states it): rate r (7 bits) -> shift = r >> 2, step = 7 - (r & 3)
+// libsd-common.h (SD_SET_ADSR1/2); the rate law is the PS1's (psx-spx "SPU
+// Volume and ADSR Generator", "Envelope Operation": AdsrCycles = 1 SHL
+// Max(0, shift - 11), AdsrStep = step SHL Max(0, 11 - shift), x4 cycles for an
+// exponential increase above 6000h, step * level / 8000h for an exponential
+// decrease, level saturated to 0..7FFFh). TODO(verify): rate 0x7F never
+// moving and the floor (>> 15) of the exponential decrease are not stated:
+// rate r (7 bits) -> shift = r >> 2, step = 7 - (r & 3)
 // increasing / -8 + (r & 3) decreasing; shift < 11: step << (11 - shift)
 // every sample; shift >= 11: step every 1 << (shift - 11) samples;
 // exponential increase is 4x slower above level 0x6000; exponential decrease

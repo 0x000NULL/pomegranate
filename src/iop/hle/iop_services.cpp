@@ -75,7 +75,8 @@ constexpr s32 kENOENT = 2, kEBADF = 9, kENODEV = 19, kEISDIR = 21, kEINVAL = 22,
 // kerr.h
 constexpr s32 kKeNoFile = -203, kKeIllegalObject = -201, kKeError = -1;
 
-/// "rom0:ROMVER" (TODO(verify): a plausible NTSC-U v1.70 string, "VVVVRTYYYYMMDD\n").
+/// "rom0:ROMVER" ("VVVVRTYYYYMMDD\n"). TODO(verify): psdevwiki "ROM" lists
+/// 0170AC20030325 for NTSC-U v1.70 (SCPH-50001); 20030227 is the PAL date.
 constexpr char kRomVer[] = "0170AC20030227\n";
 
 /// Disc read pacing in EE cycles per 2048-byte sector: 4x DVD / 24x CD
@@ -682,7 +683,8 @@ void iopheap_call(IopHle& h, const RCall& c) {
 
 void iopinfo_call(IopHle& h, const RCall& c) {
     if (c.fno == 1) {
-        // QueryBootMode(6) absent -> 0x800 (ps2sdk fileio.c, iopinfo). TODO(verify).
+        // QueryBootMode(6) absent -> 0x800, else its first halfword & 0xFFFC
+        // (ps2sdk iop/fs/fileio/src/fileio.c iopinfo_rpc_querybootmode).
         reply_words(h, c, {0x800});
         return;
     }
@@ -863,9 +865,10 @@ void elf_step(IopHle& h, u32 idx) {
     }
     bool more = true;
     if (j.result == 0) {
-        // Next PT_LOAD with data, in header order. TODO(verify): loadfile
-        // sorts them by p_offset first; the order only changes the sequence
-        // of the SIF DMAs, not what lands in EE memory.
+        // Next PT_LOAD with data, in header order. loadfile sorts them by
+        // p_offset first (ps2sdk iop/system/loadfile/src/eeelfloader.c
+        // sort_ph_contents); the order only changes the sequence of the SIF
+        // DMAs, not what lands in EE memory.
         while (j.done >= j.res_size) {
             if (j.head >= j.mid) {
                 more = false;

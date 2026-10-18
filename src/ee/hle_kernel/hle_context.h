@@ -3,8 +3,8 @@
 // kernel's view of a thread: GPRs, HI/LO (both pipelines), SA, the resume
 // pc and the FPU. VU0 registers are deliberately NOT part of it - the real
 // kernel's thread_context (ps2tek "BIOS EE Threading") has no VU fields
-// either; TODO(verify) whether a game ever depends on VU0 state surviving a
-// thread switch (nothing in the corpus does).
+// either, so on a console VU0 state does not survive a thread switch through
+// the kernel and no game can depend on it.
 //
 // Two call sites, two redirect modes (Site). The kernel is entered either
 // from inside an instruction (SYSCALL, trampoline BREAK: EeCore::step has

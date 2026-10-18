@@ -4,46 +4,46 @@
 # Every speed change must reproduce every row; change a row only with a
 # DECISIONS entry saying why.
 # rom | input | frames | state_hash
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 600 | 2a3db870bce4385d
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 1680 | 2c4050f490ad25a8
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 2400 | 3bc192289404df66
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 5550 | 05d759f920dc9d8f
-Fantavision (USA).iso | - | 600 | 9a16facf256ceb04
-Fantavision (USA).iso | - | 1200 | 54c0c3eee82535d4
-God of War II .chd | - | 1800 | ce1fedfd5a230a18
-Kingdom Hearts II.chd | - | 1200 | e54f5baf1f5bc32a
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 600 | 9b634c1957773322
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 1680 | 073887dfadf78293
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 2400 | e7320c7530652f59
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666/input.txt | 5550 | 77877da76861de8c
+Fantavision (USA).iso | - | 600 | 9452df45ba4a0717
+Fantavision (USA).iso | - | 1200 | f985059761b6000f
+God of War II .chd | - | 1800 | afdc13b10dca397f
+Kingdom Hearts II.chd | - | 1200 | b8c4b5b62262596d
 # M8 T2 games (DECISIONS #83): the second T2 checkpoint of each regress dir,
 # with its input script; fifth column mc1=fresh as the regress dir's "mc1".
-Kingdom Hearts II.chd | tests/regress/SLUS-21005/input.txt | 8800 | d11061cc72301e42 | mc1=fresh
-We Love Katamari.chd | tests/regress/SLUS-21230/input.txt | 8480 | 88b5406ecb7d1f5b | mc1=fresh
-Shin Megami Tensei - Persona 4.chd | tests/regress/SLUS-21782/input.txt | 7700 | df55ba998a9e2149
-Shin Megami Tensei - Persona 3 FES.chd | tests/regress/SLUS-21621/input.txt | 9960 | 4e3da5da321c599e
-Final Fantasy X .chd | tests/regress/SLUS-20312/input.txt | 14900 | 054868f5c4d59ab2 | mc1=fresh
-God of War.chd | tests/regress/SCUS-97399/input.txt | 5490 | e5dbf092a7fc161a | mc1=fresh
-Star Wars - Battlefront.chd | tests/regress/SLUS-20898/input.txt | 7050 | 45a93992b1adff2d | mc1=fresh
-Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666-T3/input.txt | 10480 | fed560bf3e28767d | mc1=fresh
-Grand Theft Auto III .chd | tests/regress/SLUS-20062/input.txt | 4260 | 22d387ad04bcac01 | mc1=fresh
+Kingdom Hearts II.chd | tests/regress/SLUS-21005/input.txt | 8800 | 501a7007af54717f | mc1=fresh
+We Love Katamari.chd | tests/regress/SLUS-21230/input.txt | 8480 | ba8443f2979a5ce4 | mc1=fresh
+Shin Megami Tensei - Persona 4.chd | tests/regress/SLUS-21782/input.txt | 7700 | ac8ddfb0df37129e
+Shin Megami Tensei - Persona 3 FES.chd | tests/regress/SLUS-21621/input.txt | 9960 | 9eb170e7ccdaf943
+Final Fantasy X .chd | tests/regress/SLUS-20312/input.txt | 14900 | e536da7ea4b8c2e7 | mc1=fresh
+God of War.chd | tests/regress/SCUS-97399/input.txt | 5490 | 8b4009fcf333a443 | mc1=fresh
+Star Wars - Battlefront.chd | tests/regress/SLUS-20898/input.txt | 7050 | 743f0cdfb31fd069 | mc1=fresh
+Disgaea - Hour of Darkness (USA).iso | tests/regress/SLUS-20666-T3/input.txt | 10480 | 685b0d24cae5a488 | mc1=fresh
+Grand Theft Auto III .chd | tests/regress/SLUS-20062/input.txt | 4260 | 56b75e5aab111d7a | mc1=fresh
 # T2 scripts of 2026-10-02 (DECISIONS #98): the second T2 checkpoint of each
 # newly-T2 regress dir, with its input script and card as in checkpoints.json.
-Tales of the Abyss.chd | tests/regress/SLUS-21386/input.txt | 13050 | 4336f977da91cf2e | mc1=fresh
-Final Fantasy X-2 .chd | tests/regress/SLUS-20672/input.txt | 24325 | 587f33e489fe2bb2 | mc1=fresh
-Kingdom Hearts - Re-Chain of Memories.chd | tests/regress/SLUS-21799/input.txt | 34600 | 713a0ebb671d42b8 | mc1=fresh
-Viewtiful Joe.chd | tests/regress/SLUS-20951/input.txt | 34540 | 38bfc91b93d27198
-Midnight Club 3 - DUB Edition Remix .chd | tests/regress/SLUS-21355/input.txt | 8510 | 3af3b781778a9e0b | mc1=fresh
-Beyond Good & Evil.chd | tests/regress/SLUS-20763/input.txt | 11200 | 8fe971aa3e0dc5ab | mc1=fresh
-Grand Theft Auto - Vice City.chd | tests/regress/SLUS-20552/input.txt | 8300 | ecdc1861efcbf522 | mc1=fresh
-Grand Theft Auto - San Andreas.chd | tests/regress/SLUS-20946/input.txt | 7900 | 3740b9517d7fa2d7 | mc1=fresh
-Bully (USA).chd | tests/regress/SLUS-21269/input.txt | 7300 | a9851d3604e26c84 | mc1=fresh
-Kingdom Hearts.chd | tests/regress/SLUS-20370/input.txt | 20300 | 2180abd2e1035d49 | mc1=fresh
-Tales of Legendia.chd | tests/regress/SLUS-21201/input.txt | 12000 | d0e1ad50b328ff32 | mc1=fresh
-Shadow of the Colossus.chd | tests/regress/SCUS-97472/input.txt | 6600 | 7ac6d0ebf60c4d22 | mc1=fresh
-Need for Speed - Most Wanted - Black Edition (USA).chd | tests/regress/SLUS-21351/input.txt | 5900 | aadd7c4e29a0df6f | mc1=fresh
-Gran Turismo 4 .chd | tests/regress/SCUS-97328/input.txt | 16300 | ea44572dddeee7c6 | mc1=fresh
-Ratchet & Clank - Going Commando.chd | tests/regress/SCUS-97268/input.txt | 9180 | 26c6a65a496c8192
-Ratchet - Deadlocked.chd | tests/regress/SCUS-97465/input.txt | 12100 | 5e5ce7551cf1076d
-Ratchet & Clank - Up Your Arsenal.chd | tests/regress/SCUS-97353/input.txt | 9720 | b348898cd30b0440
-Ratchet & Clank.chd | tests/regress/SCUS-97199/input.txt | 10740 | 2d16b04d63fc075d
-God of War II .chd | tests/regress/SCUS-97481/input.txt | 10100 | 0619c49365d0c473 | mc1=fresh
-Fantavision (USA).iso | tests/regress/SCUS-97105/input.txt | 4160 | 10cf5bf0de952210
-Star Wars - Battlefront II.chd | tests/regress/SLUS-21240/input.txt | 6900 | 3a9a11dcac978b29 | mc1=fresh
-Gran Turismo 3 - A-spec.chd | tests/regress/PBPX-95503/input.txt | 6510 | a457e8ee376e980f | mc1=fresh
+Tales of the Abyss.chd | tests/regress/SLUS-21386/input.txt | 13050 | baad2d366ce40f3f | mc1=fresh
+Final Fantasy X-2 .chd | tests/regress/SLUS-20672/input.txt | 24325 | be3d885a7b9811e7 | mc1=fresh
+Kingdom Hearts - Re-Chain of Memories.chd | tests/regress/SLUS-21799/input.txt | 34600 | 21dd6f2885688851 | mc1=fresh
+Viewtiful Joe.chd | tests/regress/SLUS-20951/input.txt | 34540 | 4150745693b1e3ed
+Midnight Club 3 - DUB Edition Remix .chd | tests/regress/SLUS-21355/input.txt | 8510 | a2ca78b23b829f46 | mc1=fresh
+Beyond Good & Evil.chd | tests/regress/SLUS-20763/input.txt | 11200 | 7cd626f7b6e412f4 | mc1=fresh
+Grand Theft Auto - Vice City.chd | tests/regress/SLUS-20552/input.txt | 8300 | ecbba225078ae579 | mc1=fresh
+Grand Theft Auto - San Andreas.chd | tests/regress/SLUS-20946/input.txt | 7900 | b02f584a72088d56 | mc1=fresh
+Bully (USA).chd | tests/regress/SLUS-21269/input.txt | 7300 | 87cc8e4a98d3b403 | mc1=fresh
+Kingdom Hearts.chd | tests/regress/SLUS-20370/input.txt | 20300 | c94741539710dcbe | mc1=fresh
+Tales of Legendia.chd | tests/regress/SLUS-21201/input.txt | 12000 | 9c068889ee52290b | mc1=fresh
+Shadow of the Colossus.chd | tests/regress/SCUS-97472/input.txt | 6600 | 88cf9c57d8a54073 | mc1=fresh
+Need for Speed - Most Wanted - Black Edition (USA).chd | tests/regress/SLUS-21351/input.txt | 5900 | 028912fcf2dba67e | mc1=fresh
+Gran Turismo 4 .chd | tests/regress/SCUS-97328/input.txt | 16300 | cab9e30958b2e5e5 | mc1=fresh
+Ratchet & Clank - Going Commando.chd | tests/regress/SCUS-97268/input.txt | 9180 | ce7baf93a0f7ead1
+Ratchet - Deadlocked.chd | tests/regress/SCUS-97465/input.txt | 12100 | d56c301b64391d2c
+Ratchet & Clank - Up Your Arsenal.chd | tests/regress/SCUS-97353/input.txt | 9720 | 6ddf49855784188b
+Ratchet & Clank.chd | tests/regress/SCUS-97199/input.txt | 10740 | 3daa96f8bb9db6c6
+God of War II .chd | tests/regress/SCUS-97481/input.txt | 10100 | efa9a564bd31530a | mc1=fresh
+Fantavision (USA).iso | tests/regress/SCUS-97105/input.txt | 4160 | 7402548f317d6759
+Star Wars - Battlefront II.chd | tests/regress/SLUS-21240/input.txt | 6900 | a72c8fb79448f1b2 | mc1=fresh
+Gran Turismo 3 - A-spec.chd | tests/regress/PBPX-95503/input.txt | 6510 | 40e26c1dfd06867c | mc1=fresh

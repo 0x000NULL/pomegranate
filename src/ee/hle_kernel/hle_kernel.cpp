@@ -96,7 +96,7 @@ void HleKernel::reset() {
 }
 
 void HleKernel::serialize(Stream& st) {
-    if (!st.section_begin("HLEK", 7)) return;
+    if (!st.section_begin("HLEK", 8)) return;
     serialize_threads(st);
     serialize_calls(st);
     serialize_misc(st);

@@ -695,6 +695,7 @@ namespace {
 void lqc2_sqc2_body(EeCore& c, u32 w, bool store) {
     const u32 addr = gpr32(c, mips::rs(w)) + static_cast<u32>(mips::simm(w));
     const u32 ft = mips::rt(w);
+    if (mem_fault(c, addr, store)) return;
     vu::VuRegs& r = vu0(c);
     if (store) {
         const vu::Vec4 v = vu::read_vf(r, ft);

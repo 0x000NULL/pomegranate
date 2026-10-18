@@ -513,7 +513,7 @@ bool HleKernel::dispatch_threads(EeCore& core, s32 number, Site site) {
                 t.cur_prio = static_cast<s16>(prio);
             }
             LOG(ee_kernel, "ChangeThreadPriority(%u, %d) from %d", id, prio, old);
-            ret(core, old);  // TODO(verify): the hardware return value
+            ret(core, old);  // ps2tek iChangeThreadPriority ("Same as ChangeThreadPriority"): "the thread's old priority on a success"
             reschedule(core, site);
             return true;
         }

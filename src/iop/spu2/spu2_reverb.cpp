@@ -10,9 +10,10 @@
 // comb1..4_l/r_src, diff_l/r_dst/src, apf1/apf2_l/r_dst, iir_vol,
 // comb1..4_vol, wall_vol, apf1/apf2_vol, in_coef_l/r.
 //
-// The algorithm is the one those names describe (TODO(verify): no allowed
-// source spells out the equations; they follow the classic PlayStation
-// reverb as publicly documented, from memory):
+// The algorithm is the PS1 reverb those names describe (PS1 lineage: the
+// ps2sdk register names are psx-spx's dAPF1/mLSAME/vIIR/vWALL/vCOMB1..4/
+// vAPF1/2/vLIN set, and psx-spx "SPU Reverb Formula" gives these equations;
+// its "[mLSAME-2]" is the previous halfword):
 //   Lin = in_coef_l * L
 //   [same_l_dst] = (Lin + [same_l_src] * wall - [same_l_dst - 1]) * iir + [same_l_dst - 1]
 //   [diff_l_dst] = (Lin + [diff_r_src] * wall - [diff_l_dst - 1]) * iir + [diff_l_dst - 1]
@@ -22,9 +23,12 @@
 // Every product is Q15 with 16-bit saturation of each stored value. The unit
 // runs on every other 48 kHz sample on the mean of that pair of input
 // samples, and its output is held for both (no real resampling filter is
-// modelled - TODO(verify)); the pointer advances one
+// modelled - TODO(verify); psx-spx's PS1 unit runs at 22050 Hz, left on one
+// 44.1 kHz cycle and right on the next); the pointer advances one
 // halfword per run and wraps from EEA back to ESA. Effect RAM accesses do not
-// take part in the IRQA check (TODO(verify)).
+// take part in the IRQA check (TODO(verify); psx-spx "SPU Interrupt": on the
+// PS1 "Reverb is also triggering interrupts if the IRQ address is located in
+// the reverb buffer area", which this model does not do).
 #include "iop/iop_regs.h"
 #include "iop/spu2/spu2.h"
 #include "iop/spu2/spu2_dsp.h"

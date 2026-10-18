@@ -1,0 +1,15 @@
+adel: code=4 bd=0 epc=1 badv=1 exl=1 dst=deadbeef
+ades: code=5 bd=0 epc=1 badv=1 exl=1
+fetch: code=4 bd=0 epc=1 badv=1 exl=1
+bd: code=4 bd=1 epc=1 badv=1 exl=1
+break: code=9 bd=0 epc=1 badv=1 exl=1
+refill_l: code=2 bd=0 epc=1 badv=1 exl=1 dst=deadbeef
+refill_s: code=3 bd=0 epc=1 badv=1 exl=1
+invalid_l: code=2 bd=0 epc=1 badv=1 exl=1 dst=deadbeef
+invalid_s: code=3 bd=0 epc=1 badv=1 exl=1
+odd page: 22222222
+clean load: 11111111
+modified: code=1 bd=0 epc=1 badv=1 exl=1
+after modified: 55555555
+dirty store: 44444444
+exceptions -> 10

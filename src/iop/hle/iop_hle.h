@@ -133,7 +133,8 @@ inline constexpr u8 FirstFree = 0x10; ///< lanes may define more from here (docu
 }  // namespace cont
 
 /// Why a thread waits (thread_block). ReferThreadStatus reports ps2sdk's
-/// TSW_* values; lane K maps these to them (TODO(verify) the numbering).
+/// TSW_* values; the numbering below is ps2sdk's (iop/system/threadman/
+/// include/thbase.h TSW_SLEEP 1 .. TSW_FPL 7).
 namespace wait {
 inline constexpr u8 None = 0;
 inline constexpr u8 Sleep = 1;

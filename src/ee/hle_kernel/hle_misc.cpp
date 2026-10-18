@@ -9,7 +9,7 @@
 // Rule (M2 plan, "Remaining syscalls"): every case either implements its
 // contract or falls to the default (return false -> unimplemented_syscall);
 // never a silent `return 0`. Values that hardware rows or ps2sdk do not
-// pin are marked TODO(verify) at the case.
+// pin carry the unverified-guess marker at the case.
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -213,7 +213,21 @@ void HleKernel::reset_misc() {
     pgif_handler_ = 0;
     reset_ee_mask_ = 0;
     std::memset(sbus_handlers_, 0, sizeof sbus_handlers_);
-    std::memset(vector_handlers_, 0, sizeof vector_handlers_);
+    std::memset(exc_handlers_, 0, sizeof exc_handlers_);
+    std::memset(intr_vector_handlers_, 0, sizeof intr_vector_handlers_);
+}
+
+bool HleKernel::on_exception(EeCore& core, u32 exccode) {
+    const u32 fn = exccode < 16u ? exc_handlers_[exccode] : 0u;
+    if (fn == 0u) return false;
+    // The kernel's vector code jumps to the table entry with every guest
+    // register intact but $k0 (ps2sdk ee/eedebug/src/ee_exceptions.S,
+    // __ee_level1_ex_vector: "k0 is not preserved in l1 exceptions"); the
+    // handler runs at EXL = 1 and ERETs to EPC itself.
+    LOG(ee_exc, "exception %u vectored to guest handler %08x (epc %08x badvaddr %08x)", exccode, fn,
+        core.s.cop0.r[cop0::EPC], core.s.cop0.r[cop0::BADVADDR]);
+    core.s.next_pc = fn;
+    return true;
 }
 
 bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site site) {
@@ -570,17 +584,30 @@ bool HleKernel::dispatch_misc(EeCore& core, s32 number, Site site) {
             ret(core, 0);
             return true;
         case nr::kSetVTLBRefillHandler:
-        case nr::kSetVCommonHandler:
+        case nr::kSetVCommonHandler: {
+            // SetV*Handler(handler_num, handler): one table indexed by
+            // Cause.ExcCode 1..15 behind both calls (ps2sdk
+            // ee/kernel/src/getkernel.c GetExceptionHandler reads entry
+            // `ex_cause_no` of the table SetVTLBRefillHandler's code
+            // addresses; ee/eedebug/src/ee_debug.c sets 1..3 with
+            // SetVTLBRefillHandler and 4..7, 10..13 with SetVCommonHandler).
+            // on_exception vectors through it. The result is the previous
+            // entry; ps2sdk's kernel.h declares both void, so its callers
+            // never read it.
+            const u32 old = (a0 >= 1u && a0 < 16u) ? exc_handlers_[a0] : 0u;
+            if (a0 >= 1u && a0 < 16u) exc_handlers_[a0] = a1;
+            LOG(ee_kernel, "SetV%sHandler(%u, fn=%08x) (was %08x)", number == nr::kSetVCommonHandler ? "Common" : "TLBRefill",
+                a0, a1, old);
+            ret(core, static_cast<s32>(old));
+            return true;
+        }
         case nr::kSetVInterruptHandler: {
-            // SetV*Handler(handler_num, handler) -> the previous handler
-            // (ps2sdk declares a void* result; TODO(verify) its meaning).
-            // The HLE kernel never vectors through them: exceptions are
-            // fatal and interrupts run the INTC chains.
-            STUB("ee.kernel", "exception vector overrides (SetV*Handler recorded, never vectored)");
-            const unsigned kind = number == nr::kSetVTLBRefillHandler ? 0 : number == nr::kSetVCommonHandler ? 1 : 2;
-            const u32 old = vector_handlers_[kind];
-            vector_handlers_[kind] = a1;
-            LOG(ee_kernel, "SetV*Handler(kind=%u, num=%d, fn=%08x) (was %08x)", kind, static_cast<s32>(a0), a1, old);
+            // Recorded by number 0..7 (getkernel.c GetInterruptHandler's
+            // table); interrupts still run the INTC/DMAC chains.
+            STUB("ee.kernel", "SetVInterruptHandler recorded, never vectored");
+            const u32 old = a0 < 8u ? intr_vector_handlers_[a0] : 0u;
+            if (a0 < 8u) intr_vector_handlers_[a0] = a1;
+            LOG(ee_kernel, "SetVInterruptHandler(%u, fn=%08x) (was %08x)", a0, a1, old);
             ret(core, static_cast<s32>(old));
             return true;
         }
@@ -653,7 +680,8 @@ void HleKernel::serialize_misc(Stream& st) {
     st.value(pgif_handler_);
     st.value(reset_ee_mask_);
     st.array(sbus_handlers_);
-    st.array(vector_handlers_);
+    st.array(exc_handlers_);
+    st.array(intr_vector_handlers_);
 }
 
 }  // namespace ps2::ee

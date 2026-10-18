@@ -47,6 +47,16 @@ public:
     /// which is what NullKernelHook does.
     virtual bool on_trampoline(EeCore& core, u32 slot) = 0;
 
+    /// A level 1 exception other than Interrupt/Syscall was entered
+    /// (EeCore::raise has set Cause, EPC, BadVAddr, Status.EXL and next_pc
+    /// = the hardware vector). Return true if the kernel vectored to a
+    /// guest handler (s.next_pc written); false stops the core (fatal).
+    virtual bool on_exception(EeCore& core, u32 exccode) {
+        (void)core;
+        (void)exccode;
+        return false;
+    }
+
     /// pc == s.hook_pc: the instruction at pc is NOT executed; the hook
     /// emulates the function (typically sets $v0 and next_pc = $ra).
     virtual void on_pc_hit(EeCore& core) = 0;
