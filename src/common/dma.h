@@ -64,7 +64,7 @@ public:
 
 /// A sink for a channel with no real device behind it yet: accepts and
 /// discards everything, so the DMAC still sees its transfers complete
-/// (PS2EMU_PROMPT.md rule 5 - a stub must still complete the handshake).
+/// (the original spec rule 5 - a stub must still complete the handshake).
 /// STUB() itself needs literal `dev`/`what` string arguments (it string-
 /// concatenates them at compile time), which a runtime device name can't
 /// satisfy, so this logs/counts the stub hit by hand instead of using the

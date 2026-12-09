@@ -66,7 +66,7 @@ static_assert(sizeof(PageEntry) == 16);
 /// A memory-mapped device register block. The bus never inlines a device
 /// access; every MMIO read/write is a virtual call reached through the slow
 /// path only, so this is the one place in the bus that uses virtual
-/// dispatch (explicitly allowed - see PS2EMU_PROMPT.md 4.2).
+/// dispatch (explicitly allowed - see the original spec 4.2).
 class MmioHandler {
 public:
     virtual ~MmioHandler();
@@ -392,7 +392,7 @@ struct IopMemory;
 /// The EE main bus: a 32-bit flat virtual address space.
 class EeBus : public PageTable<32> {
 public:
-    /// Trampoline table for "call guest code from HLE" (PS2EMU_PROMPT.md
+    /// Trampoline table for "call guest code from HLE" (the original spec
     /// 4.4): 256 slots of 16 bytes at BIOS page 0x1FC10000. Slot n holds
     /// `BREAK 0x1000+n` followed by three NOPs; the EE HLE kernel sets $ra
     /// to trampoline_addr(slot) before jumping into guest code and the
@@ -405,11 +405,11 @@ public:
     /// Installs every fixed EE mapping (RAM/SPR/VU-mem/BIOS aliases, the
     /// MMIO/GS-privileged placeholder pages) and writes the trampoline table
     /// into the BIOS buffer. `iop` supplies the host buffer for the EE-side
-    /// IOP RAM window at 0x1C000000 (+aliases) - PS2EMU_PROMPT.md 4.2 lists
+    /// IOP RAM window at 0x1C000000 (+aliases) - the original spec 4.2 lists
     /// this window under the EE map, but it can only be backed by IopMemory,
     /// which install_fixed_map(EeMemory&) alone has no access to; taking
     /// both memories here is the one deliberate signature deviation from
-    /// the interface spec (documented at the call site and in STATUS.md).
+    /// the interface spec (documented at the call site).
     void install_fixed_map(EeMemory& ee, IopMemory& iop);
 
     // --- TLB overlay (M6, DECISIONS proposal "EE TLB") ----------------------

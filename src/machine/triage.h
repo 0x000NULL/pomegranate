@@ -1,4 +1,4 @@
-// Hang-triage dump (M8, PS2EMU_PROMPT_PHASE2.md §1 "Hang triage is
+// Hang-triage dump (M8, the Phase 2 spec §1 "Hang triage is
 // mechanical"): what `--summary` prints at a stop so that a hang reads off
 // mechanically. "Both CPUs idle" is always a lost wakeup: the object nobody
 // signals names the device.

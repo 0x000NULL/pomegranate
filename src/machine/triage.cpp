@@ -17,7 +17,7 @@ namespace ps2 {
 namespace {
 
 /// Frames the idle verdict looks back over, and the parked share that counts
-/// as "idle" (PS2EMU_PROMPT_PHASE2.md §1: both CPUs idle = lost wakeup).
+/// as "idle" (the Phase 2 spec §1: both CPUs idle = lost wakeup).
 constexpr u64 kVerdictFrames = 60;
 constexpr double kIdleShare = 0.90;
 /// RPC records printed per direction (older ones only while still pending).

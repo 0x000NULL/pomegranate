@@ -83,7 +83,7 @@ constexpr Cycles kAlarmDeferCycles = 128;
 /// dispatcher acknowledges it. A libgraph-style vsync wait polls I_STAT.VBON
 /// with interrupts enabled while the program keeps an enabled
 /// AddIntcHandler(VBON) chain installed (GTA III/VC/SA and Bully do:
-/// BLOCKERS B3): on hardware the poll's I_STAT load can complete before
+/// blocker B3): on hardware the poll's I_STAT load can complete before
 /// INT0 is taken; with zero latency the kernel acknowledges every VBON first
 /// and the poll never exits. TODO(verify): the real latency; it only has to
 /// exceed one poll-loop iteration (7-8 instructions in those games).

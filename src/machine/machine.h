@@ -168,7 +168,7 @@ public:
     void reset();
 
     /// Parse + load an ET_EXEC ELF into EE RAM, seed the boot registers
-    /// (PS2EMU_PROMPT.md 4.4 "Boot without BIOS") and, if configured,
+    /// (the original spec 4.4 "Boot without BIOS") and, if configured,
     /// install the fioWrite intercept. On failure `err` names the reason
     /// and the machine is left reset.
     bool load_elf(std::span<const u8> bytes, const std::string& argv0, std::string* err);

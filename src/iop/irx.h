@@ -1,4 +1,4 @@
-// IRX loader (PS2EMU_PROMPT.md 4.7; ps2sdk iop/kernel/include/irx.h,
+// IRX loader (the original spec 4.7; ps2sdk iop/kernel/include/irx.h,
 // iop/system/loadcore/src/loadcore.c). Pure data: parses, relocates and links
 // an IRX image in a caller-supplied IOP RAM span. It knows nothing about the
 // HLE kernel - import resolution is a callback.

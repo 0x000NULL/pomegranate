@@ -7,7 +7,7 @@
 The image comes from tests/regress/<id>/checkpoints.json ("image"), else from
 the boot id column of roms/MANIFEST.md. tests/regress/<id>/input.txt is
 passed as --input when present. Long runs default to --jit --gs-threads 6
-(the ledger proves them bit-identical, PS2EMU_PROMPT_PHASE2.md §1); --plain
+(the ledger proves them bit-identical, the Phase 2 spec §1); --plain
 uses the interpreter. Output: runs/run/<id>/latest.txt and frames/.
 """
 import argparse

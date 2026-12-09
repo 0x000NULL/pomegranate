@@ -2,7 +2,7 @@
  * enabled and a VBON handler chain is installed (M8 lane V).
  *
  * The loop is the one GTA III / Vice City / San Andreas and Bully run
- * (BLOCKERS B3; runs/laneV/evidence.md): W1C I_STAT.VBON, spin until
+ * (blocker B3; runs/laneV/evidence.md): W1C I_STAT.VBON, spin until
  * I_STAT.VBON reads 1, W1C it again. The newer form brackets both
  * acknowledges with DI/EI. Each program-visible rule:
  *

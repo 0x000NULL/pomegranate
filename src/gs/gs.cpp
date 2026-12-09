@@ -81,7 +81,7 @@ void Gs::write_reg(u32 reg, u64 value) {
         // M8: an address with no register (a hole in 0x00..0x63, anything
         // above it; 0x7F is the padding address the SDK's A+D packets use)
         // is a no-op on hardware (ps2tek "GS Register List" defines no
-        // register there; PS2EMU_PROMPT_PHASE2 §4 M8). Logged once per
+        // register there; the Phase 2 spec §4 M8). Logged once per
         // address, counted as information, never as unimplemented.
         const u32 a = reg & 0xFFu;
         const u8 bit = static_cast<u8>(1u << (a & 7u));

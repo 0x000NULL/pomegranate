@@ -24,7 +24,7 @@
 // emulation thread runs the next; the timed span ends after the last frame
 // is drawn. --frame-sync restores the wait. Host time is read here, in the
 // frontend only; the Machine never sees it (determinism rule,
-// PS2EMU_PROMPT.md rule 6).
+// the original spec rule 6).
 //
 // M9 wave 7 diagnostics (they cost time: never on for the timed numbers):
 // --gs-stats counts why the GS front thread waited for its lanes, why prims

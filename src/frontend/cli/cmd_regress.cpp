@@ -32,7 +32,7 @@
 // function of the replay so far.
 //
 // Options. --jit / --gs-threads N choose the EE JIT and GS raster threads
-// (PS2EMU_PROMPT_PHASE2.md §1: regress runs use them; the ledger and a plain
+// (the Phase 2 spec §1: regress runs use them; the ledger and a plain
 // replay prove the CRCs are identical). --wav F (with --only) writes the
 // SPU2 output of the whole replay, across reboots. --dump-frames DIR writes
 // DIR/<id>/frame_NNNNN.png (global frame numbers) for every checkpoint frame

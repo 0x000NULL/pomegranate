@@ -1125,7 +1125,7 @@ TEST_CASE("HLE calls: a save state taken inside a handler frame restores and fin
     }
 }
 
-// --- INT0 recognition window (M8 lane V, BLOCKERS B3) -----------------------------------------
+// --- INT0 recognition window (M8 lane V, blocker B3) -----------------------------------------
 // A line is taken HleKernel::kIntcLatencyCycles after the dispatcher first
 // sees it; the guest runs meanwhile, so a loop polling I_STAT with
 // interrupts enabled and a handler installed sees the bit (GTA III/VC/SA,

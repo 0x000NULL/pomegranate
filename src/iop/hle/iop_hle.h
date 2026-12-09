@@ -1,4 +1,4 @@
-// IOP HLE kernel (PS2EMU_PROMPT.md 4.7; DECISIONS.md #40, step 0b): the
+// IOP HLE kernel (the original spec 4.7; DECISIONS.md #40, step 0b): the
 // boot-ROM and IOPRP modules - sysmem, loadcore, intrman, threadman
 // (thbase/thsemap/thevent/thmsgbx/thfpool/thvpool/thrdman), sysclib, stdio,
 // timrman, vblank, dmacman, heaplib, ioman, modload, loadfile, sifman,

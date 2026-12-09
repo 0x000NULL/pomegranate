@@ -14,7 +14,7 @@ namespace {
 /// "_SetAlarm"). Where ps2sdk defines two macros for the same slot (the
 /// RFU060/SetupThread, RFU061/SetupHeap and the *Handler2 aliases), the
 /// clearer public alias is used instead of the raw RFU/alias name -- this
-/// matches how PS2EMU_PROMPT.md itself asked for SetupThread/SetupHeap.
+/// matches how the original spec itself asked for SetupThread/SetupHeap.
 /// Likewise the SifXxx family uses the clean alias over the internal
 /// sceSifXxx/isceSifXxx spelling ps2sdk's asm actually exports.
 struct Row {
@@ -46,13 +46,13 @@ constexpr Row kSyscalls[] = {
     {0x15, "_DisableIntc"},
     {0x16, "_EnableDmac"},
     {0x17, "_DisableDmac"},
-    // DISCREPANCY vs PS2EMU_PROMPT.md: the prompt's boot list calls these
+    // DISCREPANCY vs the original spec: the prompt's boot list calls these
     // plain "SetAlarm"/"ReleaseAlarm" at 0x18/0x19. ps2sdk actually has TWO
     // distinct pairs: the internal, underscore-prefixed 0x18/0x19 below, and
     // a *separate* public SetAlarm/ReleaseAlarm at 0xfc/0xfe (see below).
     {0x18, "_SetAlarm"},
     {0x19, "_ReleaseAlarm"},
-    // DISCREPANCY vs PS2EMU_PROMPT.md: the prompt's boot list guesses
+    // DISCREPANCY vs the original spec: the prompt's boot list guesses
     // iSetAlarm/iReleaseAlarm are 0x1A/0x1B (a positive continuation of the
     // 0x14-0x17 Intc/Dmac block). They are not -- 0x1a-0x1d are the
     // i-variants of _EnableIntc/_DisableIntc/_EnableDmac/_DisableDmac
@@ -147,7 +147,7 @@ constexpr Row kSyscalls[] = {
     // Note: unlike the TLB/Handler/Gs/Sif pairs above, iGetCop0/iFlushCache/
     // iCpuConfig do NOT share their sync counterpart's magnitude (0x63/0x64/
     // 0x66 vs 0x67/0x68/0x6a) -- ps2sdk just picked the next free slots.
-    // PS2EMU_PROMPT.md's "iFlushCache 0x68" magnitude is correct; only the
+    // the original spec's "iFlushCache 0x68" magnitude is correct; only the
     // sign (negative, confirmed here) was left implicit there.
     {-0x67, "iGetCop0"},
     {-0x68, "iFlushCache"},

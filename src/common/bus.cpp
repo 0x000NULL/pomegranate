@@ -70,7 +70,7 @@ void EeBus::install_fixed_map(EeMemory& ee, IopMemory& iop) {
     alias3_host(0x11008000u, EeMemory::kVu1MicroSize, ee.vu1_micro, PageKind::VuMem, 0);
     alias3_host(0x1100C000u, EeMemory::kVu1DataSize, ee.vu1_data, PageKind::VuMem, PF_WRITE);
 
-    // EE-side window onto IOP RAM (PS2EMU_PROMPT.md 4.2). This is why
+    // EE-side window onto IOP RAM (the original spec 4.2). This is why
     // install_fixed_map takes an IopMemory& too - see bus.h for why.
     alias3_host(0x1C000000u, IopMemory::kRamSize, iop.ram, PageKind::IopRam, PF_WRITE);
 

@@ -1,4 +1,4 @@
-// Milestone 0 static recon scanners (PS2EMU_PROMPT.md section 3): a syscall
+// Milestone 0 static recon scanners (the original spec section 3): a syscall
 // histogram from `addiu $v1,$zero,N ... syscall` patterns in the ELF (the EE
 // HLE to-do list, ranked), a prefixed-string scan for rom0:/cdrom0:/...
 // paths (which HLE/IOP modules and disc files a game expects), a VU
@@ -48,7 +48,7 @@ struct SyscallHistogram {
 
 /// Scans every executable PT_LOAD segment (PF_X set), or every PT_LOAD
 /// segment if none is marked executable, for `syscall` instructions and the
-/// EE syscall-number-in-$v1 idiom. See PS2EMU_PROMPT.md section 4.4 for the
+/// EE syscall-number-in-$v1 idiom. See the original spec section 4.4 for the
 /// calling convention this decodes.
 SyscallHistogram scan_syscalls(const ElfFile& elf);
 

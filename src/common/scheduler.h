@@ -1,7 +1,7 @@
 // Master event scheduler: the single source of time for the whole machine.
 // Every timer, blank interval, DMA step and sample clock is an event on
 // this queue, expressed in EE cycles (294.912 MHz) - nothing ever reads the
-// host clock (PS2EMU_PROMPT.md rule 6, determinism).
+// host clock (the original spec rule 6, determinism).
 //
 // The timing model (M8, formalised at M10). Every number below is in EE
 // cycles; "model" means a deliberate simplification, and "unverified" marks a

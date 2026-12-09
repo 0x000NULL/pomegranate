@@ -1,6 +1,6 @@
 // EE kernel syscall number -> name table, verified against ps2sdk
 // (ee/kernel/include/syscallnr.h and the SYSCALL() stubs in
-// ee/kernel/src/kernel.S), not against PS2EMU_PROMPT.md's from-memory list.
+// ee/kernel/src/kernel.S), not against the original spec's from-memory list.
 // See src/ee/hle_kernel/syscall_table.cpp for the full table and every
 // discrepancy found while checking it against ps2sdk.
 //
@@ -39,7 +39,7 @@ int ee_syscall_count();
 /// sceSifDmaStat / iSifDmaStat both at 0x76, sceSifSetDma / iSifSetDma both
 /// at 0x77, sceSifSetDChain / iSifSetDChain both at 0x78, and GetThreadId /
 /// _iGetThreadId both at 0x2f. A `u32 number`-only signature (as sketched
-/// from memory in PS2EMU_PROMPT.md) cannot tell those pairs apart.
+/// from memory in the original spec) cannot tell those pairs apart.
 const char* ee_syscall_name(u32 number, bool ivariant = false);
 
 }  // namespace ps2

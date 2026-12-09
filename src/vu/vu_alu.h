@@ -2,7 +2,7 @@
 // operation, called by the COP2 macro path (ee_cop2.cpp, M1) and the VU
 // micro interpreters (M5). Also home of the small scalar helpers the EE
 // FPU (ee_cop1.cpp) shares with the VU FMAC, so COP1 and COP2 never carry
-// two copies of a rule (PS2EMU_PROMPT.md 4.3 "Implement macro ops by
+// two copies of a rule (the original spec 4.3 "Implement macro ops by
 // calling the shared VU ALU code, not a second copy").
 //
 // All arithmetic goes through common/ps2float.h; there is no host FP type

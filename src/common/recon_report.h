@@ -1,4 +1,4 @@
-// ReconReport: the `ps2emu info` output for one disc/ELF image (PS2EMU_PROMPT.md
+// ReconReport: the `ps2emu info` output for one disc/ELF image (the original spec
 // section 3), plus its score and text/JSON/manifest-row writers. Populating
 // the disc-level fields (format/media/SYSTEM.CNF/IRX listing/IOPRP/video
 // files/sha256) is CLI glue and not implemented here; this header owns the
@@ -79,7 +79,7 @@ struct ReconReport {
 /// "none".
 int compute_score(ReconReport& report);
 
-/// Human-readable report, sections in the order of PS2EMU_PROMPT.md section 3:
+/// Human-readable report, sections in the order of the original spec section 3:
 /// format/SYSTEM.CNF/boot path/region, disc IRX + IOPRP + rom0: strings,
 /// syscall histogram, ELF size/sections/entry, VU/MPEG signatures, score.
 void write_text(const ReconReport& report, FILE* out);

@@ -1,7 +1,7 @@
 # Persona 3 FES (SLUS-21621), M8 lane L: boot (no memory card) -> no-card dialog
 # -> logos -> title -> New Game (The Journey) -> FES notes, difficulty -> opening
 # text and movie -> contract name entry; T2 = the name-entry cursor moves.
-# No card: at 472de21 a fresh card in slot 1 ends in an IOP reserved-instruction
+# No card: at ac12751 a fresh card in slot 1 ends in an IOP reserved-instruction
 # fatal at frame 506 (mc2_s1 / SIO2 FIFO_IN overflow; M8 lane L report).
 # Grammar: common/input.h ("<frame> <port> <state>").
 # No-card dialog: Left selects Yes ("Start the game anyway?"), Cross confirms.

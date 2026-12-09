@@ -83,7 +83,7 @@ TEST_CASE("scan_syscalls decodes addiu/ori $v1 idioms and flags interrupt-contex
     REQUIRE(wakeup->name != nullptr);
     // ps2sdk's own macro name (ee/kernel/include/syscallnr.h:
     // __NR__iWakeupThread, i.e. a leading underscore is part of the name) --
-    // see syscall_table.cpp's discrepancy notes vs PS2EMU_PROMPT.md's plain
+    // see syscall_table.cpp's discrepancy notes vs the original spec's plain
     // "iWakeupThread".
     CHECK(std::string_view(wakeup->name) == "_iWakeupThread");
 

@@ -15,7 +15,7 @@ bool name_is(const char* got, std::string_view want) {
 }
 }  // namespace
 
-TEST_CASE("ee_syscall_name: boot-critical syscalls from PS2EMU_PROMPT.md section 4.4, verified against ps2sdk") {
+TEST_CASE("ee_syscall_name: boot-critical syscalls from the original spec section 4.4, verified against ps2sdk") {
     CHECK(name_is(ee_syscall_name(0x02), "SetGsCrt"));
     CHECK(name_is(ee_syscall_name(0x10), "AddIntcHandler"));
     CHECK(name_is(ee_syscall_name(0x11), "RemoveIntcHandler"));
@@ -58,7 +58,7 @@ TEST_CASE("ee_syscall_name: interrupt-context (ivariant) numbers, confirmed nega
     CHECK(ee_syscall_name(0x34, false) == nullptr);
 }
 
-TEST_CASE("ee_syscall_name: DISCREPANCY vs PS2EMU_PROMPT.md -- SetAlarm/ReleaseAlarm are two distinct pairs") {
+TEST_CASE("ee_syscall_name: DISCREPANCY vs the original spec -- SetAlarm/ReleaseAlarm are two distinct pairs") {
     // The prompt's boot list calls 0x18/0x19 plain "SetAlarm"/"ReleaseAlarm".
     // ps2sdk actually names those the *internal* underscore-prefixed pair,
     // and has a wholly separate public SetAlarm/ReleaseAlarm at 0xfc/0xfe.

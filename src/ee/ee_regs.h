@@ -1046,7 +1046,7 @@ inline constexpr u32 MCH_RICM = 0x1000F440;  ///< RDRAM initialisation command
 /// A 32-bit store to EXIT_PORT stops the machine with that value as the
 /// guest exit code (tests/mips/ee/ps2test.h `test_exit`). The address is in
 /// the EE register window but no real device lives at 0x1000FFF0
-/// (PS2EMU_PROMPT.md 3: "an emulator-only debug port at an unused address").
+/// (the original spec 3: "an emulator-only debug port at an unused address").
 namespace debug {
 inline constexpr u32 EXIT_PORT = 0x1000FFF0;
 }  // namespace debug

@@ -8,7 +8,7 @@
 //     iop_cop0.cpp); RFE (not ERET) pops it.
 //   - Only one external interrupt line (INTC -> Cause.IP2 / SR.IM2, bit 10);
 //     IP0/IP1 are the two MIPS I software interrupts.
-//   - Every exception except INTERRUPT is fatal here (DECISIONS/PS2EMU_PROMPT
+//   - Every exception except INTERRUPT is fatal here (DECISIONS/the original spec
 //     M1 policy for the EE, mirrored for the IOP: SYSCALL and BREAK fatal on
 //     a declined hook too, since there is no BIOS to vector into either way -
 //     the task's routing rules for lane I say so explicitly).

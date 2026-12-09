@@ -1,7 +1,7 @@
 # psdevwiki PS2 - offline reference copy
 
 A local copy of <https://www.psdevwiki.com/ps2/>, one of the sources the
-clean-room rules allow (see `PS2EMU_PROMPT.md` §1). It is a reference copy
+clean-room rules allow (see the original spec §1). It is a reference copy
 only. Everything in this directory except this README is gitignored, the same
 way `roms/` is, because it is third-party content.
 

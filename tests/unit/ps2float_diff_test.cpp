@@ -27,7 +27,7 @@ using namespace ps2;
 
 namespace refr {
 
-// ======== reference: src/common/ps2float.cpp as of 7a68768 (M6 / pre lane F) ========
+// ======== reference: src/common/ps2float.cpp as of e1d6b79 (M6 / pre lane F) ========
 namespace detail {
 
 using ps2f::Flag;
@@ -164,7 +164,7 @@ Result msub(ps2float acc, ps2float a, ps2float b) {
     return Result{s.v, static_cast<u8>(m.flags | s.flags)};
 }
 
-// ======== reference: src/vu/vu_alu.cpp FMAC core as of 7a68768 ========
+// ======== reference: src/vu/vu_alu.cpp FMAC core as of e1d6b79 ========
 namespace vref {
 
 using namespace ::ps2::vu;

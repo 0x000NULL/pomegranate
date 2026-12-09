@@ -1,6 +1,6 @@
 # M7 determinism ledger (tools/bench/ledger.py, `make ledger`): state_hash of
 # a headless `ps2emu run <rom> --frames N [--input F]`. Recorded from the M6
-# code (M6, 7d97ef9 binary) before any M7 change.
+# code (M6, fd50ba8 binary) before any M7 change.
 # Every speed change must reproduce every row; change a row only with a
 # DECISIONS entry saying why.
 # rom | input | frames | state_hash

@@ -1,0 +1,42 @@
+Pomegranate (ps2emu)
+Copyright (c) 2026 Ethan Aldrich
+
+The source code in this repository is licensed under the MIT License (see LICENSE), except where
+a file or directory below says otherwise.
+
+Names and marks
+---------------
+The names "Fruit Basket" and "Pomegranate" and the other fruit names of the Fruit Basket emulators,
+their marks, the application icons, the artwork in docs/branding/ and the mockups in
+docs/gui/mockups/ (and the copies of that artwork elsewhere in this repository) are not licensed
+under the MIT License. You may refer to the project by name. A build you distribute from modified source must use a different name and
+icon, and must not suggest that it is the official project.
+
+Fonts
+-----
+The window draws its interface with Archivo, Source Serif 4 and IBM Plex Mono, in assets/fonts/
+and embedded in the program. They are licensed under the SIL Open Font License 1.1; each family's
+licence text is beside its files (assets/fonts/Archivo-OFL.txt, SourceSerif4-LICENSE.md,
+IBMPlexMono-OFL.txt) and their sources are in assets/fonts/SOURCES.md.
+
+Third-party code and data in this repository
+--------------------------------------------
+Each keeps its own licence, with its licence file in its directory:
+- third_party/doctest/: doctest, MIT License (tests only).
+- third_party/libchdr/: libchdr, BSD-3-Clause, with its bundled lzma (public domain), miniz (MIT /
+  Unlicense), zstd (BSD) and dr_flac (public domain / MIT).
+- third_party/SDL_GameControllerDB/: SDL_GameControllerDB, zlib License.
+- third_party/Vulkan-Headers/: the Khronos Vulkan headers, Apache-2.0 or MIT.
+- third_party/stb/: stb_image, stb_image_write and stb_truetype, MIT License or public domain.
+- third_party/ps2autotests (git submodule): ps2autotests, ISC License (tests only).
+Release packages are built with SDL3 (zlib License) and the mingw-w64 runtime; the licence texts
+they ship with are in tools/release/THIRD-PARTY-NOTICES.txt and
+tools/release/mingw-w64-copyright.txt.
+
+Test data
+---------
+The test programs in tests/mips/ are Pomegranate's own (MIT). Disc images are never committed:
+roms/MANIFEST.md lists the images the regression scripts in tests/regress/ were recorded with, by
+hash only, and those tests need your own copies. psdevwiki pages saved for reference
+(docs/refs/psdevwiki/) are third-party content and are not committed. No BIOS is used or
+included.

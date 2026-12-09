@@ -1,7 +1,7 @@
 // Software rasterizer (lane R): draws one Prim into GS local memory using
 // the drawing context the prim selects. Synchronous, deterministic, integer
 // / fixed-point arithmetic only (S/T/Q go through ps2float, never a raw
-// host float op - PS2EMU_PROMPT.md 4.3, rule 6).
+// host float op - the original spec 4.3, rule 6).
 //
 // Pipeline per pixel (ps2tek "GS Drawing"), in order:
 //   coverage (12.4 vertices minus XYOFFSET; pixel centres and the fill rule

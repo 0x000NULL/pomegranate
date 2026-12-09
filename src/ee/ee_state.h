@@ -1,6 +1,6 @@
 // R5900 architectural state. A plain struct so instruction implementations
 // are pure functions of (state, opcode) and a later cached interpreter/JIT
-// can reuse them unchanged (PS2EMU_PROMPT.md 4.3).
+// can reuse them unchanged (the original spec 4.3).
 //
 // Register conventions used by every instruction implementation:
 //   - gpr[n] is 128 bits. A 64-bit (or sign-extended 32-bit) result writes

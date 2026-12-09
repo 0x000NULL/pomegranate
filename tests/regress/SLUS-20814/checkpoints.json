@@ -8,6 +8,6 @@
     { "frame": 2500, "crc": "ca41d9b8", "note": "no-savegame prompt on the fresh card: create a Max Payne 2 savegame folder? Yes / No" },
     { "frame": 2700, "crc": "6deff8bf", "tier": "T1", "note": "main menu after Cross took No: How to Play highlighted, Resume Game, New Game, Load, Save (grey), Previously, Options, Credits" },
     { "frame": 3000, "crc": "cb7ad147", "tier": "T1", "note": "after Down Down Cross on New Game: SELECT GAME MODE with Detective highlighted" },
-    { "frame": 3300, "crc": "7429f397", "note": "after Cross on Detective: PART I The Darkness Inside, PROLOGUE loading screen (an EE address error at 0x28f1b0 follows near frame 3710, BLOCKERS B3)" }
+    { "frame": 3300, "crc": "7429f397", "note": "after Cross on Detective: PART I The Darkness Inside, PROLOGUE loading screen (an EE address error at 0x28f1b0 follows near frame 3710, blocker B3)" }
   ]
 }

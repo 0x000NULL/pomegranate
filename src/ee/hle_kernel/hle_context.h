@@ -1,5 +1,5 @@
 // ThreadContext: the register file the HLE kernel saves per thread and per
-// "call guest code from HLE" frame (PS2EMU_PROMPT.md 4.4). It is the
+// "call guest code from HLE" frame (the original spec 4.4). It is the
 // kernel's view of a thread: GPRs, HI/LO (both pipelines), SA, the resume
 // pc and the FPU. VU0 registers are deliberately NOT part of it - the real
 // kernel's thread_context (ps2tek "BIOS EE Threading") has no VU fields

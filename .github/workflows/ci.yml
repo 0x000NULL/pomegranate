@@ -1,0 +1,23 @@
+# Configure, build and test on GitHub-hosted Linux runners. `make check` on the runner forwards
+# into the ps2emu-build container through docker compose exactly as on a developer machine: the
+# release and check (clang ASan/UBSan) presets, then ctest (unit tests, the guest-program tests,
+# the CLI end to end, the Vulkan tests on Mesa's lavapipe, the SDL window's smoke test with dummy
+# drivers). The ROM-based gates (make regress, make ledger, make sweep) need disc images and stay
+# local. Started by hand until it has been seen to pass (DECISIONS #158).
+name: ci
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Build the ps2emu-build image
+        run: make image
+      - name: Configure, build and test (make check)
+        run: make check

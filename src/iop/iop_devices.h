@@ -1,4 +1,4 @@
-// The remaining IOP devices, register-honest at M3 (PS2EMU_PROMPT.md 4.7,
+// The remaining IOP devices, register-honest at M3 (the original spec 4.7,
 // "Phase 1 = register-honest stub"). Each models exactly the protocol a
 // driver's init waits for and stores/reads back everything else; every
 // behaviour that is not the real device's is counted once under Cat::stub.

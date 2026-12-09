@@ -1,4 +1,4 @@
-// Hang-triage recorders (M8, PS2EMU_PROMPT_PHASE2.md §1 "Hang triage is
+// Hang-triage recorders (M8, the Phase 2 spec §1 "Hang triage is
 // mechanical"): per-line interrupt statistics and the SIF RPC call history
 // that `--summary` prints at a stop (machine/triage.h formats them).
 //

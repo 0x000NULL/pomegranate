@@ -21,7 +21,7 @@
 // is the reference frame: its in-block word order (kPixel32) defines "raw
 // word n" and every other table is stated relative to it.
 //
-// Sources (ps2dev/homebrew per PS2EMU_PROMPT_PHASE2 §1, cloned into
+// Sources (ps2dev/homebrew per the Phase 2 spec §1, cloned into
 // runs/refs/ and grepped for emulator names before opening; no emulator
 // code or docs were read). The strongest evidence is game data that is
 // uploaded in one format and sampled in another on real hardware:

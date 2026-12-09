@@ -19,7 +19,7 @@
 // staleness, so IopCore's one-instruction-per-step loop already matches
 // hardware with no extra bookkeeping.
 //
-// ADD/ADDI/SUB overflow raises Overflow (fatal per DECISIONS/PS2EMU_PROMPT
+// ADD/ADDI/SUB overflow raises Overflow (fatal per DECISIONS/the original spec
 // M1 policy, mirrored for the IOP): the ps2autotests IOP alu corpus
 // deliberately excludes trapping ops ("gas automatically inserts a divide by
 // zero trap, annoyingly" / the alu.c comment listing add/dadd/tne as

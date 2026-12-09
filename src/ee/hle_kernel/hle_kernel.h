@@ -2,7 +2,7 @@
 // core. It owns threads, semaphores, interrupt handler chains, alarms,
 // syscall overrides and the "call guest code from HLE" frames, and it
 // counts every syscall it does not implement under Cat::syscall so "what
-// does the game need next" stays a ranked table (PS2EMU_PROMPT.md 4.4,
+// does the game need next" stays a ranked table (the original spec 4.4,
 // DECISIONS.md #22, #35).
 //
 // Layout (one lane per file, DECISIONS.md #35):

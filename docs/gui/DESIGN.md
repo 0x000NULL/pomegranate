@@ -3,7 +3,7 @@
 The reference renders are `mockups/*.png` (1280×800). Exact values are in `tokens.json`; this file
 explains the rules behind them. When a mockup and this file disagree, this file wins. When either
 disagrees with how the emulator actually behaves, the emulator wins: change the design, not the
-behaviour, and record it (DECISIONS.md if it is a decision, STATUS.md otherwise).
+behaviour, and record it (DECISIONS.md if it is a decision, the commit message otherwise).
 
 This is the same system as the GBA emulator's GUI (same palettes, type and components), adapted
 to a console whose picture is not pixel art and whose games come on discs and save to memory cards.
