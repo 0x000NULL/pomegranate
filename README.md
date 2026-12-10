@@ -1,5 +1,13 @@
 # Pomegranate (ps2emu)
 
+Pomegranate is a PlayStation 2 emulator for Windows and Linux, part of Fruit Basket: 14 console emulators and one launcher; no BIOS file needed.
+
+<img src="docs/media/hero.gif" alt="Pomegranate running Kingdom Hearts II" width="480">
+
+[![Download the Fruit Basket launcher](https://img.shields.io/badge/download-Fruit%20Basket%20launcher-c0392b)](https://projects.ethanaldrich.net/fruit-basket/launcher/)
+
+Or download Pomegranate alone: https://projects.ethanaldrich.net/fruit-basket/pomegranate/ · Compatibility list: https://projects.ethanaldrich.net/fruit-basket/pomegranate/compat.txt.html
+
 A clean-room, BIOS-less, deterministic PlayStation 2 emulator in C++20, Fruit Basket No. 1. The
 program and the CLI are `ps2emu`; the brand is **Pomegranate** (brand kit: docs/branding/).
 
@@ -13,8 +21,11 @@ controller support.
 ## Status
 
 Version 0.6.1 (Windows and Linux). `COMPAT.md` lists every game tested and the tier it reaches:
-T1 title or main menu, T2 the player has control, T3 long scripted play; at the last sweep 32/32
-reach T1 or better and 31/32 T2. Accuracy work (M10) is in progress. `DECISIONS.md` records
+T1 title or main menu, T2 the player has control, T3 long scripted play; at the last sweep of
+the main branch (2026-10-18), 32/32 reach T1 or better and 31/32 T2. That count is not the one
+on the site: the site's compatibility list describes the v0.6.1 release as tested on
+2026-10-03, when 15 of the 32 gave the player control. The two measure different builds at
+different times. Accuracy work (M10) is in progress. `DECISIONS.md` records
 every design decision, numbered; source comments cite them as `DECISIONS #N`.
 
 Games are disc images you own (`.chd`, `.iso`, `.bin`/`.cue`); none are included, and the
